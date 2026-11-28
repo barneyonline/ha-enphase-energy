@@ -1979,6 +1979,7 @@ async def set_battery_reserve_confirmed(
             after_subscribe=_after_subscribe,
             match=_match,
             timeout_s=timeout_s,
+            origin="https://battery-profile-ui.enphaseenergy.com",
         )
     except (aiohttp.ClientError, OSError) as err:
         if put_error is not None:

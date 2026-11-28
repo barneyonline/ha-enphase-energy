@@ -105,6 +105,7 @@ class MqttStreamSurface:
         after_subscribe: Callable[[], Awaitable[None]],
         match: Callable[[dict[str, object]], bool],
         timeout_s: float,
+        origin: str = BASE_URL,
         keepalive_s: float = 15.0,
     ) -> dict[str, object] | None:
         ws_url = f"wss://{endpoint}/mqtt"
@@ -114,7 +115,7 @@ class MqttStreamSurface:
         async with ws_connect(
             ws_url,
             protocols=("mqtt",),
-            headers={"Origin": BASE_URL},
+            headers={"Origin": origin},
             timeout=self._mqtt_remaining_timeout(deadline),
         ) as ws:
             await ws.send_bytes(self._mqtt_connect_packet(client_id, username))

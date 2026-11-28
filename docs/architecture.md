@@ -489,7 +489,10 @@ Runtime managers keep endpoint-family behavior out of the main coordinator:
   Settings supplies the limits for new writes. The locked AI Optimisation
   exception also applies the configured Profile limits when available.
   Missing, invalid, or unrelated values keep the last numeric reading visible
-  and leave the ten-minute Repair eligible to open.
+  and leave the ten-minute Repair eligible to open. When the backend reports no
+  profile change in flight after the local write grace but a fresh authoritative
+  read still disagrees with the pending value, the write is treated as dropped
+  and the Repair surfaces then rather than only after the ten-minute timeout.
   On sites that report MQTT support, a reserve edit instead confirms from
   Enphase's `profile_change_response` command stream rather than the Profile
   readback above. The lean `/profile` write is issued only after the response

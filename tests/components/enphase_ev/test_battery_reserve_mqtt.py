@@ -155,6 +155,7 @@ async def test_await_mqtt_write_result_subscribes_before_write_and_matches() -> 
     def _match(payload: dict) -> bool:
         return payload.get("messageType") == "profile_change_response"
 
+    origin = "https://battery-profile-ui.enphaseenergy.com"
     result = await client._await_mqtt_write_result(  # noqa: SLF001
         "iot.example.test",
         "v1/server/response-stream/abc",
@@ -162,6 +163,7 @@ async def test_await_mqtt_write_result_subscribes_before_write_and_matches() -> 
         after_subscribe=_after_subscribe,
         match=_match,
         timeout_s=30,
+        origin=origin,
         keepalive_s=0.01,
     )
 
@@ -171,7 +173,7 @@ async def test_await_mqtt_write_result_subscribes_before_write_and_matches() -> 
     assert b"\xc0\x00" in ws.sent
     args, kwargs = client._s.ws_connect.call_args  # noqa: SLF001
     assert args == ("wss://iot.example.test/mqtt",)
-    assert kwargs["headers"] == {"Origin": api.BASE_URL}
+    assert kwargs["headers"] == {"Origin": origin}
 
 
 @pytest.mark.asyncio
@@ -295,11 +297,12 @@ async def test_set_battery_reserve_confirmed_maps_stream_status(
     client.set_battery_reserve_via_profile = put
 
     async def _fake_await(
-        endpoint, topic, username, *, after_subscribe, match, timeout_s
+        endpoint, topic, username, *, after_subscribe, match, timeout_s, origin
     ):
         assert endpoint == "iot.example.test"
         assert topic == "v1/server/response-stream/abc"
         assert username and username.startswith("?")
+        assert origin == "https://battery-profile-ui.enphaseenergy.com"
         await after_subscribe()
         payload = {
             "messageType": "profile_change_response",
