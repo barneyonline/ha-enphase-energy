@@ -209,12 +209,7 @@ class _BatteryConfigWriteAttempt:
 
 @dataclass(frozen=True)
 class BatteryReserveWriteResult:
-    """Outcome of a reserve write and its MQTT ``profile_change_response``.
-
-    ``source`` is ``"mqtt"`` (stream confirmed; ``status == 1`` is success),
-    ``"timeout"`` (no matching frame in time), or ``"stream_unavailable"``
-    (fell back to a plain PUT).
-    """
+    """Outcome of a reserve write confirmed via the MQTT response stream."""
 
     confirmed: bool
     status: int | None

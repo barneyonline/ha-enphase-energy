@@ -1868,10 +1868,7 @@ def _coerce_optional_int(value: object) -> int | None:
 
 
 async def battery_mqtt_signed_url(self: EnphaseEVClient) -> JsonDict:
-    """Return signed AWS IoT connection details for battery profile writes.
-
-    GET /service/batteryConfig/api/v1/mqttSignedUrl/<site_id>?userId=<user_id>
-    """
+    """Return signed AWS IoT connection details for battery profile writes."""
 
     url = f"{BASE_URL}/service/batteryConfig/api/v1/mqttSignedUrl/{self._site}"
     params = self._battery_config_params()
@@ -1920,11 +1917,7 @@ async def set_battery_reserve_confirmed(
     operation_mode_sub_type: str | None = None,
     timeout_s: float = 90.0,
 ) -> BatteryReserveWriteResult:
-    """Write the reserve via ``/profile`` and confirm it from the MQTT stream.
-
-    Degrades to a plain PUT (``stream_unavailable``) on any signed-URL or
-    socket failure; an HTTP error raised by the PUT itself still propagates.
-    """
+    """Write the reserve via ``/profile`` and confirm it from the MQTT stream."""
 
     requested = int(battery_backup_percentage)
     profile_key = str(profile)
@@ -1943,9 +1936,7 @@ async def set_battery_reserve_confirmed(
     try:
         signed = await self.battery_mqtt_signed_url()
     except (aiohttp.ClientError, OSError, Unauthorized) as err:
-        # ``Unauthorized`` covers the translated login-wall / 401 errors the
-        # request layer raises; the signed-URL preflight is best-effort, so a
-        # failure here must still fall back to the plain PUT + readback.
+        # Unauthorized is a translated 401/login-wall error, not an aiohttp error.
         _LOGGER.debug("Battery reserve MQTT signed URL unavailable: %s", err)
         signed = None
     if isinstance(signed, dict):

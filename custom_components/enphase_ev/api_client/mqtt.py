@@ -107,12 +107,6 @@ class MqttStreamSurface:
         timeout_s: float,
         keepalive_s: float = 15.0,
     ) -> dict[str, object] | None:
-        """Subscribe, run the write, then return the first matching PUBLISH.
-
-        ``after_subscribe`` runs only once the subscription is live, so the
-        result cannot be missed. Returns ``None`` on timeout.
-        """
-
         ws_url = f"wss://{endpoint}/mqtt"
         client_id = f"ha-enphase-ev-bp-{uuid.uuid4().hex[:16]}"
         deadline = asyncio.get_running_loop().time() + timeout_s
@@ -149,12 +143,6 @@ class MqttStreamSurface:
         deadline: float,
         keepalive_s: float,
     ) -> dict[str, object] | None:
-        """Return the first matching decoded PUBLISH before ``deadline``.
-
-        Sends PINGREQ whenever the receive window elapses to hold the socket
-        open; ignores PINGRESP and unrelated publishes.
-        """
-
         while True:
             remaining = deadline - asyncio.get_running_loop().time()
             if remaining <= 0:
