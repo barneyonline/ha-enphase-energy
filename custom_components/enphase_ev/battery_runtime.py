@@ -3328,6 +3328,16 @@ class BatteryRuntime:
             clear_missing_reserve_bounds=False,
         )
         self.remember_battery_reserve(pending_profile, normalized_reserve)
+        if mqtt_result is not None:
+            _LOGGER.debug(
+                "Battery reserve write via MQTT: source=%s confirmed=%s "
+                "status=%s applied_reserve=%s requested=%s",
+                mqtt_result.source,
+                mqtt_result.confirmed,
+                mqtt_result.status,
+                mqtt_result.applied_reserve,
+                normalized_reserve,
+            )
         mqtt_confirmed_write = mqtt_result is not None and mqtt_result.source == "mqtt"
         self.set_battery_pending(
             profile=pending_profile,
