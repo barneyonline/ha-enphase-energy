@@ -9,6 +9,7 @@ All notable changes to this project will be documented in this file.
 - Restore Battery Reserve editing on supported AI Optimisation sites when Enphase locks the discharge schedule and explicitly exposes the reserve control.
 - Keep all four directional Battery Energy sensors available when Enphase corrects a verified lifetime report. An affected sensor holds its last published total until the corrected counter catches up, preserving Home Assistant energy statistics.
 - Keep the last verified readings on the four directional Battery Power sensors while an Enphase correction resets their measurement window. The readings retain their original timestamps and expire at the usual freshness deadline.
+- Confirm battery reserve changes from Enphase's own profile-change response stream on sites that support it, matching the Enphase battery web app. A reserve edit now clears Pending within seconds when Enphase accepts it, and surfaces the Home Assistant Repairs recovery prompt right away if Enphase reports a failure, instead of waiting out the ten-minute timeout. Sites without this capability keep the existing read-back behavior. (#1025)
 
 ### 🔧 Improvements
 

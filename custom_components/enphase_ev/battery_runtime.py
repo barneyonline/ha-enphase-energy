@@ -27,7 +27,7 @@ from .api_client.battery_surface import (
     extract_battery_settings_reserve_context,
     normalize_battery_profile_key,
 )
-from .api_client.common import guarded_read_scope
+from .api_client.common import BatteryReserveWriteResult, guarded_read_scope
 from .api_client.errors import EnlightenReadSuperseded
 from .battery_profile_mismatch import BatteryProfileMismatch
 from .battery_schedule_editor import (
@@ -755,11 +755,19 @@ class BatteryRuntime:
         state._battery_pending_requested_mono = None
         state._battery_pending_require_exact_settings = True
         state._battery_pending_authoritative_confirmation_required = False
+        state._battery_pending_apply_unconfirmed = False
         if clear_backend_pending:
             state._battery_backend_profile_update_pending = None
         state._battery_backend_not_pending_observed_at = None
         if clear_optimistic:
             self.clear_battery_optimistic_profile()
+        self._sync_battery_profile_pending_issue()
+
+    def _mark_battery_pending_apply_unconfirmed(self) -> None:
+        state = self.battery_state
+        if state._battery_pending_apply_unconfirmed:
+            return
+        state._battery_pending_apply_unconfirmed = True
         self._sync_battery_profile_pending_issue()
 
     def clear_battery_optimistic_profile(self) -> None:
@@ -1009,6 +1017,7 @@ class BatteryRuntime:
         state._battery_pending_authoritative_confirmation_required = True
         state._battery_backend_profile_update_pending = None
         state._battery_backend_not_pending_observed_at = None
+        state._battery_pending_apply_unconfirmed = False
         self.set_battery_optimistic_profile(profile, reserve, sub_type)
         self._sync_battery_profile_pending_issue()
         coord.publish_runtime_state_update("system_profile")
@@ -1344,9 +1353,11 @@ class BatteryRuntime:
             return
         if backend_pending:
             state._battery_backend_not_pending_observed_at = None
+            state._battery_pending_apply_unconfirmed = False
             return
         if getattr(state, "_battery_pending_profile", None) is None:
             state._battery_backend_not_pending_observed_at = None
+            state._battery_pending_apply_unconfirmed = False
             return
         if (
             self.effective_profile_matches_pending()
@@ -1371,6 +1382,12 @@ class BatteryRuntime:
             # it is treated as successful; otherwise the pending timeout can
             # surface the unconfirmed change.
             if self._pending_requires_authoritative_confirmation():
+                # Enphase reports no update in flight but a fresh authoritative
+                # read still disagrees: the write was dropped. Surface the Repair
+                # now rather than waiting out the pending timeout; the pending
+                # value is left untouched so it is never shown as applied.
+                if self._profile_authoritative_read_is_fresh():
+                    self._mark_battery_pending_apply_unconfirmed()
                 return
             self.clear_battery_pending()
 
@@ -3225,17 +3242,29 @@ class BatteryRuntime:
                 )
                 self._last_reserve_write_mono = state._battery_settings_last_write_mono
                 self._reserve_write_in_flight = require_exact_pending_match
+                use_mqtt_confirmation = (
+                    require_exact_pending_match and state._battery_supports_mqtt is True
+                )
+                mqtt_result: BatteryReserveWriteResult | None = None
                 try:
-                    await write_settings(
-                        payload,
-                        merged_payload=not protected,
-                        strip_devices=True,
-                        on_accepted_profile=(
-                            record_written_profile
-                            if require_exact_pending_match
-                            else None
-                        ),
-                    )
+                    if use_mqtt_confirmation:
+                        mqtt_result = await coord.client.set_battery_reserve_confirmed(
+                            profile=pending_profile,
+                            battery_backup_percentage=normalized_reserve,
+                            operation_mode_sub_type=normalized_sub_type,
+                        )
+                        record_written_profile(pending_profile, normalized_sub_type)
+                    else:
+                        await write_settings(
+                            payload,
+                            merged_payload=not protected,
+                            strip_devices=True,
+                            on_accepted_profile=(
+                                record_written_profile
+                                if require_exact_pending_match
+                                else None
+                            ),
+                        )
                 except aiohttp.ClientResponseError as err:
                     if err.status == HTTPStatus.FORBIDDEN:
                         owner = coord.battery_user_is_owner
@@ -3299,17 +3328,26 @@ class BatteryRuntime:
             clear_missing_reserve_bounds=False,
         )
         self.remember_battery_reserve(pending_profile, normalized_reserve)
+        mqtt_confirmed_write = mqtt_result is not None and mqtt_result.source == "mqtt"
         self.set_battery_pending(
             profile=pending_profile,
             reserve=normalized_reserve,
             sub_type=normalized_sub_type,
             require_exact_settings=require_exact_pending_match,
-            require_reserve_readback=require_exact_pending_match,
+            require_reserve_readback=(
+                require_exact_pending_match and not mqtt_confirmed_write
+            ),
             reserve_observed_subtype=(
                 None if protected else observed_subtype_at_dispatch
             ),
             require_explicit_reserve_subtype=protected,
         )
+        if mqtt_confirmed_write:
+            assert mqtt_result is not None
+            if mqtt_result.confirmed:
+                self.confirm_battery_pending()
+            else:
+                self._mark_battery_pending_apply_unconfirmed()
         state._storm_guard_cache_until = None
         state._battery_settings_cache_until = None
         coord.kick_fast(FAST_TOGGLE_POLL_HOLD_S)

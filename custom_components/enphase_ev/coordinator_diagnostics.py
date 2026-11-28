@@ -1587,11 +1587,14 @@ class CoordinatorDiagnostics:
         pending_profile = getattr(coord, "_battery_pending_profile", None)
         requested_at = getattr(coord, "_battery_pending_requested_at", None)
         age_s = coord.battery_pending_age_seconds
+        apply_unconfirmed = bool(
+            getattr(coord, "_battery_pending_apply_unconfirmed", False)
+        )
         pending_overdue = bool(
             pending_profile
             and requested_at is not None
             and age_s is not None
-            and age_s >= int(BATTERY_PROFILE_PENDING_TIMEOUT_S)
+            and (age_s >= int(BATTERY_PROFILE_PENDING_TIMEOUT_S) or apply_unconfirmed)
         )
         if not pending_overdue:
             self._clear_reported_issue(

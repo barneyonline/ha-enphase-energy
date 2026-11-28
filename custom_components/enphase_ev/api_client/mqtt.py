@@ -9,7 +9,7 @@ from __future__ import annotations
 import asyncio
 import json
 import uuid
-from typing import Any, Callable, Iterable, cast
+from typing import Any, Awaitable, Callable, Iterable, cast
 from urllib.parse import urlencode
 
 import aiohttp
@@ -95,6 +95,95 @@ class MqttStreamSurface:
                 ws, {0x30}, deadline=deadline
             )
             return self._mqtt_publish_payload(packet_type, payload)
+
+    async def _await_mqtt_write_result(
+        self,
+        endpoint: str,
+        topic: str,
+        username: str,
+        *,
+        after_subscribe: Callable[[], Awaitable[None]],
+        match: Callable[[dict[str, object]], bool],
+        timeout_s: float,
+        keepalive_s: float = 15.0,
+    ) -> dict[str, object] | None:
+        """Subscribe, run the write, then return the first matching PUBLISH.
+
+        ``after_subscribe`` runs only once the subscription is live, so the
+        result cannot be missed. Returns ``None`` on timeout.
+        """
+
+        ws_url = f"wss://{endpoint}/mqtt"
+        client_id = f"ha-enphase-ev-bp-{uuid.uuid4().hex[:16]}"
+        deadline = asyncio.get_running_loop().time() + timeout_s
+        ws_connect = cast(Callable[..., Any], self._s.ws_connect)
+        async with ws_connect(
+            ws_url,
+            protocols=("mqtt",),
+            headers={"Origin": BASE_URL},
+            timeout=self._mqtt_remaining_timeout(deadline),
+        ) as ws:
+            await ws.send_bytes(self._mqtt_connect_packet(client_id, username))
+            _, connack_payload = await self._wait_for_mqtt_packet(
+                ws, {0x20}, deadline=deadline
+            )
+            self._validate_mqtt_connack(connack_payload)
+            await ws.send_bytes(self._mqtt_subscribe_packet(topic))
+            _, suback_payload = await self._wait_for_mqtt_packet(
+                ws, {0x90}, deadline=deadline
+            )
+            self._validate_mqtt_suback(suback_payload)
+            await after_subscribe()
+            return await self._consume_mqtt_write_result(
+                ws,
+                match=match,
+                deadline=deadline,
+                keepalive_s=keepalive_s,
+            )
+
+    async def _consume_mqtt_write_result(
+        self,
+        ws: aiohttp.ClientWebSocketResponse,
+        *,
+        match: Callable[[dict[str, object]], bool],
+        deadline: float,
+        keepalive_s: float,
+    ) -> dict[str, object] | None:
+        """Return the first matching decoded PUBLISH before ``deadline``.
+
+        Sends PINGREQ whenever the receive window elapses to hold the socket
+        open; ignores PINGRESP and unrelated publishes.
+        """
+
+        while True:
+            remaining = deadline - asyncio.get_running_loop().time()
+            if remaining <= 0:
+                return None
+            recv_timeout = min(remaining, keepalive_s)
+            try:
+                msg = await ws.receive(timeout=recv_timeout)
+            except asyncio.TimeoutError:
+                await ws.send_bytes(self._mqtt_pingreq_packet())
+                continue
+            if msg.type == aiohttp.WSMsgType.BINARY:
+                for packet_type, payload in self._mqtt_packets(msg.data):
+                    if packet_type & 0xF0 != 0x30:
+                        continue
+                    decoded = self._decode_json_mqtt_payload(
+                        self._mqtt_publish_payload(packet_type, payload)
+                    )
+                    if isinstance(decoded, dict) and match(decoded):
+                        return decoded
+            elif msg.type in (
+                aiohttp.WSMsgType.CLOSED,
+                aiohttp.WSMsgType.CLOSE,
+                aiohttp.WSMsgType.ERROR,
+            ):
+                raise aiohttp.ClientConnectionError("MQTT WebSocket closed")
+
+    @staticmethod
+    def _mqtt_pingreq_packet() -> bytes:
+        return b"\xc0\x00"
 
     @staticmethod
     def _mqtt_remaining_timeout(deadline: float) -> float:

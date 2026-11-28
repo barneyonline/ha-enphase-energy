@@ -147,6 +147,7 @@ from .api_client.common import (
     _enlighten_read_limiter_bypass as _enlighten_read_limiter_bypass,
     JsonDict as JsonDict,
     _BatteryConfigWriteAttempt as _BatteryConfigWriteAttempt,
+    BatteryReserveWriteResult as BatteryReserveWriteResult,
     _truncate_preview as _truncate_preview,
     validate_ocpp_trigger_message as validate_ocpp_trigger_message,
     _redact_debug_json_body as _redact_debug_json_body,
@@ -1987,6 +1988,45 @@ class EnphaseEVClient(MqttStreamSurface):
             battery_backup_percentage=battery_backup_percentage,
             operation_mode_sub_type=operation_mode_sub_type,
             devices=devices,
+        )
+
+    async def battery_mqtt_signed_url(self) -> JsonDict:
+        "Return signed AWS IoT connection details for battery profile writes."
+
+        return await api_battery_surface.battery_mqtt_signed_url(self)
+
+    async def set_battery_reserve_via_profile(
+        self,
+        *,
+        profile: str,
+        battery_backup_percentage: int,
+        operation_mode_sub_type: str | None = None,
+    ) -> JsonDict:
+        "Write a reserve-only change with the minimal /profile body."
+
+        return await api_battery_surface.set_battery_reserve_via_profile(
+            self,
+            profile=profile,
+            battery_backup_percentage=battery_backup_percentage,
+            operation_mode_sub_type=operation_mode_sub_type,
+        )
+
+    async def set_battery_reserve_confirmed(
+        self,
+        *,
+        profile: str,
+        battery_backup_percentage: int,
+        operation_mode_sub_type: str | None = None,
+        timeout_s: float = 90.0,
+    ) -> BatteryReserveWriteResult:
+        "Write the reserve via /profile and confirm it from the MQTT stream."
+
+        return await api_battery_surface.set_battery_reserve_confirmed(
+            self,
+            profile=profile,
+            battery_backup_percentage=battery_backup_percentage,
+            operation_mode_sub_type=operation_mode_sub_type,
+            timeout_s=timeout_s,
         )
 
     async def cancel_battery_profile_update(self) -> JsonDict:

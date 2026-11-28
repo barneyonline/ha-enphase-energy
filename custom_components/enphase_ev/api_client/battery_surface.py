@@ -39,6 +39,7 @@ from .common import (
     _BATTERY_CONFIG_VARIANT_SESSION_COOKIE,
     _LOGGER,
     _XSRF_COOKIE_NAMES,
+    BatteryReserveWriteResult,
     JsonDict,
     _authorization_bearer_token,
     _BatteryConfigWriteAttempt,
@@ -1854,6 +1855,163 @@ async def set_battery_profile(
         endpoint_family="profile",
         write_intent="profile_update",
         supports_mqtt=self._battery_config_supports_mqtt,
+    )
+
+
+def _coerce_optional_int(value: object) -> int | None:
+    """Return ``value`` as an int for numeric JSON scalars (not bool), else None."""
+
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return int(value)
+
+
+async def battery_mqtt_signed_url(self: EnphaseEVClient) -> JsonDict:
+    """Return signed AWS IoT connection details for battery profile writes.
+
+    GET /service/batteryConfig/api/v1/mqttSignedUrl/<site_id>?userId=<user_id>
+    """
+
+    url = f"{BASE_URL}/service/batteryConfig/api/v1/mqttSignedUrl/{self._site}"
+    params = self._battery_config_params()
+    return await self._battery_config_request(
+        "GET",
+        url,
+        params=params,
+        endpoint_family="mqtt_signed_url",
+    )
+
+
+async def set_battery_reserve_via_profile(
+    self: EnphaseEVClient,
+    *,
+    profile: str,
+    battery_backup_percentage: int,
+    operation_mode_sub_type: str | None = None,
+) -> JsonDict:
+    """Write a reserve-only change with the minimal ``/profile`` body the UI uses."""
+
+    url = f"{BASE_URL}/service/batteryConfig/api/v1/profile/{self._site}"
+    params = self._battery_config_params(include_source=True)
+    payload: dict[str, Any] = {
+        "profile": str(profile),
+        "batteryBackupPercentage": int(battery_backup_percentage),
+    }
+    if operation_mode_sub_type is not None:
+        payload["operationModeSubType"] = str(operation_mode_sub_type)
+    return await self._battery_config_write_request(
+        "PUT",
+        url,
+        json_body=payload,
+        params=params,
+        endpoint_family="profile",
+        write_intent="profile_update",
+        supports_mqtt=self._battery_config_supports_mqtt,
+        partial_payload_only=True,
+    )
+
+
+async def set_battery_reserve_confirmed(
+    self: EnphaseEVClient,
+    *,
+    profile: str,
+    battery_backup_percentage: int,
+    operation_mode_sub_type: str | None = None,
+    timeout_s: float = 90.0,
+) -> BatteryReserveWriteResult:
+    """Write the reserve via ``/profile`` and confirm it from the MQTT stream.
+
+    Degrades to a plain PUT (``stream_unavailable``) on any signed-URL or
+    socket failure; an HTTP error raised by the PUT itself still propagates.
+    """
+
+    requested = int(battery_backup_percentage)
+    profile_key = str(profile)
+
+    async def _put() -> None:
+        await self.set_battery_reserve_via_profile(
+            profile=profile_key,
+            battery_backup_percentage=requested,
+            operation_mode_sub_type=operation_mode_sub_type,
+        )
+
+    endpoint: str | None = None
+    topic: str | None = None
+    username: str | None = None
+    signed: JsonDict | None
+    try:
+        signed = await self.battery_mqtt_signed_url()
+    except (aiohttp.ClientError, OSError) as err:
+        _LOGGER.debug("Battery reserve MQTT signed URL unavailable: %s", err)
+        signed = None
+    if isinstance(signed, dict):
+        topic = self._coerce_text(signed.get("topic"))
+        endpoint = self._coerce_text(signed.get("aws_iot_endpoint"))
+        username = self._site_livestream_mqtt_username(signed)
+    if not (endpoint and topic and username):
+        await _put()
+        return BatteryReserveWriteResult(
+            confirmed=False,
+            status=None,
+            applied_reserve=None,
+            source="stream_unavailable",
+        )
+
+    def _match(payload: dict[str, object]) -> bool:
+        return (
+            payload.get("messageType") == "profile_change_response"
+            and _coerce_optional_int(payload.get("batteryBackupPercentage"))
+            == requested
+        )
+
+    put_done = False
+    put_error: aiohttp.ClientResponseError | None = None
+
+    async def _after_subscribe() -> None:
+        nonlocal put_done, put_error
+        try:
+            await _put()
+        except aiohttp.ClientResponseError as err:
+            put_error = err
+            raise
+        put_done = True
+
+    try:
+        matched = await self._await_mqtt_write_result(
+            endpoint,
+            topic,
+            username,
+            after_subscribe=_after_subscribe,
+            match=_match,
+            timeout_s=timeout_s,
+        )
+    except (aiohttp.ClientError, OSError) as err:
+        if put_error is not None:
+            raise put_error
+        if not put_done:
+            await _put()
+        _LOGGER.debug("Battery reserve MQTT confirmation stream failed: %s", err)
+        return BatteryReserveWriteResult(
+            confirmed=False,
+            status=None,
+            applied_reserve=None,
+            source="stream_unavailable",
+        )
+
+    if matched is None:
+        return BatteryReserveWriteResult(
+            confirmed=False,
+            status=None,
+            applied_reserve=None,
+            source="timeout",
+        )
+    status = _coerce_optional_int(matched.get("status"))
+    applied = _coerce_optional_int(matched.get("batteryBackupPercentage"))
+    return BatteryReserveWriteResult(
+        confirmed=status == 1,
+        status=status,
+        applied_reserve=applied,
+        source="mqtt",
     )
 
 

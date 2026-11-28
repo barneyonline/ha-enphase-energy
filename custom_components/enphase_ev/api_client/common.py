@@ -207,6 +207,21 @@ class _BatteryConfigWriteAttempt:
     prefer_existing_xsrf: bool = False
 
 
+@dataclass(frozen=True)
+class BatteryReserveWriteResult:
+    """Outcome of a reserve write and its MQTT ``profile_change_response``.
+
+    ``source`` is ``"mqtt"`` (stream confirmed; ``status == 1`` is success),
+    ``"timeout"`` (no matching frame in time), or ``"stream_unavailable"``
+    (fell back to a plain PUT).
+    """
+
+    confirmed: bool
+    status: int | None
+    applied_reserve: int | None
+    source: str
+
+
 def _truncate_preview(text: str, *, max_length: int = 256) -> str:
     """Return a compact payload preview capped to the requested size."""
 
