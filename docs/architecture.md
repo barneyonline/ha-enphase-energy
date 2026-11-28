@@ -490,6 +490,15 @@ Runtime managers keep endpoint-family behavior out of the main coordinator:
   exception also applies the configured Profile limits when available.
   Missing, invalid, or unrelated values keep the last numeric reading visible
   and leave the ten-minute Repair eligible to open.
+  On sites that report MQTT support, a reserve edit instead confirms from
+  Enphase's `profile_change_response` command stream rather than the Profile
+  readback above. The lean `/profile` write is issued only after the response
+  subscription is live, so the reply cannot be missed; a `status` of 1 clears
+  pending within seconds with no readback required, and a reported failure
+  marks the write unconfirmed so the recovery Repair surfaces immediately
+  instead of after the ten-minute timeout. Any stream failure (no signed URL,
+  socket drop, or no matching frame in time) degrades to the Profile-readback
+  lifecycle above, leaving non-MQTT sites unchanged.
   Repeating a different pending reserve target reaches the runtime conflict
   guard; after the tracker timeout, retries retain normal write safeguards.
   The reserve number identifies its source as `battery_config` and exposes
