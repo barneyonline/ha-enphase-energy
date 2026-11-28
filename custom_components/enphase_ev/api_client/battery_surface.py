@@ -25,6 +25,7 @@ from ..runtime_helpers import coerce_optional_int
 from ..scalar_helpers import coerce_optional_bool
 from .errors import (
     EnphaseLoginWallUnauthorized,
+    Unauthorized,
 )
 
 if TYPE_CHECKING:
@@ -1941,7 +1942,10 @@ async def set_battery_reserve_confirmed(
     signed: JsonDict | None
     try:
         signed = await self.battery_mqtt_signed_url()
-    except (aiohttp.ClientError, OSError) as err:
+    except (aiohttp.ClientError, OSError, Unauthorized) as err:
+        # ``Unauthorized`` covers the translated login-wall / 401 errors the
+        # request layer raises; the signed-URL preflight is best-effort, so a
+        # failure here must still fall back to the plain PUT + readback.
         _LOGGER.debug("Battery reserve MQTT signed URL unavailable: %s", err)
         signed = None
     if isinstance(signed, dict):

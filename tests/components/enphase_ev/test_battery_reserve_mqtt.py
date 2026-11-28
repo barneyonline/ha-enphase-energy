@@ -20,6 +20,7 @@ import pytest
 
 from custom_components.enphase_ev import api
 from custom_components.enphase_ev.api_client import battery_surface as api_battery
+from custom_components.enphase_ev.api_client.errors import HttpUnauthorized
 
 
 class _RequestMock(AsyncMock):
@@ -392,6 +393,26 @@ async def test_set_battery_reserve_confirmed_falls_back_without_stream(signed) -
 
     assert result.source == "stream_unavailable"
     assert result.confirmed is False
+    put.assert_awaited_once()
+    client._await_mqtt_write_result.assert_not_called()  # noqa: SLF001
+
+
+@pytest.mark.asyncio
+async def test_set_battery_reserve_confirmed_falls_back_on_unauthorized_signed_url() -> (
+    None
+):
+    client = _make_client()
+    client.battery_mqtt_signed_url = AsyncMock(side_effect=HttpUnauthorized())
+    put = AsyncMock(return_value={"message": "success"})
+    client.set_battery_reserve_via_profile = put
+    client._await_mqtt_write_result = AsyncMock()  # noqa: SLF001
+
+    result = await client.set_battery_reserve_confirmed(
+        profile="self-consumption",
+        battery_backup_percentage=23,
+    )
+
+    assert result.source == "stream_unavailable"
     put.assert_awaited_once()
     client._await_mqtt_write_result.assert_not_called()  # noqa: SLF001
 

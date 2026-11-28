@@ -128,3 +128,53 @@ async def test_reserve_without_mqtt_uses_battery_settings_compat(
     assert (
         coord._battery_pending_authoritative_confirmation_required is True
     )  # noqa: SLF001
+
+
+def _prime_tracked_reserve_writer(coord) -> None:
+    coord.last_update_success = True
+    coord._battery_profile = "cost_savings"  # noqa: SLF001
+    coord._battery_backup_percentage = 20  # noqa: SLF001
+    coord._battery_show_battery_backup_percentage = True  # noqa: SLF001
+    coord._battery_show_savings_mode = True  # noqa: SLF001
+    coord._battery_user_is_owner = True  # noqa: SLF001
+    coord._battery_supports_mqtt = True  # noqa: SLF001
+    coord.async_request_refresh = AsyncMock()
+    coord.kick_fast = MagicMock()
+
+
+@pytest.mark.asyncio
+async def test_set_battery_reserve_mqtt_success_confirms_tracked_control(
+    coordinator_factory,
+) -> None:
+    coord = coordinator_factory()
+    _prime_tracked_reserve_writer(coord)
+    coord.client.set_battery_reserve_confirmed = AsyncMock(
+        return_value=BatteryReserveWriteResult(
+            confirmed=True, status=1, applied_reserve=25, source="mqtt"
+        )
+    )
+
+    await coord.battery_runtime.async_set_battery_reserve(25)
+
+    update = coord.control_updates.updates[("battery_reserve", None)]
+    assert update.status == "confirmed"
+    assert coord.control_updates.pending("battery_reserve") is False
+
+
+@pytest.mark.asyncio
+async def test_set_battery_reserve_mqtt_failure_fails_tracked_control(
+    coordinator_factory,
+) -> None:
+    coord = coordinator_factory()
+    _prime_tracked_reserve_writer(coord)
+    coord.client.set_battery_reserve_confirmed = AsyncMock(
+        return_value=BatteryReserveWriteResult(
+            confirmed=False, status=0, applied_reserve=25, source="mqtt"
+        )
+    )
+
+    result = await coord.battery_runtime.async_set_battery_reserve(25)
+
+    assert result is False
+    update = coord.control_updates.updates[("battery_reserve", None)]
+    assert update.status == "failed"

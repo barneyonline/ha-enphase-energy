@@ -3178,7 +3178,7 @@ class BatteryRuntime:
         profile: str,
         reserve: int,
         require_exact_pending_match: bool = True,
-    ) -> None:
+    ) -> BatteryReserveWriteResult | None:
         coord = self.coordinator
         state = self.battery_state
         normalized_profile = self.normalize_battery_profile_key(profile)
@@ -3328,16 +3328,6 @@ class BatteryRuntime:
             clear_missing_reserve_bounds=False,
         )
         self.remember_battery_reserve(pending_profile, normalized_reserve)
-        if mqtt_result is not None:
-            _LOGGER.debug(
-                "Battery reserve write via MQTT: source=%s confirmed=%s "
-                "status=%s applied_reserve=%s requested=%s",
-                mqtt_result.source,
-                mqtt_result.confirmed,
-                mqtt_result.status,
-                mqtt_result.applied_reserve,
-                normalized_reserve,
-            )
         mqtt_confirmed_write = mqtt_result is not None and mqtt_result.source == "mqtt"
         self.set_battery_pending(
             profile=pending_profile,
@@ -3362,6 +3352,7 @@ class BatteryRuntime:
         state._battery_settings_cache_until = None
         coord.kick_fast(FAST_TOGGLE_POLL_HOLD_S)
         await coord.async_request_refresh()
+        return mqtt_result
 
     async def async_apply_battery_settings(self, payload: dict[str, object]) -> None:
         coord = self.coordinator
@@ -5506,7 +5497,7 @@ class BatteryRuntime:
         self.health.note_endpoint_family_success(family)
 
     @tracked_control("battery_reserve", arguments=("reserve",), group="battery_profile")
-    async def async_set_battery_reserve(self, reserve: int) -> None:
+    async def async_set_battery_reserve(self, reserve: int) -> bool | None:
         coord = self.coordinator
         profile = current_control_value(
             coord, "system_profile", "profile_key", coord.battery_selected_profile
@@ -5544,10 +5535,24 @@ class BatteryRuntime:
             self.reserve_companion_profile_at_submission = (
                 self.battery_state._battery_profile
             )
-        await self.async_apply_battery_reserve_only(
+        result = await self.async_apply_battery_reserve_only(
             profile=profile,
             reserve=normalized,
         )
+        # Resolve the tracked transaction from the authoritative MQTT result so
+        # the entity reflects success/failure immediately rather than waiting
+        # for a readback (or the confirmation window) to confirm or expire it.
+        if runtime and result is not None and result.source == "mqtt":
+            if result.confirmed:
+                runtime.observe(
+                    "battery_reserve",
+                    None,
+                    {"reserve": normalized, "profile_ready": True},
+                    runtime.read_tokens(),
+                )
+            else:
+                return False
+        return None
 
     @tracked_control(
         "savings_use_battery_after_peak",
