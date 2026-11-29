@@ -1370,6 +1370,7 @@ class EnphaseCoordinator(
             runtime_revisions=tuple(
                 sorted(self._runtime_publication_revisions.items())
             ),
+            locked_ai_reserve_edit_range=self.battery_runtime.locked_ai_reserve_edit_range(),
             revision=self._publication_revision,
         )
         previous = self._integration_snapshot
@@ -1385,6 +1386,7 @@ class EnphaseCoordinator(
                 health=candidate.health,
                 features=candidate.features,
                 runtime_revisions=candidate.runtime_revisions,
+                locked_ai_reserve_edit_range=candidate.locked_ai_reserve_edit_range,
                 revision=self._publication_revision,
             )
         self._integration_snapshot = candidate
@@ -6973,9 +6975,15 @@ class EnphaseCoordinator(
         rbd_show = self._battery_control_field(rbd_control, "show")
         if reserve_show is False:
             return False
-        if self._battery_control_field(rbd_control, "locked") is True:
-            return False
-        if is_emea is True:
+        # Enlighten exposes reserve edits on configured AI Optimisation even
+        # while the discharge schedule is locked.
+        if (
+            self._battery_control_field(rbd_control, "locked") is True
+            or self.battery_runtime.ai_reserve_schedule_locked()
+        ):
+            if self.battery_runtime.locked_ai_reserve_edit_range() is None:
+                return False
+        elif is_emea is True:
             if cfg_show is False:
                 return False
             if cfg_show is None and rbd_show is False:
@@ -7008,6 +7016,9 @@ class EnphaseCoordinator(
         )
         if profile == "backup_only":
             return 100
+        locked_range = self.battery_runtime.locked_ai_reserve_edit_range()
+        if locked_range is not None:
+            return locked_range[0]
         value = self._coerce_optional_int(
             getattr(self, "_battery_backup_percentage_min", None)
         )
@@ -7025,6 +7036,9 @@ class EnphaseCoordinator(
         )
         if profile == "backup_only":
             return 100
+        locked_range = self.battery_runtime.locked_ai_reserve_edit_range()
+        if locked_range is not None:
+            return locked_range[1]
         value = self._coerce_optional_int(
             getattr(self, "_battery_backup_percentage_max", None)
         )

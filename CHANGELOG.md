@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+### 🐛 Bug fixes
+
+- Restore Battery Reserve editing on supported AI Optimisation sites when Enphase locks the discharge schedule and explicitly exposes the reserve control.
+
 ### 🔧 Improvements
 
 - Prepare four directional IQ Battery power sensors for the Home Assistant 2026.12 Energy Dashboard. Entity registration awaits validation that Enphase's directional counters advance coherently over short report windows.

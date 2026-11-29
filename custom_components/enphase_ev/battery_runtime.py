@@ -7,13 +7,14 @@ import json
 import logging
 import math
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime, time as dt_time, timedelta
 from datetime import timezone as _tz
 from functools import partial
 from http import HTTPStatus
+from itertools import count
 from typing import TYPE_CHECKING, cast
 from zoneinfo import ZoneInfo
 
@@ -21,6 +22,11 @@ import aiohttp
 from homeassistant.exceptions import ServiceValidationError
 from homeassistant.util import dt as dt_util
 
+from .api_client.battery_surface import (
+    extract_battery_control_visibility,
+    extract_battery_settings_reserve_context,
+    normalize_battery_profile_key,
+)
 from .api_client.common import guarded_read_scope
 from .api_client.errors import EnlightenReadSuperseded
 from .battery_profile_mismatch import BatteryProfileMismatch
@@ -99,6 +105,7 @@ if TYPE_CHECKING:  # pragma: no cover
 
 _LOGGER = logging.getLogger(__name__)
 
+
 _PROFILE_RECOVERY_RESERVE_RESTORE_DELAY_S = 75.0
 _LIVE_BATTERY_MODE_PROFILE_ALIASES = {
     "self-consumption": "self-consumption",
@@ -129,6 +136,7 @@ class _RepairProfileStage:
 class _PendingReserveReadback:
     expected_subtype: str | None
     observed_subtype: str | None
+    require_explicit_subtype: bool = False
 
 
 @dataclass(slots=True)
@@ -176,6 +184,22 @@ class BatteryRuntime:
         self.storm_guard_stuck_profile = StormGuardStuckProfile(self)
         self._pending_reserve_readback: _PendingReserveReadback | None = None
         self._reserve_profile_readback: _ReserveProfileReadback | None = None
+        self._reserve_profile_lock: bool | None = None
+        self._reserve_profile_rbd_locked = False
+        self._reserve_profile_subtype: str | None = None
+        self._reserve_profile_configured_read_mono = -math.inf
+        self._reserve_profile_bounds: tuple[int | None, int | None] = (None, None)
+        self._reserve_profile_control_visibility: dict[
+            str, tuple[float, bool | None]
+        ] = {}
+        self._reserve_settings_read_mono = -math.inf
+        self._reserve_capability_read_mono = -math.inf
+        self._reserve_site_is_emea: bool | None = None
+        self._reserve_site_control_visibility: dict[str, tuple[float, bool | None]] = {}
+        self._reserve_system_task: bool | None = None
+        self._reserve_system_task_read_mono = -math.inf
+        self._battery_role_read_mono: dict[str, float] = {}
+        self._last_reserve_write_mono: float | None = None
         self._site_settings_reserve_limits = _SettingsReserveLimits()
         self._profile_settings_reserve_limits: (
             tuple[str, _SettingsReserveLimits] | None
@@ -185,6 +209,8 @@ class BatteryRuntime:
         self.reserve_companion_profile_at_submission: str | None = None
         self._settings_read_sequence = 0
         self._latest_settings_profile_response = 0
+        self._site_settings_read_sequence = count(1)
+        self._latest_site_settings_read = 0
         self._reserve_write_in_flight = False
         self._settings_reads_in_flight = 0
         self._profile_read_locks = {
@@ -299,11 +325,23 @@ class BatteryRuntime:
             raw_subtype = data.get("operationModeSubType")
             subtype = (
                 pending.observed_subtype
-                if raw_subtype is None
+                if raw_subtype is None and not pending.require_explicit_subtype
                 else self._reserve_observed_subtype(raw_subtype)
             )
             if not self._pending_subtype_matches(subtype):
                 return None
+        if pending.require_explicit_subtype:
+            profile_min, profile_max = self._reserve_profile_bounds
+            settings_min, settings_max = self._locked_ai_reserve_settings_bounds()
+            lower = self._reserve_readback_bound(
+                data.get("batteryBackupPercentageMin"), profile_min
+            )
+            upper = self._reserve_readback_bound(
+                data.get("batteryBackupPercentageMax"), profile_max
+            )
+            minimum = settings_min if lower is None else lower
+            maximum = settings_max if upper is None else upper
+            return reserve if minimum <= reserve <= maximum else None
         limits = self._reserve_readback_for_profile(profile)
         min_reserve, max_reserve = self._effective_reserve_readback_limits(
             self._profile_reserve_limits(data, limits),
@@ -657,22 +695,7 @@ class BatteryRuntime:
             return cast(tuple[int | None, int | None], func())
         return self.current_charge_from_grid_schedule_window()
 
-    @staticmethod
-    def normalize_battery_profile_key(value: object) -> str | None:
-        if value is None:
-            return None
-        try:
-            normalized = str(value).strip().lower()
-        except Exception:  # noqa: BLE001
-            return None
-        if normalized in (
-            "ai_optimisation",
-            "ai_optimization",
-            "ai optimization",
-            "ai-optimization",
-        ):
-            return "ai_optimisation"
-        return normalized or None
+    normalize_battery_profile_key = staticmethod(normalize_battery_profile_key)
 
     def _configured_profile_key(self, value: object) -> str | None:
         return (
@@ -958,6 +981,7 @@ class BatteryRuntime:
         require_exact_settings: bool = True,
         require_reserve_readback: bool = False,
         reserve_observed_subtype: str | None = None,
+        require_explicit_reserve_subtype: bool = False,
     ) -> None:
         coord = self.coordinator
         state = self.battery_state
@@ -968,7 +992,9 @@ class BatteryRuntime:
         )
         self.profile_mismatch.invalidate()
         self._pending_reserve_readback = (
-            _PendingReserveReadback(sub_type, reserve_observed_subtype)
+            _PendingReserveReadback(
+                sub_type, reserve_observed_subtype, require_explicit_reserve_subtype
+            )
             if require_reserve_readback
             else None
         )
@@ -1443,9 +1469,239 @@ class BatteryRuntime:
     def _expected_reserve_subtype(profile: str, observed: str | None) -> str | None:
         return observed if profile in {"cost_savings", "ai_optimisation"} else None
 
-    def normalize_battery_reserve_for_profile(self, profile: str, reserve: int) -> int:
+    def locked_ai_reserve_edit_range(self) -> tuple[int, int] | None:
+        """Return the allowed reserve range when the locked exception applies."""
+        state = self.battery_state
+        now = time.monotonic()
+        ttl = self._battery_profile_refresh_cache_ttl_seconds(
+            BATTERY_SETTINGS_CACHE_TTL
+        )
+        if not (
+            state._battery_reserve_explicitly_exposed
+            and state._battery_profile == "ai_optimisation"
+            and now - self._reserve_profile_configured_read_mono <= ttl
+            and now - self._reserve_capability_read_mono
+            <= BATTERY_SITE_SETTINGS_CACHE_TTL
+            and self._reserve_system_task is False
+            and now - self._reserve_system_task_read_mono <= ttl
+            and self._reserve_profile_lock is True
+            and self._reserve_profile_subtype is not None
+            and now - self._reserve_settings_read_mono <= ttl
+            and self._reserve_settings_context_matches()
+            and self._locked_ai_reserve_write_access() is not False
+        ):
+            return None
+        minimum, maximum = self._locked_ai_reserve_bounds()
+        return (minimum, maximum) if minimum <= maximum else None
+
+    def ai_reserve_schedule_locked(self) -> bool:
+        """Keep the reserve interlock when either source reports a lock."""
+        state = self.battery_state
+        if self._reserve_profile_rbd_locked:
+            return True
+        client = self.coordinator.client
+        settings = getattr(client, "battery_settings_reserve_context", {})
+        control = settings.get("rbdControl")
+        settings_locked = isinstance(control, dict) and control.get("locked") is True
+        if (
+            settings_locked
+            and (
+                self._configured_profile_key(settings.get("profile"))
+                == "ai_optimisation"
+            )
+            and min(
+                client.battery_settings_reserve_field_mono.get("profile", -math.inf),
+                client.battery_settings_reserve_field_mono.get("rbdControl", -math.inf),
+            )
+            >= self._reserve_profile_configured_read_mono
+        ):
+            return True
+        return state._battery_profile == "ai_optimisation" and (
+            settings_locked
+            or getattr(state._battery_rbd_control, "locked", None) is True
+        )
+
+    def _reserve_settings_context_matches(self) -> bool:
+        last_write = self.battery_state._battery_settings_last_write_mono
+        if (
+            last_write is not None
+            and last_write != self._last_reserve_write_mono
+            and last_write > self._reserve_settings_read_mono
+        ):
+            return False
+        client = self.coordinator.client
+        if not client.battery_settings_reserve_context_is_usable:
+            return False
+        settings = client.battery_settings_reserve_context
+        if "rbdControl" in settings:
+            control = settings["rbdControl"]
+            if not isinstance(control, dict) or control.get("locked") is not True:
+                return False
+        if (
+            "systemTask" in settings
+            and settings["systemTask"] is not False
+            and client.battery_settings_reserve_field_mono["systemTask"]
+            >= self._reserve_system_task_read_mono
+        ):
+            return False
+        current_settings_scope_since = min(
+            client.battery_settings_reserve_context_read_mono,
+            self._reserve_profile_configured_read_mono,
+        )
+        if (
+            "profile" in settings
+            and client.battery_settings_reserve_field_mono["profile"]
+            >= current_settings_scope_since
+            and self._configured_profile_key(settings["profile"]) != "ai_optimisation"
+        ):
+            return False
+        if (
+            "operationModeSubType" in settings
+            and client.battery_settings_reserve_field_mono["operationModeSubType"]
+            >= current_settings_scope_since
+        ):
+            subtype = self._reserve_observed_subtype(settings["operationModeSubType"])
+            if subtype is None or subtype != self._reserve_profile_subtype:
+                return False
+        settings_visibility_since = (
+            current_settings_scope_since
+            if client.battery_settings_reserve_profile not in (None, "ai_optimisation")
+            else -math.inf
+        )
+        return self._locked_ai_reserve_allowed_in_region(
+            settings, settings_visibility_since
+        )
+
+    def _locked_ai_reserve_allowed_in_region(
+        self, settings: Mapping[str, object], settings_visibility_since: float
+    ) -> bool:
+        if (
+            self.battery_state._battery_is_emea is not True
+            and self._reserve_site_is_emea is not True
+        ):
+            return True
+        client = self.coordinator.client
+        visibility: dict[str, tuple[float, bool | None]] = {
+            "cfgControl.show": (-math.inf, None),
+            "rbdControl.show": (-math.inf, None),
+        }
+        visibility.update(self._reserve_site_control_visibility)
+        for field in visibility.keys() & settings.keys():
+            started = client.battery_settings_reserve_field_mono[field]
+            if started >= max(settings_visibility_since, visibility[field][0]):
+                visibility[field] = (started, cast(bool | None, settings[field]))
+        if not self._reserve_controls_visible(visibility):
+            return False
+        # Profile can add a current restriction to Site and Settings evidence.
+        for field, observed in self._reserve_profile_control_visibility.items():
+            if observed[0] >= visibility[field][0]:
+                visibility[field] = observed
+        return self._reserve_controls_visible(visibility)
+
+    @staticmethod
+    def _reserve_controls_visible(
+        visibility: Mapping[str, tuple[float, bool | None]],
+    ) -> bool:
+        cfg_show = visibility["cfgControl.show"][1]
+        return cfg_show is not False and (
+            cfg_show is True or visibility["rbdControl.show"][1] is not False
+        )
+
+    def _validate_ai_reserve_payload(
+        self,
+        payload: Mapping[str, object],
+        *,
+        started_locked: bool,
+        expected_subtype: str | None,
+    ) -> None:
+        if not started_locked and not self.ai_reserve_schedule_locked():
+            return
+        coord = self.coordinator
+        reserve = payload.get("batteryBackupPercentage")
+        bounds = self.locked_ai_reserve_edit_range()
+        if not (
+            started_locked
+            and bounds is not None
+            and coord.battery_reserve_editable
+            and coord.battery_write_access_confirmed
+            and self._locked_ai_reserve_write_access() is True
+            and self._reserve_profile_subtype == expected_subtype
+            and payload.keys() == {"batteryBackupPercentage"}
+            and type(reserve) is int
+            and bounds[0] <= reserve <= bounds[1]
+        ):
+            self._raise_validation(
+                "battery_reserve_unavailable",
+                message="Battery reserve is unavailable.",
+            )
+
+    def _locked_ai_reserve_bounds(self) -> tuple[int, int]:
+        minimum, maximum = self._locked_ai_reserve_settings_bounds()
+        profile_min, profile_max = self._reserve_profile_bounds
+        if profile_min is not None:
+            minimum = max(minimum, profile_min)
+        if profile_max is not None:
+            maximum = min(maximum, profile_max)
+        return minimum, maximum
+
+    def _locked_ai_reserve_settings_bounds(self) -> tuple[int, int]:
+        client = self.coordinator.client
+        settings = client.battery_settings_site_reserve_bounds.copy()
+        if client.battery_settings_reserve_profile == "ai_optimisation":
+            context = client.battery_settings_reserve_context
+            read_times = client.battery_settings_reserve_field_mono
+            for field in (
+                "batteryBackupPercentageMin",
+                "batteryBackupPercentageMax",
+                "veryLowSocMin",
+            ):
+                if field in context and read_times[field] >= read_times.get(
+                    f"site:{field}", -math.inf
+                ):
+                    settings[field] = context[field]
+        # The client orders Settings observations from polling and EV preference
+        # readback together, including updates to bounds for the same profile.
+        return _SettingsReserveLimits(
+            minimum=self._reserve_readback_bound(
+                settings.get("batteryBackupPercentageMin"), None
+            ),
+            maximum=self._reserve_readback_bound(
+                settings.get("batteryBackupPercentageMax"), None
+            ),
+            soc_floor=self._reserve_readback_bound(settings.get("veryLowSocMin"), None),
+        ).bounds()
+
+    def _locked_ai_reserve_write_access(self) -> bool | None:
+        coord = self.coordinator
+        settings_roles = coord.client.battery_settings_role_evidence
+        all_denied = True
+        for field, current in (
+            ("isOwner", coord.battery_user_is_owner),
+            ("isInstaller", coord.battery_user_is_installer),
+        ):
+            observed = settings_roles.get(field)
+            if observed is not None and observed[0] >= self._battery_role_read_mono.get(
+                field, -math.inf
+            ):
+                current = observed[1]
+            if current is True:
+                return True
+            all_denied &= current is False
+        return False if all_denied else None
+
+    def normalize_battery_reserve_for_profile(
+        self, profile: str, reserve: int, *, for_reserve_edit: bool = False
+    ) -> int:
         if profile == "backup_only":
             return 100
+        if (
+            for_reserve_edit
+            and self.battery_state._battery_profile == "ai_optimisation"
+            and self.ai_reserve_schedule_locked()
+        ):
+            # The protected write validates the original request against current
+            # Profile and Settings limits immediately before dispatch.
+            return int(reserve)
         min_reserve = self.battery_reserve_min_bound()
         max_reserve = self.battery_reserve_max_bound()
         bounded = max(min_reserve, min(max_reserve, int(reserve)))
@@ -1546,6 +1802,7 @@ class BatteryRuntime:
         *,
         clear_missing_controls: bool = False,
         settings_read_started: float | None = None,
+        profile_read_started: float | None = None,
         apply_system_task: bool = True,
     ) -> None:
         state = self.battery_state
@@ -1585,7 +1842,8 @@ class BatteryRuntime:
             )
         if "rbdControl" in data or clear_missing_controls:
             self._apply_battery_control_state(
-                "_battery_rbd_control", data.get("rbdControl")
+                "_battery_rbd_control",
+                self._rbd_control_for_battery_read(data, settings_read_started),
             )
         if "powerMatchControl" in data or clear_missing_controls:
             self._apply_battery_control_state(
@@ -1593,9 +1851,21 @@ class BatteryRuntime:
                 data.get("powerMatchControl"),
                 preserve_missing=not clear_missing_controls,
             )
+        task_read_started = (
+            profile_read_started
+            if profile_read_started is not None
+            else settings_read_started
+        )
+        task_read_is_current = (
+            task_read_started is None
+            or task_read_started >= self._reserve_system_task_read_mono
+        )
+        if apply_system_task and "systemTask" in data and task_read_started is not None:
+            self._observe_reserve_system_task(data["systemTask"], task_read_started)
         if (
             apply_system_task
             and "systemTask" in data
+            and (task_read_is_current or not self.ai_reserve_schedule_locked())
             and (
                 settings_read_started is None
                 or settings_read_started
@@ -1608,21 +1878,56 @@ class BatteryRuntime:
                 self._settings_system_task_started = settings_read_started
                 self._settings_system_task = system_task
 
-    def _apply_battery_user_details(self, user_details: object) -> None:
+    def _observe_reserve_system_task(self, value: object, started: float) -> None:
+        if started >= self._reserve_system_task_read_mono:
+            self._reserve_system_task_read_mono = started
+            self._reserve_system_task = value if isinstance(value, bool) else None
+
+    def _rbd_control_for_battery_read(
+        self, data: Mapping[str, object], started: float | None
+    ) -> object:
+        raw_control = data.get("rbdControl")
+        if started is None or self._reserve_profile_lock is not True:
+            return raw_control
+        client = self.coordinator.client
+        settings_control = client.battery_settings_reserve_context.get("rbdControl")
+        if (
+            isinstance(settings_control, dict)
+            and settings_control.get("locked") is True
+            and client.battery_settings_reserve_field_mono["rbdControl"] >= started
+        ):
+            # A newer direct Settings GET can finish before this periodic read.
+            control = raw_control if isinstance(raw_control, dict) else {}
+            return {**control, "locked": True}
+        return raw_control
+
+    def _apply_battery_user_details(
+        self, user_details: object, *, read_started: float | None
+    ) -> None:
         if not isinstance(user_details, dict):
             return
-        state = self.battery_state
-        owner = self._coerce_optional_bool(user_details.get("isOwner"))
-        installer = self._coerce_optional_bool(user_details.get("isInstaller"))
-        if owner is not None:
-            state._battery_user_is_owner = owner
-        if installer is not None:
-            state._battery_user_is_installer = installer
+        started = time.monotonic() if read_started is None else read_started
+        for key, attr in (
+            ("isOwner", "_battery_user_is_owner"),
+            ("isInstaller", "_battery_user_is_installer"),
+        ):
+            value = self._coerce_optional_bool(user_details.get(key))
+            if value is not None and started >= self._battery_role_read_mono.get(
+                key, -math.inf
+            ):
+                self._battery_role_read_mono[key] = started
+                setattr(self.battery_state, attr, value)
 
     def _apply_battery_permission_payload(
-        self, payload: object, *, settings_read_started: float | None = None
+        self,
+        payload: object,
+        *,
+        settings_read_started: float | None = None,
+        from_site_settings: bool = False,
     ) -> None:
         if not isinstance(payload, dict):
+            if from_site_settings:
+                self.battery_state._battery_reserve_explicitly_exposed = False
             return
         data = payload.get("data")
         if not isinstance(data, dict):
@@ -1631,7 +1936,55 @@ class BatteryRuntime:
         self._apply_battery_capability_blocks(
             data, settings_read_started=settings_read_started
         )
-        self._apply_battery_user_details(data.get("userDetails"))
+        if from_site_settings:
+            state = self.battery_state
+            self._note_reserve_site_region(data, settings_read_started)
+            if isinstance(
+                admits_reserve := data.get("showBatteryBackupPercentage"), bool
+            ):
+                self._apply_battery_reserve_capability(
+                    admits_reserve, read_started=settings_read_started
+                )
+            else:
+                state._battery_reserve_explicitly_exposed = False
+            if (
+                has_encharge := self._coerce_optional_bool(data.get("hasEncharge"))
+            ) is not None:
+                state._battery_has_encharge = has_encharge
+            if (is_emea := self._coerce_optional_bool(data.get("isEmea"))) is not None:
+                state._battery_is_emea = is_emea
+        self._apply_battery_user_details(
+            data.get("userDetails"), read_started=settings_read_started
+        )
+
+    def _apply_battery_reserve_capability(
+        self, value: object, *, read_started: float | None
+    ) -> None:
+        state = self.battery_state
+        state._battery_show_battery_backup_percentage = self._coerce_optional_bool(
+            value
+        )
+        state._battery_reserve_explicitly_exposed = value is True
+        self._reserve_capability_read_mono = (
+            time.monotonic() if read_started is None else read_started
+        )
+
+    def _note_reserve_site_region(
+        self, data: Mapping[str, object], read_started: float | None
+    ) -> None:
+        region = self._coerce_optional_bool(data.get("isEmea"))
+        if region is not None:
+            self._reserve_site_is_emea = region
+        started = time.monotonic() if read_started is None else read_started
+        for key, show in extract_battery_control_visibility(data).items():
+            self._reserve_site_control_visibility[key] = (started, show)
+
+    def _accept_battery_site_settings_read(self, sequence: int) -> bool:
+        """Apply site capability and role evidence in request order."""
+        if sequence < self._latest_site_settings_read:
+            return False
+        self._latest_site_settings_read = sequence
+        return True
 
     def _assert_battery_system_not_busy(
         self,
@@ -1736,6 +2089,7 @@ class BatteryRuntime:
         fetcher = getattr(coord.client, "battery_site_settings", None)
         if callable(fetcher):
             started = time.monotonic()
+            sequence = next(self._site_settings_read_sequence)
             try:
                 payload = await fetcher()
             except Exception as err:  # noqa: BLE001
@@ -1744,16 +2098,18 @@ class BatteryRuntime:
                     redact_text(err, site_ids=(coord.site_id,)),
                 )
             else:
-                # The raw permission payload can contain site identifiers and is
-                # retained for diagnostics only after coordinator redaction.
-                redacted_payload = coord.redact_battery_payload(payload)
-                if isinstance(redacted_payload, dict):
-                    state._battery_site_settings_payload = redacted_payload
-                else:
-                    state._battery_site_settings_payload = {"value": redacted_payload}
-                self._apply_battery_permission_payload(
-                    payload, settings_read_started=started
-                )
+                if self._accept_battery_site_settings_read(sequence):
+                    # The raw permission payload can contain site identifiers.
+                    redacted_payload = coord.redact_battery_payload(payload)
+                    if isinstance(redacted_payload, dict):
+                        state._battery_site_settings_payload = redacted_payload
+                    else:
+                        state._battery_site_settings_payload = {
+                            "value": redacted_payload
+                        }
+                    self._apply_battery_permission_payload(
+                        payload, settings_read_started=started, from_site_settings=True
+                    )
         if coord.battery_write_access_confirmed:
             return
         owner = coord.battery_user_is_owner
@@ -2816,9 +3172,11 @@ class BatteryRuntime:
             )
         assert normalized_profile is not None
         normalized_reserve = self.normalize_battery_reserve_for_profile(
-            normalized_profile, reserve
+            normalized_profile, reserve, for_reserve_edit=require_exact_pending_match
         )
         payload = {"batteryBackupPercentage": normalized_reserve}
+        started_locked = self.ai_reserve_schedule_locked()
+        protected = started_locked and require_exact_pending_match
         written_profile: tuple[object, object] | None = None
 
         def record_written_profile(profile: object, subtype: object) -> None:
@@ -2836,8 +3194,10 @@ class BatteryRuntime:
                 ) or normalized_profile
                 observed_subtype_at_dispatch = None
                 if require_exact_pending_match:
-                    observed_subtype_at_dispatch = self._configured_reserve_subtype(
-                        pending_profile
+                    observed_subtype_at_dispatch = (
+                        self._reserve_profile_subtype
+                        if protected
+                        else self._configured_reserve_subtype(pending_profile)
                     )
                     normalized_sub_type = self._expected_reserve_subtype(
                         pending_profile, observed_subtype_at_dispatch
@@ -2846,15 +3206,29 @@ class BatteryRuntime:
                     normalized_sub_type = self.target_operation_mode_sub_type(
                         pending_profile
                     )
+                write_settings = coord.client.set_battery_settings_compat
+                if require_exact_pending_match:
+                    validate_payload = partial(
+                        self._validate_ai_reserve_payload,
+                        started_locked=started_locked,
+                        expected_subtype=self._reserve_profile_subtype,
+                    )
+                    validate_payload(payload)
+                    write_settings = partial(
+                        write_settings, validate_payload=validate_payload
+                    )
+                if protected:
+                    write_settings = partial(write_settings, partial_payload_only=True)
                 state._battery_profile_last_write_mono = time.monotonic()
                 state._battery_settings_last_write_mono = (
                     state._battery_profile_last_write_mono
                 )
+                self._last_reserve_write_mono = state._battery_settings_last_write_mono
                 self._reserve_write_in_flight = require_exact_pending_match
                 try:
-                    await coord.client.set_battery_settings_compat(
+                    await write_settings(
                         payload,
-                        merged_payload=True,
+                        merged_payload=not protected,
                         strip_devices=True,
                         on_accepted_profile=(
                             record_written_profile
@@ -2893,9 +3267,10 @@ class BatteryRuntime:
                 finally:
                     self._reserve_write_in_flight = False
         if (
-            observed_subtype_at_dispatch is not None
-            and self._configured_reserve_subtype(pending_profile)
-            != observed_subtype_at_dispatch
+            not protected
+            and observed_subtype_at_dispatch is not None
+            and observed_subtype_at_dispatch
+            != self._configured_reserve_subtype(pending_profile)
         ):
             observed_subtype_at_dispatch = None
             normalized_sub_type = self._expected_reserve_subtype(pending_profile, None)
@@ -2930,7 +3305,10 @@ class BatteryRuntime:
             sub_type=normalized_sub_type,
             require_exact_settings=require_exact_pending_match,
             require_reserve_readback=require_exact_pending_match,
-            reserve_observed_subtype=observed_subtype_at_dispatch,
+            reserve_observed_subtype=(
+                None if protected else observed_subtype_at_dispatch
+            ),
+            require_explicit_reserve_subtype=protected,
         )
         state._storm_guard_cache_until = None
         state._battery_settings_cache_until = None
@@ -3203,8 +3581,81 @@ class BatteryRuntime:
                 )
         return events
 
+    def _clear_locked_reserve_profile_evidence(self) -> None:
+        self._reserve_profile_lock = None
+        self._reserve_profile_rbd_locked = False
+        self._reserve_profile_subtype = None
+        self._reserve_profile_bounds = (None, None)
+        self._reserve_profile_control_visibility.clear()
+
+    def _note_reserve_write_profile(
+        self,
+        data: Mapping[str, object],
+        profile: str | None,
+        read_started: float | None,
+    ) -> None:
+        control = data.get("rbdControl")
+        locked = control.get("locked") if isinstance(control, dict) else None
+        subtype = self._reserve_observed_subtype(data.get("operationModeSubType"))
+        started = time.monotonic() if read_started is None else read_started
+        if profile in BATTERY_PROFILE_DEFAULT_RESERVE:
+            self._reserve_profile_configured_read_mono = started
+        ai_profile_context = profile == "ai_optimisation" or (
+            "profile" not in data
+            and self.battery_state._battery_profile == "ai_optimisation"
+        )
+        if ai_profile_context:
+            for field, value in extract_battery_control_visibility(data).items():
+                self._reserve_profile_control_visibility[field] = (started, value)
+        minimum, maximum = self._reserve_profile_bounds
+        if profile == "ai_optimisation":
+            self._reserve_profile_bounds = (
+                self._reserve_readback_bound(
+                    data.get("batteryBackupPercentageMin"), minimum
+                ),
+                self._reserve_readback_bound(
+                    data.get("batteryBackupPercentageMax"), maximum
+                ),
+            )
+            self._reserve_profile_lock = locked if isinstance(locked, bool) else None
+            if self._reserve_profile_lock is not None:
+                self._reserve_profile_rbd_locked = self._reserve_profile_lock
+            self._reserve_profile_subtype = subtype
+        elif "profile" in data:
+            if profile in BATTERY_PROFILE_DEFAULT_RESERVE:
+                self._clear_locked_reserve_profile_evidence()
+            else:
+                self._reserve_profile_lock = None
+                self._reserve_profile_subtype = None
+        else:
+            # A partial response can contradict existing evidence but does not
+            # establish a different subtype or grant the lock exception.
+            if ai_profile_context:
+                lower = self._reserve_readback_bound(
+                    data.get("batteryBackupPercentageMin"), None
+                )
+                upper = self._reserve_readback_bound(
+                    data.get("batteryBackupPercentageMax"), None
+                )
+                if lower is not None:
+                    minimum = max(minimum if minimum is not None else 0, lower)
+                if upper is not None:
+                    maximum = min(maximum if maximum is not None else 100, upper)
+                self._reserve_profile_bounds = minimum, maximum
+            if "rbdControl" in data and locked is not self._reserve_profile_lock:
+                self._reserve_profile_lock = None
+            if (
+                "operationModeSubType" in data
+                and subtype != self._reserve_profile_subtype
+            ):
+                self._reserve_profile_subtype = None
+
     def parse_battery_profile_payload(
-        self, payload: object, *, apply_system_task: bool = True
+        self,
+        payload: object,
+        *,
+        apply_system_task: bool = True,
+        profile_read_started: float | None = None,
     ) -> None:
         state = self.battery_state
         if not isinstance(payload, dict):
@@ -3231,7 +3682,11 @@ class BatteryRuntime:
         self.remember_previous_battery_reserves(
             data.get("previousBatteryBackupPercentage")
         )
-        self._apply_battery_capability_blocks(data, apply_system_task=apply_system_task)
+        self._apply_battery_capability_blocks(
+            data,
+            apply_system_task=apply_system_task,
+            profile_read_started=profile_read_started,
+        )
         devices: list[dict[str, object]] = []
         profile_evse_device: dict[str, object] | None = None
         profile_devices_authoritative = False
@@ -3284,6 +3739,7 @@ class BatteryRuntime:
             if profile is not None:
                 state._battery_profile = profile
                 self._note_authoritative_profile_read(profile)
+            self._note_reserve_write_profile(data, profile, profile_read_started)
             self._note_profile_reserve_readback(data, profile)
         if reserve is not None and not stale_profile_read:
             state._battery_backup_percentage = reserve
@@ -3537,6 +3993,7 @@ class BatteryRuntime:
     ) -> None:
         state = self.battery_state
         if not isinstance(payload, dict):
+            state._battery_reserve_explicitly_exposed = False
             return
         data = payload.get("data")
         if not isinstance(data, dict):
@@ -3571,14 +4028,15 @@ class BatteryRuntime:
         state._battery_show_ai_optimisation_mode = ai_opti_savings_mode
         state._battery_show_ai_opti_savings_mode = ai_opti_savings_mode
         state._battery_is_emea = self._coerce_optional_bool(data.get("isEmea"))
+        self._note_reserve_site_region(data, settings_read_started)
         state._battery_show_storm_guard = self._coerce_optional_bool(
             data.get("showStormGuard")
         )
         state._battery_show_full_backup = self._coerce_optional_bool(
             data.get("showFullBackup")
         )
-        state._battery_show_battery_backup_percentage = self._coerce_optional_bool(
-            data.get("showBatteryBackupPercentage")
+        self._apply_battery_reserve_capability(
+            data.get("showBatteryBackupPercentage"), read_started=settings_read_started
         )
         state._battery_is_charging_modes_enabled = self._coerce_optional_bool(
             data.get("isChargingModesEnabled")
@@ -3615,7 +4073,9 @@ class BatteryRuntime:
         self._apply_battery_capability_blocks(
             data, settings_read_started=settings_read_started
         )
-        self._apply_battery_user_details(data.get("userDetails"))
+        self._apply_battery_user_details(
+            data.get("userDetails"), read_started=settings_read_started
+        )
         site_status = data.get("siteStatus")
         if isinstance(site_status, dict):
             state._battery_site_status_code = _as_text(site_status.get("code"))
@@ -3710,6 +4170,11 @@ class BatteryRuntime:
         ):
             self._discard_reserve_readback_for_other_profiles(settings_profile)
             state._battery_profile = settings_profile
+            if (
+                settings_profile in BATTERY_PROFILE_DEFAULT_RESERVE
+                and settings_profile != "ai_optimisation"
+            ):
+                self._clear_locked_reserve_profile_evidence()
         settings_reserve_min = self._coerce_optional_int(
             data.get("batteryBackupPercentageMin")
         )
@@ -4313,6 +4778,12 @@ class BatteryRuntime:
             # Settings and Profile share guard-facing state. A Settings GET
             # already in flight cannot override a newer successful Repair read.
             return False
+        # A delayed Settings response cannot restore an older locked reserve base.
+        settings_read_is_latest = (
+            request_sequence > self._latest_settings_profile_response
+        )
+        if not settings_read_is_latest and self.ai_reserve_schedule_locked():
+            return False
         if ev_generation == self.ev_preferences.generation and ev_generation % 2 == 0:
             self.ev_preferences.observe(payload)
         redacted_payload = coord.redact_battery_payload(payload)
@@ -4321,11 +4792,18 @@ class BatteryRuntime:
         else:
             state._battery_settings_payload = {"value": redacted_payload}
         # Concurrent periodic and Repair reads can complete out of order.
-        settings_read_is_latest = (
-            request_sequence > self._latest_settings_profile_response
-        )
         if settings_read_is_latest:
             self._latest_settings_profile_response = request_sequence
+            self._reserve_settings_read_mono = (
+                now
+                if any(
+                    value is not None
+                    for value in extract_battery_settings_reserve_context(
+                        payload
+                    ).values()
+                )
+                else -math.inf
+            )
         self.settings_profile_readback_allowed = (
             profile_readback_allowed
             and settings_read_is_latest
@@ -4392,10 +4870,13 @@ class BatteryRuntime:
         fetcher = getattr(coord.client, "battery_site_settings", None)
         if not callable(fetcher):
             return
+        sequence = next(self._site_settings_read_sequence)
         try:
             payload = await fetcher()
         except Exception as err:  # noqa: BLE001
             self.health.note_endpoint_family_failure(family, err)
+            return
+        if not self._accept_battery_site_settings_read(sequence):
             return
         redacted_payload = coord.redact_battery_payload(payload)
         if isinstance(redacted_payload, dict):
@@ -4834,6 +5315,7 @@ class BatteryRuntime:
             return False
         self.coordinator.client.remember_battery_profile_write_context(payload)
         self.battery_state._battery_system_task = False
+        self._observe_reserve_system_task(False, started)
         self._repair_profile_started = started
         return True
 
@@ -4893,7 +5375,9 @@ class BatteryRuntime:
         # Busy evidence can apply immediately. Idle evidence needs agreement
         # with the live status before a Repair can release the write guard.
         self.parse_battery_profile_payload(
-            payload, apply_system_task=not repair or system_task is True
+            payload,
+            apply_system_task=not repair or system_task is True,
+            profile_read_started=now,
         )
         storm_state, evse = self.parse_storm_guard_profile(payload)
         if storm_state is not None:
@@ -4999,7 +5483,9 @@ class BatteryRuntime:
                 "battery_reserve_unavailable",
                 message="Battery reserve is unavailable.",
             )
-        normalized = self.normalize_battery_reserve_for_profile(profile, reserve)
+        normalized = self.normalize_battery_reserve_for_profile(
+            profile, reserve, for_reserve_edit=True
+        )
         runtime = getattr(coord, "control_updates", None)
         if runtime:
             runtime.set_requested(

@@ -1669,6 +1669,7 @@ async def test_overdue_reserve_repair_opens_on_coordinator_refresh(
             merged_payload=True,
             strip_devices=True,
             on_accepted_profile=ANY,
+            validate_payload=ANY,
         )
         assert unexpected == []
     finally:

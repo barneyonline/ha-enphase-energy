@@ -470,6 +470,15 @@ Runtime managers keep endpoint-family behavior out of the main coordinator:
   representations without inventing missing readback fields. Follow-up profile
   edits use the confirmed profile and companion values shown by the controls.
   Battery reserve writes equal to the confirmed displayed value are no-ops.
+  On configured AI Optimisation, an explicit boolean reserve capability can
+  permit reserve edits while Profile reports that restricted discharge is locked.
+  That exception requires recent Site Settings, Profile, Settings, and explicit
+  idle-task evidence. It sends only the reserve on the existing Battery Settings
+  endpoint. Dispatch checks the configured mode, subtype, lock, task state,
+  access, and bounds again after authentication, including compatibility attempts.
+  Confirmation of the locked AI Optimisation edit requires the same Profile
+  response to identify the configured profile and subtype and report the
+  requested reserve.
   A reserve edit requires the requested reserve in a Profile response started
   after acknowledgement. The profile and subtype sent in the accepted request
   take precedence over the configuration observed at dispatch. If a Savings
@@ -477,7 +486,8 @@ Runtime managers keep endpoint-family behavior out of the main coordinator:
   Settings subtype feedback can retire an expired Profile subtype observation.
   Confirmation uses the current Profile limits, then known valid limits from
   the same Profile, then eligible Settings limits for that profile or the site.
-  Settings continues to supply the limits for new writes.
+  Settings supplies the limits for new writes. The locked AI Optimisation
+  exception also applies the configured Profile limits when available.
   Missing, invalid, or unrelated values keep the last numeric reading visible
   and leave the ten-minute Repair eligible to open.
   Repeating a different pending reserve target reaches the runtime conflict

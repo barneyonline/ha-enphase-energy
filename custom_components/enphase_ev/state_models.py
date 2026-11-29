@@ -442,6 +442,7 @@ class BatteryState:
     _battery_show_storm_guard: bool | None = None
     _battery_show_full_backup: bool | None = None
     _battery_show_battery_backup_percentage: bool | None = None
+    _battery_reserve_explicitly_exposed: bool = False
     _battery_is_charging_modes_enabled: bool | None = None
     _battery_has_encharge: bool | None = None
     _battery_has_acb: bool | None = None

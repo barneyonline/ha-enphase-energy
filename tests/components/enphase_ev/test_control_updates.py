@@ -1253,6 +1253,7 @@ async def test_battery_reserve_keeps_backend_pending_after_local_confirmation(
         merged_payload=True,
         strip_devices=True,
         on_accepted_profile=ANY,
+        validate_payload=ANY,
     )
 
     payload["data"]["isBatteryChangePending"] = False
@@ -1325,6 +1326,7 @@ async def test_battery_reserve_number_compares_confirmed_value(
             merged_payload=True,
             strip_devices=True,
             on_accepted_profile=ANY,
+            validate_payload=ANY,
         )
         retry = ledger.updates[("battery_reserve", None)]
         assert retry is not update
@@ -2047,6 +2049,7 @@ async def test_profile_follow_up_uses_confirmed_companions_after_timeout(
             merged_payload=True,
             strip_devices=True,
             on_accepted_profile=ANY,
+            validate_payload=ANY,
         )
         assert coord.battery_pending_profile == "cost_savings"
     else:
