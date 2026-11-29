@@ -3336,6 +3336,7 @@ class BatteryRuntime:
         controls = getattr(coord, "control_updates", None)
         if controls is not None:
             controls.invalidate_observations("battery_reserve")
+        previous_display_reserve = state._battery_backup_percentage
         self.parse_battery_settings_payload(
             payload,
             clear_missing_schedule_times=False,
@@ -3343,6 +3344,11 @@ class BatteryRuntime:
         )
         self.remember_battery_reserve(pending_profile, normalized_reserve)
         mqtt_confirmed_write = mqtt_result is not None and mqtt_result.source == "mqtt"
+        if mqtt_confirmed_write:
+            # The MQTT response stream resolves the write directly; the displayed
+            # reserve keeps following Enphase polling instead of snapping to the
+            # just-written value.
+            state._battery_backup_percentage = previous_display_reserve
         self.set_battery_pending(
             profile=pending_profile,
             reserve=normalized_reserve,

@@ -82,6 +82,21 @@ async def test_reserve_mqtt_failure_surfaces_repair_and_keeps_pending(
     assert coord._battery_pending_profile == "self-consumption"  # noqa: SLF001
 
 
+@pytest.mark.asyncio
+async def test_mark_pending_apply_unconfirmed_is_idempotent(
+    coordinator_factory,
+) -> None:
+    coord = coordinator_factory()
+    runtime = coord.battery_runtime
+    coord._battery_pending_apply_unconfirmed = True  # noqa: SLF001
+    runtime._sync_battery_profile_pending_issue = MagicMock()  # noqa: SLF001
+
+    runtime._mark_battery_pending_apply_unconfirmed()  # noqa: SLF001
+
+    assert coord._battery_pending_apply_unconfirmed is True  # noqa: SLF001
+    runtime._sync_battery_profile_pending_issue.assert_not_called()  # noqa: SLF001
+
+
 @pytest.mark.parametrize("source", ["timeout", "stream_unavailable"])
 @pytest.mark.asyncio
 async def test_reserve_mqtt_unconfirmed_keeps_readback_poll(
