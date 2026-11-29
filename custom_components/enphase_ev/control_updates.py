@@ -1,7 +1,7 @@
 """Confirmed control values and independent command progress.
 
-Only successful read endpoints may call observe. Command responses and optimistic
-runtime caches are deliberately excluded from confirmation.
+Successful reads are the only source of observed values. A command response can
+resolve request status independently while leaving the observed value unchanged.
 """
 
 from __future__ import annotations
@@ -40,6 +40,7 @@ class ControlUpdate:
     started: float
     status: str = "pending"
     submitting: bool = True
+    enphase_reported_success: bool = False
     observed: dict[str, object] | None = None
     cancel_timeout: Callable[[], None] | None = None
     read_token: object = field(default_factory=object)
@@ -106,20 +107,25 @@ class ControlUpdates:
         self.publish()
         return update
 
+    def is_submitting(self, key: tuple[str, str | None], update: ControlUpdate) -> bool:
+        return self.updates.get(key) is update and update.submitting
+
     def finish(
         self,
         key: tuple[str, str | None],
         update: ControlUpdate,
         *,
         failed: bool = False,
+        acknowledged: bool = False,
     ) -> None:
-        if self.updates.get(key) is not update:
+        if not self.is_submitting(key, update):
             return
         update.submitting = False
+        update.enphase_reported_success = acknowledged
         if failed:
             update.status = "failed"
             self._cancel_timeout(update)
-        elif update.observed is not None and self._matches(update):
+        elif acknowledged or (update.observed is not None and self._matches(update)):
             update.status = "confirmed"
             self._cancel_timeout(update)
         self.publish()
@@ -166,16 +172,6 @@ class ControlUpdates:
             update.status = "confirmed"
             self._cancel_timeout(update)
             self.publish()
-
-    def mark_confirmed(self, control: str, serial: str | None = None) -> None:
-        key = (control, serial)
-        update = self.updates.get(key)
-        if update is None or update.status in {"failed", "cancelled"}:
-            return
-        update.submitting = False
-        update.status = "confirmed"
-        self._cancel_timeout(update)
-        self.publish()
 
     def value(
         self, control: str, field: str, fallback: Any, serial: str | None = None

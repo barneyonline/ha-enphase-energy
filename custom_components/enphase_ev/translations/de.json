@@ -2405,7 +2405,15 @@
         "name": "Standard-Ladestufe"
       },
       "battery_reserve": {
-        "name": "Batteriereserve"
+        "name": "Batteriereserve",
+        "state_attributes": {
+          "control_update_status": {
+            "name": "Anfragestatus",
+            "state": {
+              "enphase_reported_success": "Enphase hat die erfolgreiche Änderung gemeldet"
+            }
+          }
+        }
       },
       "battery_shutdown_level": {
         "name": "Batterie-Abschaltpegel"
@@ -2940,12 +2948,20 @@
       "description": "Der Enphase-Ladeauthentifizierungseinstellungsdienst für Standort {site_id} ist nicht verfügbar. App-Authentifizierungskontrollen sind vorübergehend deaktiviert."
     },
     "battery_profile_pending": {
-      "title": "Aktualisierung des Enphase Energy-Batterieprofils ausstehend",
+      "title": "Änderung des Batterieprofils in Enphase Energy erfordert Aufmerksamkeit",
       "fix_flow": {
         "step": {
           "init": {
             "title": "Änderung des Batterieprofils",
             "description": "Eine Änderung des Batterieprofils für Standort {site_id} ist seit mehr als {pending_timeout_minutes} Minuten ausstehend. Die Cloud verarbeitet die Anfrage möglicherweise noch.\n\nPrüfe den Status oder brich die ausstehende Anfrage ab.",
+            "menu_options": {
+              "check_again": "Erneut prüfen",
+              "cancel_change": "Änderung abbrechen"
+            }
+          },
+          "rejected": {
+            "title": "Änderung des Batterieprofils",
+            "description": "Enphase hat gemeldet, dass die Änderung der Batteriereserve nicht übernommen werden konnte. Prüfe den Status oder brich die Anfrage ab.",
             "menu_options": {
               "check_again": "Erneut prüfen",
               "cancel_change": "Änderung abbrechen"

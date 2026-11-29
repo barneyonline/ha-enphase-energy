@@ -210,6 +210,7 @@ class CoordinatorDiagnostics:
             issue_data.update(
                 entry_id=getattr(entry, "entry_id", None),
                 requested_at=requested_at.isoformat() if requested_at else None,
+                reserve_rejected=coord.battery_runtime.reserve_request_rejected,
             )
         ir.async_create_issue(
             coord.hass,
@@ -1587,14 +1588,18 @@ class CoordinatorDiagnostics:
         pending_profile = getattr(coord, "_battery_pending_profile", None)
         requested_at = getattr(coord, "_battery_pending_requested_at", None)
         age_s = coord.battery_pending_age_seconds
-        apply_unconfirmed = bool(
-            getattr(coord, "_battery_pending_apply_unconfirmed", False)
-        )
+        reserve_rejected = coord.battery_runtime.reserve_request_rejected
         pending_overdue = bool(
             pending_profile
             and requested_at is not None
             and age_s is not None
-            and (age_s >= int(BATTERY_PROFILE_PENDING_TIMEOUT_S) or apply_unconfirmed)
+            and (
+                reserve_rejected
+                or (
+                    age_s >= int(BATTERY_PROFILE_PENDING_TIMEOUT_S)
+                    and not coord.battery_runtime.reserve_mqtt_confirmation_pending
+                )
+            )
         )
         if not pending_overdue:
             self._clear_reported_issue(
@@ -1608,6 +1613,20 @@ class CoordinatorDiagnostics:
             ),
             "pending_age_minutes": str(max(1, cast(int, age_s) // 60)),
         }
+        issue_id = self._repair_issue_id(ISSUE_BATTERY_PROFILE_PENDING)
+        previous = ir.async_get(coord.hass).async_get_issue(DOMAIN, issue_id)
+        assert requested_at is not None
+        if (
+            getattr(coord, "_battery_profile_issue_reported", False)
+            and previous is not None
+            and (previous.data or {}).get("requested_at") != requested_at.isoformat()
+        ):
+            self._create_site_metrics_issue(
+                ISSUE_BATTERY_PROFILE_PENDING,
+                severity=ir.IssueSeverity.WARNING,
+                placeholders=placeholders,
+            )
+            return
         self._report_flagged_issue(
             "_battery_profile_issue_reported",
             ISSUE_BATTERY_PROFILE_PENDING,

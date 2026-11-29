@@ -479,8 +479,8 @@ Runtime managers keep endpoint-family behavior out of the main coordinator:
   Confirmation of the locked AI Optimisation edit requires the same Profile
   response to identify the configured profile and subtype and report the
   requested reserve.
-  A reserve edit requires the requested reserve in a Profile response started
-  after acknowledgement. The profile and subtype sent in the accepted request
+  The polling path requires the requested reserve in a Profile response started
+  after the write. The profile and subtype sent in the accepted request
   take precedence over the configuration observed at dispatch. If a Savings
   subtype is unknown, a matching Profile response must supply it. Eligible
   Settings subtype feedback can retire an expired Profile subtype observation.
@@ -489,23 +489,23 @@ Runtime managers keep endpoint-family behavior out of the main coordinator:
   Settings supplies the limits for new writes. The locked AI Optimisation
   exception also applies the configured Profile limits when available.
   Missing, invalid, or unrelated values keep the last numeric reading visible
-  and leave the ten-minute Repair eligible to open. When the backend reports no
-  profile change in flight after the local write grace but a fresh authoritative
-  read still disagrees with the pending value, the write is treated as dropped
-  and the Repair surfaces then rather than only after the ten-minute timeout.
-  On sites that report MQTT support, a reserve edit confirms its request status
-  from Enphase's `profile_change_response` command stream rather than the
-  Profile readback above. The lean `/profile` write is issued only after the
-  response subscription is live, so the reply cannot be missed; a `status` of 1
-  resolves the control to success within seconds and clears Pending without a
-  readback, and a reported failure surfaces the recovery Repair immediately
-  instead of after the ten-minute timeout. The stream only resolves the request
-  status: the displayed reserve continues to follow the value Enphase returns
-  during normal polling and is not shown optimistically, so it updates once a
-  Profile or Settings read reflects the change rather than snapping to the
-  requested value and risking a jump back. Any stream failure (no signed URL,
-  socket drop, or no matching frame in time) degrades to the Profile-readback
-  lifecycle above, leaving non-MQTT sites unchanged.
+  and leave the ten-minute Repair eligible to open.
+  For an MQTT-capable site with an unlocked reserve, the runtime opens Enphase's
+  BatteryConfig response stream and submits a lean Profile PUT. A response must
+  match the subscription topic, configured profile, requested reserve, and write
+  time. A success response resolves the request status while the displayed
+  reserve continues to follow polling. A matching MQTT failure opens the recovery
+  Repair immediately and keeps the request available for an explicit check or cancel.
+  The Repair remains until an exact Profile read confirms the reserve or the
+  request is canceled. The reserve number reports “Enphase reported success”
+  after a matching acknowledgement. A submitted write releases the battery
+  write locks while awaiting feedback. The existing readback lifecycle takes
+  over if the stream drops or the shorter of its advertised duration and the
+  local ten-minute recovery window expires. A fresh, matching Profile read
+  already received during that interval can complete the fallback before a
+  Repair opens. Losing the HTTP response does not trigger a second PUT.
+  Locked AI Optimisation reserve edits and sites without MQTT keep using the
+  guarded Battery Settings write and its existing readback lifecycle.
   Repeating a different pending reserve target reaches the runtime conflict
   guard; after the tracker timeout, retries retain normal write safeguards.
   The reserve number identifies its source as `battery_config` and exposes

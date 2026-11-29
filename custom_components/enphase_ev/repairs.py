@@ -23,9 +23,16 @@ from .storm_guard_stuck_profile import ISSUE_STORM_GUARD_STUCK_PROFILE
 class BatteryProfileRepairFlow(RepairsFlow):  # type: ignore[misc]
     """Check or cancel the specific overdue request that raised the repair."""
 
-    def __init__(self, entry_id: str | None, requested_at: str | None) -> None:
+    def __init__(
+        self,
+        entry_id: str | None,
+        requested_at: str | None,
+        *,
+        reserve_rejected: bool = False,
+    ) -> None:
         self._entry_id = entry_id
         self._requested_at = requested_at
+        self._reserve_rejected = reserve_rejected
 
     def _current_request(
         self,
@@ -61,9 +68,12 @@ class BatteryProfileRepairFlow(RepairsFlow):  # type: ignore[misc]
     ) -> RepairsFlowResult:
         """Offer a fresh check or an explicit cancellation."""
         _coord, result = self._current_request()
-        return result if result is not None else self._menu()
+        if result is not None:
+            return result
+        return self._menu("rejected" if self._reserve_rejected else "init")
 
     # Result menus use the same routing as the initial menu.
+    async_step_rejected = async_step_init
     async_step_pending = async_step_init
     async_step_check_failed = async_step_init
 
@@ -382,5 +392,9 @@ async def async_create_fix_flow(
         entry_id = data.get("entry_id")
         requested_at = data.get("requested_at")
         if isinstance(entry_id, str) and isinstance(requested_at, str):
-            return BatteryProfileRepairFlow(entry_id, requested_at)
+            return BatteryProfileRepairFlow(
+                entry_id,
+                requested_at,
+                reserve_rejected=data.get("reserve_rejected") is True,
+            )
     return BatteryProfileRepairFlow(None, None)

@@ -12,6 +12,7 @@ from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
+from enum import Enum, auto
 from html import unescape
 from time import monotonic
 from types import SimpleNamespace
@@ -207,14 +208,13 @@ class _BatteryConfigWriteAttempt:
     prefer_existing_xsrf: bool = False
 
 
-@dataclass(frozen=True)
-class BatteryReserveWriteResult:
-    """Outcome of a reserve write confirmed via the MQTT response stream."""
+class BatteryReserveWriteOutcome(Enum):
+    """Evidence available after dispatching a battery reserve request."""
 
-    confirmed: bool
-    status: int | None
-    applied_reserve: int | None
-    source: str
+    AWAITING_RESPONSE = auto()
+    ACKNOWLEDGED = auto()
+    REJECTED = auto()
+    NEEDS_READBACK = auto()
 
 
 def _truncate_preview(text: str, *, max_length: int = 256) -> str:
@@ -283,16 +283,20 @@ def _redact_debug_json_body(
                 or text in normalized_site_ids
             ):
                 return "[site]"
-            if any(
-                token in compact_key
-                for token in (
-                    "token",
-                    "auth",
-                    "cookie",
-                    "email",
-                    "user",
-                    "pass",
-                    "secret",
+            if (
+                compact_key in {"awsdigest", "awsiotendpoint"}
+                or text.startswith("v1/server/response-stream/")
+                or any(
+                    token in compact_key
+                    for token in (
+                        "token",
+                        "auth",
+                        "cookie",
+                        "email",
+                        "user",
+                        "pass",
+                        "secret",
+                    )
                 )
             ):
                 return "[redacted]"
@@ -889,6 +893,22 @@ async def _check_guarded_read_headers(
     _params: aiohttp.TraceRequestHeadersSentParams,
 ) -> None:
     check_enlighten_read_admission()
+
+
+async def authorize_write_headers(
+    _session: aiohttp.ClientSession,
+    context: SimpleNamespace,
+    _params: aiohttp.TraceRequestHeadersSentParams,
+) -> None:
+    if context.trace_request_ctx is not None:
+        context.trace_request_ctx()
+
+
+def guarded_write_trace() -> aiohttp.TraceConfig:
+    """Check authority after connection acquisition, before header serialization."""
+    trace = aiohttp.TraceConfig()
+    trace.on_request_headers_sent.append(authorize_write_headers)
+    return trace
 
 
 def guarded_read_trace() -> aiohttp.TraceConfig:

@@ -147,7 +147,7 @@ from .api_client.common import (
     _enlighten_read_limiter_bypass as _enlighten_read_limiter_bypass,
     JsonDict as JsonDict,
     _BatteryConfigWriteAttempt as _BatteryConfigWriteAttempt,
-    BatteryReserveWriteResult as BatteryReserveWriteResult,
+    BatteryReserveWriteOutcome as BatteryReserveWriteOutcome,
     _truncate_preview as _truncate_preview,
     validate_ocpp_trigger_message as validate_ocpp_trigger_message,
     _redact_debug_json_body as _redact_debug_json_body,
@@ -1202,6 +1202,8 @@ class EnphaseEVClient(MqttStreamSurface):
         supports_mqtt: bool | None = None,
         strip_devices: bool = False,
         partial_payload_only: bool = False,
+        allow_replay: bool = True,
+        on_dispatch: Callable[[], None] | None = None,
         on_accepted_profile: Callable[[object, object], None] | None = None,
         validate_payload: Callable[[Mapping[str, object]], None] | None = None,
     ) -> JsonDict:
@@ -1219,6 +1221,8 @@ class EnphaseEVClient(MqttStreamSurface):
             supports_mqtt=supports_mqtt,
             strip_devices=strip_devices,
             partial_payload_only=partial_payload_only,
+            allow_replay=allow_replay,
+            on_dispatch=on_dispatch,
             on_accepted_profile=on_accepted_profile,
             validate_payload=validate_payload,
         )
@@ -1545,7 +1549,7 @@ class EnphaseEVClient(MqttStreamSurface):
 
     @asynccontextmanager
     async def _request_session(
-        self, *, cookie_header_only: bool = False
+        self, *, cookie_header_only: bool = False, guarded_write: bool = False
     ) -> AsyncIterator[aiohttp.ClientSession]:
         """Yield the HTTP session to use for a request.
 
@@ -1556,6 +1560,9 @@ class EnphaseEVClient(MqttStreamSurface):
 
         if not cookie_header_only:
             session = self._guarded_read_session
+            if guarded_write:
+                yield session if session is not None else self._s
+                return
             if session is None or not has_guarded_read_scope():
                 yield self._s
                 return
@@ -1979,6 +1986,8 @@ class EnphaseEVClient(MqttStreamSurface):
         battery_backup_percentage: int,
         operation_mode_sub_type: str | None = None,
         devices: list[dict[str, Any]] | None = None,
+        on_reserve_dispatch: Callable[[], None] | None = None,
+        validate_payload: Callable[[Mapping[str, object]], None] | None = None,
     ) -> JsonDict:
         "Update the site battery profile and reserve percentage."
 
@@ -1988,6 +1997,8 @@ class EnphaseEVClient(MqttStreamSurface):
             battery_backup_percentage=battery_backup_percentage,
             operation_mode_sub_type=operation_mode_sub_type,
             devices=devices,
+            on_reserve_dispatch=on_reserve_dispatch,
+            validate_payload=validate_payload,
         )
 
     async def battery_mqtt_signed_url(self) -> JsonDict:
@@ -1995,38 +2006,24 @@ class EnphaseEVClient(MqttStreamSurface):
 
         return await api_battery_surface.battery_mqtt_signed_url(self)
 
-    async def set_battery_reserve_via_profile(
-        self,
-        *,
-        profile: str,
-        battery_backup_percentage: int,
-        operation_mode_sub_type: str | None = None,
-    ) -> JsonDict:
-        "Write a reserve-only change with the minimal /profile body."
-
-        return await api_battery_surface.set_battery_reserve_via_profile(
-            self,
-            profile=profile,
-            battery_backup_percentage=battery_backup_percentage,
-            operation_mode_sub_type=operation_mode_sub_type,
-        )
-
     async def set_battery_reserve_confirmed(
         self,
         *,
         profile: str,
         battery_backup_percentage: int,
-        operation_mode_sub_type: str | None = None,
-        timeout_s: float = 90.0,
-    ) -> BatteryReserveWriteResult:
-        "Write the reserve via /profile and confirm it from the MQTT stream."
+        validate_payload: Callable[[Mapping[str, object]], None],
+        on_submitted: Callable[[], None] | None = None,
+        on_dispatched: Callable[[], None] | None = None,
+    ) -> BatteryReserveWriteOutcome:
+        "Dispatch a reserve write and wait for its MQTT response when available."
 
         return await api_battery_surface.set_battery_reserve_confirmed(
             self,
             profile=profile,
             battery_backup_percentage=battery_backup_percentage,
-            operation_mode_sub_type=operation_mode_sub_type,
-            timeout_s=timeout_s,
+            validate_payload=validate_payload,
+            on_submitted=on_submitted,
+            on_dispatched=on_dispatched,
         )
 
     async def cancel_battery_profile_update(self) -> JsonDict:

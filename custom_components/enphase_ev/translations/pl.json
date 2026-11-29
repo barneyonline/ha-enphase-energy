@@ -2405,7 +2405,15 @@
         "name": "Domyślny poziom ładowania"
       },
       "battery_reserve": {
-        "name": "Rezerwa baterii"
+        "name": "Rezerwa baterii",
+        "state_attributes": {
+          "control_update_status": {
+            "name": "Stan żądania",
+            "state": {
+              "enphase_reported_success": "Enphase zgłosiło pomyślną zmianę"
+            }
+          }
+        }
       },
       "battery_shutdown_level": {
         "name": "Poziom wyłączenia baterii"
@@ -2940,12 +2948,20 @@
       "description": "Usługa ustawień uwierzytelniania ładowarki Enphase dla instalacji {site_id} jest niedostępna. Opcje uwierzytelniania aplikacji są tymczasowo wyłączone."
     },
     "battery_profile_pending": {
-      "title": "Oczekująca aktualizacja profilu baterii Enphase Energy",
+      "title": "Zmiana profilu akumulatora w Enphase Energy wymaga uwagi",
       "fix_flow": {
         "step": {
           "init": {
             "title": "Zmiana profilu baterii",
             "description": "Zmiana profilu baterii dla lokalizacji {site_id} oczekuje od ponad {pending_timeout_minutes} minut. Chmura może nadal przetwarzać żądanie.\n\nSprawdź stan lub anuluj oczekujące żądanie.",
+            "menu_options": {
+              "check_again": "Sprawdź ponownie",
+              "cancel_change": "Anuluj zmianę"
+            }
+          },
+          "rejected": {
+            "title": "Zmiana profilu baterii",
+            "description": "Enphase zgłosiło, że nie udało się zastosować zmiany rezerwy akumulatora. Sprawdź stan lub anuluj żądanie.",
             "menu_options": {
               "check_again": "Sprawdź ponownie",
               "cancel_change": "Anuluj zmianę"

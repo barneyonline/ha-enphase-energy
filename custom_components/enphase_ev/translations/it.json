@@ -2405,7 +2405,15 @@
         "name": "Livello di ricarica predefinito"
       },
       "battery_reserve": {
-        "name": "Riserva della batteria"
+        "name": "Riserva della batteria",
+        "state_attributes": {
+          "control_update_status": {
+            "name": "Stato della richiesta",
+            "state": {
+              "enphase_reported_success": "Enphase ha segnalato che la modifica è riuscita"
+            }
+          }
+        }
       },
       "battery_shutdown_level": {
         "name": "Livello di spegnimento batteria"
@@ -2940,12 +2948,20 @@
       "description": "Il servizio di impostazioni di autenticazione del caricabatterie Enphase per il sito {site_id} non è disponibile. I controlli di autenticazione dell'app sono temporaneamente disabilitati."
     },
     "battery_profile_pending": {
-      "title": "Aggiornamento del profilo batteria Enphase Energy in attesa",
+      "title": "La modifica del profilo della batteria Enphase Energy richiede attenzione",
       "fix_flow": {
         "step": {
           "init": {
             "title": "Modifica del profilo batteria",
             "description": "Una modifica del profilo batteria per il sito {site_id} è in attesa da oltre {pending_timeout_minutes} minuti. Il cloud potrebbe ancora elaborare la richiesta.\n\nControlla lo stato o annulla la richiesta in sospeso.",
+            "menu_options": {
+              "check_again": "Controlla di nuovo",
+              "cancel_change": "Annulla modifica"
+            }
+          },
+          "rejected": {
+            "title": "Modifica del profilo batteria",
+            "description": "Enphase ha segnalato che non è stato possibile applicare la modifica della riserva della batteria. Controlla lo stato o annulla la richiesta.",
             "menu_options": {
               "check_again": "Controlla di nuovo",
               "cancel_change": "Annulla modifica"

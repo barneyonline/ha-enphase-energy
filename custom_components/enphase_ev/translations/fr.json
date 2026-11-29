@@ -2405,7 +2405,15 @@
         "name": "Niveau de charge par défaut"
       },
       "battery_reserve": {
-        "name": "Réserve de batterie"
+        "name": "Réserve de batterie",
+        "state_attributes": {
+          "control_update_status": {
+            "name": "État de la demande",
+            "state": {
+              "enphase_reported_success": "Enphase a signalé que la modification a réussi"
+            }
+          }
+        }
       },
       "battery_shutdown_level": {
         "name": "Niveau d'arrêt de la batterie"
@@ -2940,12 +2948,20 @@
       "description": "Le service de paramètres d'authentification du chargeur Enphase pour le site {site_id} n'est pas disponible. Les contrôles d'authentification des applications sont temporairement désactivés."
     },
     "battery_profile_pending": {
-      "title": "Mise à jour du profil de batterie Enphase Energy en attente",
+      "title": "La modification du profil de batterie Enphase Energy nécessite votre attention",
       "fix_flow": {
         "step": {
           "init": {
             "title": "Modification du profil de batterie",
             "description": "Une modification du profil de batterie pour le site {site_id} est en attente depuis plus de {pending_timeout_minutes} minutes. Le cloud traite peut-être encore la demande.\n\nVérifiez l’état ou annulez la demande en attente.",
+            "menu_options": {
+              "check_again": "Vérifier à nouveau",
+              "cancel_change": "Annuler la modification"
+            }
+          },
+          "rejected": {
+            "title": "Modification du profil de batterie",
+            "description": "Enphase a indiqué que la modification de la réserve de la batterie n’a pas pu être appliquée. Vérifiez son état ou annulez la demande.",
             "menu_options": {
               "check_again": "Vérifier à nouveau",
               "cancel_change": "Annuler la modification"

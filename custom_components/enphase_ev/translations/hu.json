@@ -2405,7 +2405,15 @@
         "name": "Alapértelmezett töltési szint"
       },
       "battery_reserve": {
-        "name": "Akkumulátor tartalék"
+        "name": "Akkumulátor tartalék",
+        "state_attributes": {
+          "control_update_status": {
+            "name": "A kérés állapota",
+            "state": {
+              "enphase_reported_success": "Az Enphase sikeres módosítást jelzett"
+            }
+          }
+        }
       },
       "battery_shutdown_level": {
         "name": "Akkumulátor leállítási szint"
@@ -2940,12 +2948,20 @@
       "description": "Az Enphase töltő hitelesítési beállítási szolgáltatása a {site_id} helyszínhez nem érhető el. Az alkalmazáshitelesítési vezérlők ideiglenesen le vannak tiltva."
     },
     "battery_profile_pending": {
-      "title": "Az Enphase Energy akkumulátorprofil frissítése függőben",
+      "title": "Az Enphase Energy akkumulátorprofiljának módosítása figyelmet igényel",
       "fix_flow": {
         "step": {
           "init": {
             "title": "Akkumulátorprofil módosítása",
             "description": "A(z) {site_id} hely akkumulátorprofil-módosítása több mint {pending_timeout_minutes} perce függőben van. Előfordulhat, hogy a felhő még feldolgozza a kérést.\n\nEllenőrizze az állapotot, vagy vonja vissza a függőben lévő kérést.",
+            "menu_options": {
+              "check_again": "Újraellenőrzés",
+              "cancel_change": "Módosítás visszavonása"
+            }
+          },
+          "rejected": {
+            "title": "Akkumulátorprofil módosítása",
+            "description": "Az Enphase jelezte, hogy nem tudta alkalmazni az akkumulátortartalék módosítását. Ellenőrizze az állapotot, vagy vonja vissza a kérést.",
             "menu_options": {
               "check_again": "Újraellenőrzés",
               "cancel_change": "Módosítás visszavonása"

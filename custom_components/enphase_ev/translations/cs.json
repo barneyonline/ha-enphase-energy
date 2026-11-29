@@ -2405,7 +2405,15 @@
         "name": "Výchozí úroveň nabíjení"
       },
       "battery_reserve": {
-        "name": "Rezerva baterie"
+        "name": "Rezerva baterie",
+        "state_attributes": {
+          "control_update_status": {
+            "name": "Stav požadavku",
+            "state": {
+              "enphase_reported_success": "Enphase oznámil úspěšné provedení"
+            }
+          }
+        }
       },
       "battery_shutdown_level": {
         "name": "Úroveň vypnutí baterie"
@@ -2940,12 +2948,20 @@
       "description": "Služba nastavení ověření nabíječky Enphase pro systém {site_id} není k dispozici. Ovládací prvky ověřování aplikací jsou dočasně zakázány."
     },
     "battery_profile_pending": {
-      "title": "Probíhá aktualizace profilu baterie Enphase Energy",
+      "title": "Změna profilu baterie Enphase Energy vyžaduje pozornost",
       "fix_flow": {
         "step": {
           "init": {
             "title": "Změna profilu baterie",
             "description": "Změna profilu baterie pro lokalitu {site_id} čeká déle než {pending_timeout_minutes} minut. Cloud může požadavek stále zpracovávat.\n\nZkontrolujte stav nebo zrušte čekající požadavek.",
+            "menu_options": {
+              "check_again": "Zkontrolovat znovu",
+              "cancel_change": "Zrušit změnu"
+            }
+          },
+          "rejected": {
+            "title": "Změna profilu baterie",
+            "description": "Enphase oznámil, že změnu rezervy baterie nelze použít. Zkontrolujte její stav nebo požadavek zrušte.",
             "menu_options": {
               "check_again": "Zkontrolovat znovu",
               "cancel_change": "Zrušit změnu"

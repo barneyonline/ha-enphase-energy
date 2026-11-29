@@ -2405,7 +2405,15 @@
         "name": "Standardladdningsnivå"
       },
       "battery_reserve": {
-        "name": "Batterireserv"
+        "name": "Batterireserv",
+        "state_attributes": {
+          "control_update_status": {
+            "name": "Status för begäran",
+            "state": {
+              "enphase_reported_success": "Enphase rapporterade att ändringen lyckades"
+            }
+          }
+        }
       },
       "battery_shutdown_level": {
         "name": "Batteriets avstängningsnivå"
@@ -2940,12 +2948,20 @@
       "description": "Enphase-laddningsautentiseringstjänsten för anläggning {site_id} är inte tillgänglig. Appautentiseringskontroller är tillfälligt inaktiverade."
     },
     "battery_profile_pending": {
-      "title": "Uppdatering av Enphase Energy-batteriprofil väntar",
+      "title": "Ändringen av batteriprofilen i Enphase Energy kräver åtgärd",
       "fix_flow": {
         "step": {
           "init": {
             "title": "Ändring av batteriprofil",
             "description": "En ändring av batteriprofilen för anläggning {site_id} har varit väntande i mer än {pending_timeout_minutes} minuter. Molntjänsten kan fortfarande bearbeta begäran.\n\nKontrollera statusen eller avbryt den väntande begäran.",
+            "menu_options": {
+              "check_again": "Kontrollera igen",
+              "cancel_change": "Avbryt ändring"
+            }
+          },
+          "rejected": {
+            "title": "Ändring av batteriprofil",
+            "description": "Enphase rapporterade att ändringen av batterireserven inte kunde genomföras. Kontrollera statusen eller avbryt begäran.",
             "menu_options": {
               "check_again": "Kontrollera igen",
               "cancel_change": "Avbryt ändring"

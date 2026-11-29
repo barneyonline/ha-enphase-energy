@@ -2405,7 +2405,15 @@
         "name": "Nivel implicit de încărcare"
       },
       "battery_reserve": {
-        "name": "Rezervă baterie"
+        "name": "Rezervă baterie",
+        "state_attributes": {
+          "control_update_status": {
+            "name": "Starea solicitării",
+            "state": {
+              "enphase_reported_success": "Enphase a raportat că modificarea a reușit"
+            }
+          }
+        }
       },
       "battery_shutdown_level": {
         "name": "Nivel de oprire a bateriei"
@@ -2940,12 +2948,20 @@
       "description": "Serviciul de setări de autentificare a încărcătorului Enphase pentru instalația {site_id} nu este disponibil. Comenzile de autentificare a aplicației sunt dezactivate temporar."
     },
     "battery_profile_pending": {
-      "title": "Actualizarea profilului bateriei Enphase Energy este în așteptare",
+      "title": "Modificarea profilului bateriei Enphase Energy necesită atenție",
       "fix_flow": {
         "step": {
           "init": {
             "title": "Schimbarea profilului bateriei",
             "description": "O modificare a profilului bateriei pentru instalația {site_id} este în așteptare de mai mult de {pending_timeout_minutes} minute. Serviciul cloud poate încă procesa solicitarea.\n\nVerificați starea sau anulați cererea în așteptare.",
+            "menu_options": {
+              "check_again": "Verifică din nou",
+              "cancel_change": "Anulează schimbarea"
+            }
+          },
+          "rejected": {
+            "title": "Schimbarea profilului bateriei",
+            "description": "Enphase a raportat că nu a putut aplica modificarea rezervei bateriei. Verifică starea sau anulează solicitarea.",
             "menu_options": {
               "check_again": "Verifică din nou",
               "cancel_change": "Anulează schimbarea"
