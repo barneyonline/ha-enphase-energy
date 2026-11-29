@@ -458,12 +458,7 @@ class SystemProfileSelect(CoordinatorEntity, SelectEntity):  # type: ignore[misc
 
     @property
     def current_option(self) -> str | None:
-        selected = current_control_value(
-            self._coord,
-            "system_profile",
-            "profile_key",
-            self._coord.battery_live_profile or self._coord.battery_profile,
-        )
+        selected = self._coord.battery_displayed_profile
         if not selected:
             return None
         return battery_profile_label(

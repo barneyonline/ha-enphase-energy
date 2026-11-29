@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass
+from http import HTTPStatus
 import time
 from typing import TYPE_CHECKING
 
+from aiohttp import ClientResponseError
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 
 from .const import DOMAIN
@@ -22,18 +24,27 @@ class EVBatteryPreference:
     minimum: int
 
 
-def parse_preference(payload: object) -> EVBatteryPreference | None:
-    """Accept only complete EV fields; never infer bounds from backup reserve."""
-    if not isinstance(payload, dict):
-        return None
-    data = payload.get("data")
+@dataclass(frozen=True, slots=True)
+class EVBatteryPreferenceSnapshot:
+    seen: bool = False
+    supported: bool | None = None
+    value: EVBatteryPreference | None = None
+
+
+def _ev_preference_fields(data: object) -> dict[str, object] | None:
     devices = data.get("devices") if isinstance(data, dict) else None
     evse = devices.get("iqEvse") if isinstance(devices, dict) else None
-    if not isinstance(evse, dict):
+    return evse if isinstance(evse, dict) else None
+
+
+def _parse_ev_preference(
+    fields: dict[str, object] | None,
+) -> EVBatteryPreference | None:
+    if fields is None:
         return None
-    enabled = evse.get("useBatteryForEVSE")
-    limit = evse.get("batteryLimit")
-    minimum = evse.get("minBatteryLimit")
+    enabled = fields.get("useBatteryForEVSE")
+    limit = fields.get("batteryLimit")
+    minimum = fields.get("minBatteryLimit")
     if type(enabled) is not bool or type(limit) is not int or type(minimum) is not int:
         return None
     if not 0 <= minimum <= 100 or not 0 <= limit <= 100:
@@ -50,23 +61,41 @@ class EVBatteryPreferences:
         self.runtime = runtime
         self.value: EVBatteryPreference | None = None
         self.seen = False
-        self.supported: bool | None = None
+        self._site_supported: bool | None = None
+        self._settings_supported: bool | None = None
         self.generation = 0
         self._lock = asyncio.Lock()
 
     def observe(self, payload: object) -> None:
-        self.value = parse_preference(payload)
-        if isinstance(payload, dict):
-            data = payload.get("data")
-            devices = data.get("devices") if isinstance(data, dict) else None
-            evse = devices.get("iqEvse") if isinstance(devices, dict) else None
-            if isinstance(evse, dict) and "useBatteryForEVSE" in evse:
-                self._mark_seen()
+        self._observe_settings_data(self.runtime.battery_settings_data(payload))
 
-    def observe_capabilities(self, data: dict[str, object]) -> None:
+    def _observe_settings_data(self, data: dict[str, object] | None) -> None:
+        fields = _ev_preference_fields(data)
+        self.value = _parse_ev_preference(fields)
+        if data is None:
+            return
         flag = data.get("isUseBatteryForEVSESupported")
         if type(flag) is bool:
-            self.supported = flag
+            self._settings_supported = flag
+        elif self.value is not None and self._settings_supported is None:
+            self._settings_supported = True
+        if flag is True or (fields is not None and "useBatteryForEVSE" in fields):
+            self._mark_seen()
+
+    @property
+    def supported(self) -> bool | None:
+        if self._site_supported is False or self._settings_supported is False:
+            return False
+        return self._site_supported or self._settings_supported
+
+    @property
+    def snapshot(self) -> EVBatteryPreferenceSnapshot:
+        return EVBatteryPreferenceSnapshot(self.seen, self.supported, self.value)
+
+    def observe_site_capabilities(self, data: dict[str, object]) -> None:
+        flag = data.get("isUseBatteryForEVSESupported")
+        if type(flag) is bool:
+            self._site_supported = flag
             if flag:
                 self._mark_seen()
 
@@ -79,11 +108,36 @@ class EVBatteryPreferences:
             snapshot.schedule_save()
 
     @property
+    def displayed_enabled(self) -> bool:
+        if self.runtime.ai_optimisation_active:
+            return self.available
+        return self.value is not None and self.value.enabled
+
+    @property
+    def displayed_limit(self) -> int | None:
+        if self.runtime.ai_optimisation_active:
+            # AI manages EV discharge down to the battery reserve.
+            return self.runtime.ai_optimisation_settings.reserve
+        if self.value is not None and self.value.limit >= self.value.minimum:
+            return self.value.limit
+        # Zero below the allowed range denotes a disabled preference.
+        return None
+
+    @property
+    def displayed_minimum(self) -> int:
+        if self.runtime.ai_optimisation_active or self.value is None:
+            return 0
+        return self.value.minimum
+
+    @property
     def available(self) -> bool:
+        if self.supported is False:
+            return False
+        if self.runtime.ai_optimisation_active:
+            return self.supported is True
         coord = self.runtime.coordinator
         return bool(
             self.value is not None
-            and self.supported is not False
             and coord.battery_write_access_confirmed
             and coord.battery_system_task is not True
         )
@@ -93,29 +147,53 @@ class EVBatteryPreferences:
         """Report an in-flight Settings read or preference write."""
         return self._lock.locked()
 
+    def _observe_manual_write_settings(
+        self, payload: object, read_generation: int, started: float
+    ) -> EVBatteryPreference | None:
+        """Apply fresh settings and check that the manual preference can be written."""
+        if read_generation != self.runtime.profile_read_generation:
+            return None
+        self.runtime._apply_battery_permission_payload(
+            payload, settings_read_started=started
+        )
+        data = self.runtime.battery_settings_data(payload)
+        self._observe_settings_data(data)
+        if (
+            data is not None
+            and self.runtime.normalize_battery_profile_key(data.get("profile"))
+            == "ai_optimisation"
+        ):
+            self.runtime.apply_battery_settings_readback(
+                payload, requested_mono=started
+            )
+            return None
+        if self.runtime.ai_optimisation_blocks_writes or not self.available:
+            return None
+        return self.value
+
     async def async_update(
         self, *, enabled: bool | None = None, limit: float | None = None
     ) -> None:
         """Read companions inside the lock and expose only authoritative state."""
         async with self._lock:
+            self.runtime.assert_ai_managed_settings_writable()
             coord = self.runtime.coordinator
             await self.runtime.async_ensure_battery_write_access_confirmed()
             self.generation += 1
             try:
+                read_generation = self.runtime.profile_read_generation
                 started = time.monotonic()
                 payload = await coord.client.battery_settings_details()
                 self.runtime.storm_guard_stuck_profile.note_settings(payload, started)
-                self.runtime._apply_battery_permission_payload(
-                    payload, settings_read_started=started
+                current = self._observe_manual_write_settings(
+                    payload, read_generation, started
                 )
-                self.observe(payload)
-                if not self.available or self.value is None:
+                if current is None:
                     raise ServiceValidationError(
                         "Battery-to-EV preferences are unavailable.",
                         translation_domain=DOMAIN,
                         translation_key="battery_settings_updates_unavailable",
                     )
-                current = self.value
                 target_enabled = current.enabled if enabled is None else enabled
                 target_limit = current.limit if limit is None else limit
                 # The captured disabled sentinel is not an enabled threshold.
@@ -142,9 +220,18 @@ class EVBatteryPreferences:
                 expected = EVBatteryPreference(
                     target_enabled, int(target_limit), current.minimum
                 )
-                response = await coord.client.set_ev_battery_preference(
-                    enabled=expected.enabled, limit=expected.limit
-                )
+                try:
+                    response = await coord.client.set_ev_battery_preference(
+                        enabled=expected.enabled, limit=expected.limit
+                    )
+                except ClientResponseError as err:
+                    if err.status != HTTPStatus.BAD_REQUEST:
+                        raise
+                    self.value = None
+                    raise ServiceValidationError(
+                        translation_domain=DOMAIN,
+                        translation_key="ev_battery_update_unconfirmed",
+                    ) from err
                 data = response.get("data")
                 if (
                     response.get("type") != "iqevse-battery-preference"
@@ -156,8 +243,12 @@ class EVBatteryPreferences:
                         translation_domain=DOMAIN,
                         translation_key="ev_battery_update_unconfirmed",
                     )
-                self.observe(await coord.client.battery_settings_details())
-                if self.value is None or (self.value.enabled, self.value.limit) != (
+                started = time.monotonic()
+                readback = await coord.client.battery_settings_details()
+                confirmed = self._observe_manual_write_settings(
+                    readback, read_generation, started
+                )
+                if confirmed is None or (confirmed.enabled, confirmed.limit) != (
                     expected.enabled,
                     expected.limit,
                 ):

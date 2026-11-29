@@ -190,7 +190,7 @@ async def test_endpoint_success_cache_and_failure_are_distinguished(tracker):
     coord._battery_profile = "self-consumption"
     coord._battery_settings_payload = {"profile": "self-consumption"}
     coord.battery_runtime = SimpleNamespace(
-        normalize_battery_profile_key=lambda value: value,
+        battery_profile_feedback_key=lambda value, *, settings: value,
         settings_profile_readback_allowed=True,
     )
     coord.battery_profile_pending = False
@@ -934,6 +934,44 @@ def test_schedule_intent_matches_normalized_wire_values(coordinator_factory):
         {"slots": [{"enabled": True}, {"enabled": True}]},
         {"slots": {"a": {"enabled": True}, "b": {"enabled": True}}},
     )
+
+
+def test_reserve_update_ignores_settings_profile_from_another_mode(
+    coordinator_factory,
+):
+    from custom_components.enphase_ev.control_values import fresh_control_values
+
+    coord = coordinator_factory()
+    coord._battery_profile = "self-consumption"
+    coord._battery_settings_payload = {"profile": "cost_savings"}
+    ledger = coord.control_updates
+    reserve = ledger.begin("battery_reserve", None, {"reserve": 25}, {"reserve": 20})
+    ledger.hold_related(
+        "system_profile", None, reserve, {"profile_key": "self-consumption"}
+    )
+
+    assert fresh_control_values(coord, "system_profile", "battery_settings") == {}
+
+
+def test_ready_legacy_profile_ignores_out_of_range_settings_reserve(
+    coordinator_factory,
+):
+    from custom_components.enphase_ev.control_values import fresh_control_values
+
+    coord = coordinator_factory()
+    coord._battery_profile = "self-consumption"
+    coord._battery_settings_payload = {
+        "profile": "self-consumption",
+        "batteryBackupPercentage": 101,
+    }
+    ledger = coord.control_updates
+    profile = ledger.begin(
+        "system_profile", None, {"profile_key": "self-consumption"}, {}
+    )
+    ledger.hold_related("battery_reserve", None, profile, {"reserve": 20})
+
+    assert not coord.battery_profile_pending
+    assert fresh_control_values(coord, "battery_reserve", "battery_settings") == {}
 
 
 def test_schedule_readback_uses_individual_enable_flags(coordinator_factory):

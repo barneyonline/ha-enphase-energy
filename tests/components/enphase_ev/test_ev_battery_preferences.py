@@ -4,18 +4,30 @@ import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, call
 
+from aiohttp import ClientResponseError
 import pytest
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 
 from custom_components.enphase_ev.api_client import battery_surface
+from custom_components.enphase_ev.battery_runtime import BatteryRuntime
 from custom_components.enphase_ev.ev_battery_preferences import (
     EVBatteryPreference,
     EVBatteryPreferences,
-    parse_preference,
     preferences_for,
 )
-from custom_components.enphase_ev.number import EVBatteryLimitNumber
-from custom_components.enphase_ev.switch import GreenBatterySwitch
+from custom_components.enphase_ev.number import (
+    BatteryReserveNumber,
+    EVBatteryLimitNumber,
+)
+from custom_components.enphase_ev.select import SystemProfileSelect
+from custom_components.enphase_ev.switch import (
+    ChargeFromGridScheduleSwitch,
+    ChargeFromGridSwitch,
+    DischargeToGridScheduleSwitch,
+    GreenBatterySwitch,
+    RestrictBatteryDischargeScheduleSwitch,
+    _retained_site_switch_keys,
+)
 
 from .random_ids import RANDOM_SERIAL
 
@@ -38,6 +50,1089 @@ def payload(enabled=False, limit=90, minimum=10):
     }
 
 
+def ai_settings_payload():
+    settings = payload(False, 0, 20)
+    settings["data"].update(
+        {
+            "profile": "ai_optimisation",
+            "batteryBackupPercentage": 20,
+            "cfgControl": {"show": True, "enabled": True, "locked": True},
+            "dtgControl": {"show": True, "enabled": True, "locked": True},
+            "rbdControl": {"show": True, "enabled": False, "locked": True},
+            "chargeFromGrid": True,
+            "chargeFromGridScheduleEnabled": False,
+        }
+    )
+    return settings
+
+
+@pytest.mark.asyncio
+async def test_ai_settings_show_effective_values_and_block_writes(
+    coordinator_factory,
+):
+    coord = coordinator_factory()
+    coord.battery_state._battery_user_is_owner = True
+    runtime = coord.battery_runtime
+    settings = ai_settings_payload()
+    settings["data"]["batteryBackupPercentageMin"] = 20
+    coord.client.battery_settings_details = AsyncMock(return_value=settings)
+    assert await runtime.async_refresh_battery_settings(force=True)
+    coord.client.set_ev_battery_preference = AsyncMock()
+    coord.client.set_battery_settings = AsyncMock()
+    number = EVBatteryLimitNumber(coord)
+    ev_switch = GreenBatterySwitch(coord, RANDOM_SERIAL)
+    grid_charge = ChargeFromGridSwitch(coord)
+    grid_discharge = DischargeToGridScheduleSwitch(coord)
+    restrict_discharge = RestrictBatteryDischargeScheduleSwitch(coord)
+
+    assert number.available
+    assert number.native_value == 20
+    assert number.extra_state_attributes["read_only"] is True
+    assert {
+        "charge_from_grid",
+        "discharge_to_grid_schedule",
+        "restrict_battery_discharge_schedule",
+    } <= _retained_site_switch_keys(coord)
+    for switch, enabled in (
+        (ev_switch, True),
+        (grid_charge, True),
+        (grid_discharge, True),
+        (restrict_discharge, False),
+    ):
+        assert switch.available
+        assert switch.is_on is enabled
+        assert switch.extra_state_attributes["read_only"] is True
+        with pytest.raises(ServiceValidationError):
+            await (switch.async_turn_off() if enabled else switch.async_turn_on())
+    with pytest.raises(ServiceValidationError):
+        await number.async_set_native_value(25)
+    with pytest.raises(ServiceValidationError):
+        await coord.async_set_charge_from_grid_schedule_enabled(True)
+    assert number.native_value == 20
+    coord.client.battery_settings_details.assert_awaited_once_with()
+    coord.client.set_ev_battery_preference.assert_not_awaited()
+    coord.client.set_battery_settings.assert_not_awaited()
+
+    settings["data"]["batteryBackupPercentage"] = 5
+    settings["data"]["batteryBackupPercentageMin"] = 5
+    settings["data"]["dtgControl"]["show"] = False
+    runtime.apply_battery_settings_readback(settings)
+    assert number.native_value == 5
+    assert number.native_min_value == 0
+    assert not grid_discharge.available
+    assert "discharge_to_grid_schedule" not in _retained_site_switch_keys(coord)
+
+    manual = payload(False, 95, 10)
+    manual["data"]["profile"] = "self-consumption"
+    runtime.apply_battery_settings_readback(manual)
+    runtime.ev_preferences.observe(manual)
+    assert number.native_value == 95
+    assert "read_only" not in number.extra_state_attributes
+    assert ev_switch.is_on is False
+    assert "read_only" not in ev_switch.extra_state_attributes
+
+
+@pytest.mark.asyncio
+async def test_pending_ai_profile_blocks_ev_write_during_settings_read(
+    coordinator_factory,
+):
+    coord = coordinator_factory()
+    coord.battery_state._battery_user_is_owner = True
+    prefs = coord.battery_runtime.ev_preferences
+    prefs.observe(payload())
+
+    async def read_settings():
+        coord.battery_state._battery_pending_profile = "ai_optimisation"
+        return payload()
+
+    coord.client.battery_settings_details = AsyncMock(side_effect=read_settings)
+    coord.client.set_ev_battery_preference = AsyncMock()
+
+    with pytest.raises(ServiceValidationError):
+        await EVBatteryLimitNumber(coord).async_set_native_value(25)
+    coord.client.set_ev_battery_preference.assert_not_awaited()
+
+
+@pytest.mark.parametrize("flat", [False, True])
+@pytest.mark.asyncio
+async def test_fresh_ai_settings_block_ev_writes_before_profile_poll(
+    coordinator_factory,
+    flat,
+):
+    coord = coordinator_factory()
+    coord.battery_state._battery_user_is_owner = True
+    runtime = coord.battery_runtime
+    runtime.parse_battery_settings_payload(
+        {
+            "data": {
+                "profile": "self-consumption",
+                "dtgControl": {"show": True, "enabled": True},
+            }
+        }
+    )
+    prefs = runtime.ev_preferences
+    prefs.observe(payload())
+    settings = ai_settings_payload()
+    del settings["data"]["dtgControl"]
+    settings["data"]["isUseBatteryForEVSESupported"] = True
+    coord.client.battery_settings_details = AsyncMock(
+        return_value=settings["data"] if flat else settings
+    )
+    coord.client.set_ev_battery_preference = AsyncMock(
+        side_effect=ClientResponseError(
+            Mock(real_url="battery preference"), (), status=400
+        )
+    )
+
+    number = EVBatteryLimitNumber(coord)
+    with pytest.raises(ServiceValidationError):
+        await number.async_set_native_value(25)
+    assert number.available
+    assert number.native_value == 20
+    assert number.extra_state_attributes["read_only"] is True
+    assert coord.battery_dtg_control is None
+    assert not DischargeToGridScheduleSwitch(coord).available
+    coord.client.set_ev_battery_preference.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_live_profile_controls_display_during_profile_disagreement(
+    coordinator_factory,
+):
+    coord = coordinator_factory()
+    coord.battery_state._battery_user_is_owner = True
+    coord.battery_runtime.apply_battery_settings_readback(ai_settings_payload())
+    coord.battery_state._battery_profile = "self-consumption"
+    coord.battery_state._battery_live_profile = "ai_optimisation"
+    prefs = coord.battery_runtime.ev_preferences
+    prefs.observe(payload(False, 95))
+    number = EVBatteryLimitNumber(coord)
+    profile = SystemProfileSelect(coord)
+    assert profile.current_option == "AI Optimisation"
+    assert number.native_value == 20
+    assert number.extra_state_attributes["read_only"] is True
+
+    coord.battery_state._battery_profile = "ai_optimisation"
+    coord.battery_state._battery_live_profile = "self-consumption"
+    assert profile.current_option == "Self-Consumption"
+    assert number.native_value == 95
+    coord.client.battery_settings_details = AsyncMock()
+    with pytest.raises(ServiceValidationError):
+        await number.async_set_native_value(25)
+    coord.client.battery_settings_details.assert_not_awaited()
+
+
+@pytest.mark.parametrize("explicit_capability", [False, True])
+@pytest.mark.asyncio
+async def test_ai_ev_uses_confirmed_reserve_without_manual_preferences(
+    coordinator_factory, explicit_capability
+):
+    coord = coordinator_factory()
+    runtime = coord.battery_runtime
+    settings = ai_settings_payload()
+    del settings["data"]["devices"]
+    if explicit_capability:
+        settings["data"]["isUseBatteryForEVSESupported"] = True
+    else:
+        runtime.ev_preferences.observe(payload())
+    coord.client.battery_settings_details = AsyncMock(return_value=settings)
+    assert await runtime.async_refresh_battery_settings(force=True)
+
+    number = EVBatteryLimitNumber(coord)
+    switch = GreenBatterySwitch(coord, RANDOM_SERIAL)
+    assert runtime.ev_preferences.value is None
+    assert number.available
+    assert number.native_value == BatteryReserveNumber(coord).native_value == 20
+    assert switch.available
+    assert switch.is_on
+
+    runtime.set_battery_pending(profile="self-consumption", reserve=35, sub_type=None)
+    assert coord.battery_effective_backup_percentage == 35
+    assert number.native_value == 20
+
+    runtime.ev_preferences.observe_site_capabilities(
+        {"isUseBatteryForEVSESupported": False}
+    )
+    assert not number.available
+    assert not switch.available
+    assert not switch.is_on
+
+
+@pytest.mark.parametrize("ai_settings_first", [False, True])
+def test_ai_display_does_not_mix_manual_profile_readback(
+    coordinator_factory, ai_settings_first
+):
+    coord = coordinator_factory()
+    runtime = coord.battery_runtime
+    coord.battery_state._battery_live_profile = "ai_optimisation"
+    ai = ai_settings_payload()
+    manual = {
+        "data": {
+            "profile": "self-consumption",
+            "batteryBackupPercentage": 35,
+            "cfgControl": {
+                "show": True,
+                "enabled": False,
+                "locked": False,
+                "forceScheduleSupported": True,
+            },
+            "chargeFromGridScheduleEnabled": True,
+            "dtgControl": {"show": True, "enabled": False, "locked": False},
+            "rbdControl": {"show": True, "enabled": True, "locked": False},
+        }
+    }
+    if ai_settings_first:
+        runtime.apply_battery_settings_readback(ai)
+    runtime.parse_battery_profile_payload(manual)
+    if not ai_settings_first:
+        runtime.apply_battery_settings_readback(ai)
+    runtime.ev_preferences.observe(ai)
+
+    assert SystemProfileSelect(coord).current_option == "AI Optimisation"
+    assert EVBatteryLimitNumber(coord).native_value == 20
+    assert ChargeFromGridSwitch(coord).is_on
+    assert not ChargeFromGridScheduleSwitch(coord).available
+    discharge = DischargeToGridScheduleSwitch(coord)
+    assert discharge.is_on
+    assert discharge.extra_state_attributes["schedule_enabled"] is True
+    assert "start_time" not in discharge.extra_state_attributes
+    assert not RestrictBatteryDischargeScheduleSwitch(coord).is_on
+
+
+@pytest.mark.asyncio
+async def test_ai_settings_arriving_before_live_profile_are_ready_on_transition(
+    coordinator_factory,
+):
+    coord = coordinator_factory()
+    runtime = coord.battery_runtime
+    manual = {"data": {"profile": "self-consumption", "batteryBackupPercentage": 35}}
+    runtime.parse_battery_profile_payload(manual)
+    coord.client.battery_settings_details = AsyncMock(
+        return_value=ai_settings_payload()
+    )
+    assert await runtime.async_refresh_battery_settings(force=True)
+    runtime.parse_battery_profile_payload(manual)
+    assert SystemProfileSelect(coord).current_option == "Self-Consumption"
+    with pytest.raises(ServiceValidationError):
+        runtime.assert_ai_managed_settings_writable()
+
+    runtime.parse_battery_status_payload(
+        {"storages": [{"id": 1, "battery_mode": "AI Optimisation"}]}
+    )
+    assert SystemProfileSelect(coord).current_option == "AI Optimisation"
+    assert EVBatteryLimitNumber(coord).native_value == 20
+    assert ChargeFromGridSwitch(coord).is_on
+
+    runtime.parse_battery_status_payload({"storages": [{"id": 1}]})
+    runtime.parse_battery_status_payload(
+        {"storages": [{"id": 1, "battery_mode": "Self-Consumption"}]}
+    )
+    assert runtime.ai_optimisation_settings.reserve is None
+    runtime.parse_battery_status_payload(
+        {"storages": [{"id": 1, "battery_mode": "AI Optimisation"}]}
+    )
+    assert EVBatteryLimitNumber(coord).native_value is None
+    assert not ChargeFromGridSwitch(coord).available
+
+
+@pytest.mark.asyncio
+async def test_only_explicit_manual_settings_can_supersede_an_ai_report(
+    coordinator_factory,
+):
+    coord = coordinator_factory()
+    runtime = coord.battery_runtime
+    manual = {"data": {"profile": "self-consumption", "batteryBackupPercentage": 35}}
+    runtime.parse_battery_profile_payload(manual)
+    runtime.apply_battery_settings_readback(ai_settings_payload())
+    runtime.ev_preferences.observe(ai_settings_payload())
+
+    for settings in (
+        None,
+        payload(),
+        {"data": {"profile": None}},
+        {"profile": "unknown"},
+        {"profile": False},
+    ):
+        runtime.apply_battery_settings_readback(settings)
+        assert SystemProfileSelect(coord).current_option == "Self-Consumption"
+        with pytest.raises(ServiceValidationError):
+            await EVBatteryLimitNumber(coord).async_set_native_value(25)
+        with pytest.raises(ServiceValidationError):
+            await ChargeFromGridSwitch(coord).async_turn_on()
+        assert runtime.ai_optimisation_settings.reserve == 20
+
+    runtime.apply_battery_settings_readback(manual)
+    assert not coord.battery_ai_optimisation_blocks_writes
+    runtime.parse_battery_status_payload(
+        {"storages": [{"id": 1, "battery_mode": "AI Optimisation"}]}
+    )
+    assert EVBatteryLimitNumber(coord).native_value is None
+    assert not ChargeFromGridSwitch(coord).available
+
+
+@pytest.mark.parametrize("unrecognized_profile", ["unknown", "unexpected"])
+@pytest.mark.asyncio
+async def test_unknown_settings_profile_keeps_settings_only_ai_display(
+    coordinator_factory,
+    unrecognized_profile,
+):
+    coord = coordinator_factory()
+    runtime = coord.battery_runtime
+    settings = ai_settings_payload()
+    settings["data"]["operationModeSubType"] = "prioritize-energy"
+    unknown = payload(False, 95, 10)
+    unknown["data"]["profile"] = unrecognized_profile
+    unknown["data"]["operationModeSubType"] = "unexpected-subtype"
+    coord.client.battery_settings_details = AsyncMock(side_effect=[settings, unknown])
+    assert await runtime.async_refresh_battery_settings(force=True)
+    assert await runtime.async_refresh_battery_settings(force=True)
+    runtime.parse_battery_status_payload(
+        {
+            "included_count": 2,
+            "storages": [{"id": 1, "battery_mode": "Self-Consumption"}],
+        }
+    )
+
+    assert SystemProfileSelect(coord).current_option == "AI Optimisation"
+    assert EVBatteryLimitNumber(coord).native_value == 20
+    assert BatteryReserveNumber(coord).native_value == 20
+    assert coord.battery_effective_operation_mode_sub_type == "prioritize-energy"
+    grid_charge = ChargeFromGridSwitch(coord)
+    assert grid_charge.available
+    assert grid_charge.is_on
+
+
+@pytest.mark.parametrize("source", ["profile", "status"])
+@pytest.mark.parametrize("malformed_mode", ["unknown", False])
+def test_profile_placeholders_cannot_replace_ai_display(
+    coordinator_factory, source, malformed_mode
+):
+    coord = coordinator_factory()
+    runtime = coord.battery_runtime
+    settings = ai_settings_payload()
+    runtime.apply_battery_settings_readback(settings)
+    runtime.ev_preferences.observe(settings)
+
+    if source == "profile":
+        runtime.parse_battery_profile_payload(
+            {
+                "data": {
+                    "profile": malformed_mode,
+                    "batteryBackupPercentage": 80,
+                }
+            }
+        )
+    else:
+        runtime.parse_battery_status_payload(
+            {"storages": [{"id": 1, "battery_mode": malformed_mode}]}
+        )
+
+    assert SystemProfileSelect(coord).current_option == "AI Optimisation"
+    assert EVBatteryLimitNumber(coord).native_value == 20
+    assert BatteryReserveNumber(coord).native_value == 20
+    assert ChargeFromGridSwitch(coord).is_on
+
+
+@pytest.mark.parametrize("manual_first", ["profile", "settings"])
+@pytest.mark.parametrize("has_ai_settings", [False, True])
+@pytest.mark.parametrize("initial_profile", ["self-consumption", "ai_optimisation"])
+@pytest.mark.asyncio
+async def test_incomplete_status_keeps_live_ai_until_manual_mode_is_confirmed(
+    coordinator_factory, manual_first, has_ai_settings, initial_profile
+):
+    coord = coordinator_factory()
+    runtime = coord.battery_runtime
+    manual = {"data": {"profile": "self-consumption"}}
+    runtime.parse_battery_profile_payload({"data": {"profile": initial_profile}})
+    if has_ai_settings:
+        settings = ai_settings_payload()
+        runtime.apply_battery_settings_readback(settings)
+        runtime.ev_preferences.observe(settings)
+    else:
+        runtime.apply_battery_settings_readback(manual)
+    runtime.parse_battery_status_payload(
+        {"storages": [{"id": 1, "battery_mode": "AI Optimisation"}]}
+    )
+    runtime.parse_battery_status_payload(
+        {"storages": [{"id": 1, "battery_mode": "unknown"}]}
+    )
+
+    assert coord.battery_live_profile is None
+    assert runtime.profile_mismatch.live is None
+    profile = SystemProfileSelect(coord)
+    assert profile.current_option == "AI Optimisation"
+    assert "AI Optimisation" in profile.options
+    assert EVBatteryLimitNumber(coord).native_value == (20 if has_ai_settings else None)
+    with pytest.raises(ServiceValidationError):
+        await ChargeFromGridSwitch(coord).async_turn_on()
+
+    if manual_first == "profile":
+        runtime.parse_battery_profile_payload(manual)
+        assert coord.battery_ai_optimisation_blocks_writes
+        runtime.apply_battery_settings_readback(manual)
+    else:
+        runtime.apply_battery_settings_readback(manual)
+        assert coord.battery_ai_optimisation_blocks_writes
+        runtime.parse_battery_profile_payload(manual)
+
+    assert SystemProfileSelect(coord).current_option == "Self-Consumption"
+    assert not coord.battery_ai_optimisation_blocks_writes
+    assert runtime.ai_optimisation_settings.reserve is None
+
+
+@pytest.mark.parametrize(
+    "incomplete_status",
+    [
+        {
+            "storages": [
+                {"id": 1, "battery_mode": "Self-Consumption"},
+                {"id": 2, "battery_mode": "unknown"},
+            ]
+        },
+        {
+            "storages": [
+                {"id": 1, "battery_mode": "Self-Consumption"},
+                {"id": 2, "battery_mode": "AI Optimisation"},
+            ]
+        },
+        {"storages": [{"id": 1, "battery_mode": False}]},
+        {"storages": [{"id": 1, "battery_mode": "N/A"}]},
+        {"storages": [{"id": 1, "battery_mode": "unrecognized-label"}]},
+        {"storages": [{"battery_mode": "Self-Consumption"}]},
+        {
+            "included_count": 0,
+            "storages": [{"id": 1, "battery_mode": "Self-Consumption"}],
+        },
+        {
+            "included_count": 2,
+            "storages": [{"id": 1, "battery_mode": "Self-Consumption"}],
+        },
+        {
+            "included_count": 2,
+            "excluded_count": 0,
+            "storages": [
+                {"id": 1, "battery_mode": "Self-Consumption"},
+                {"id": 2, "battery_mode": "Self-Consumption", "excluded": True},
+            ],
+        },
+        {
+            "included_count": 1,
+            "excluded_count": 1,
+            "storages": [
+                {"id": 1, "battery_mode": "Self-Consumption"},
+                {"id": 1, "battery_mode": "Self-Consumption", "excluded": True},
+            ],
+        },
+    ],
+)
+def test_incomplete_battery_status_keeps_live_ai(
+    coordinator_factory, incomplete_status
+):
+    coord = coordinator_factory()
+    runtime = coord.battery_runtime
+    runtime.parse_battery_profile_payload({"data": {"profile": "self-consumption"}})
+    runtime.parse_battery_status_payload(
+        {"storages": [{"id": 1, "battery_mode": "AI Optimisation"}]}
+    )
+    runtime.parse_battery_status_payload(incomplete_status)
+    assert coord.battery_live_profile is None
+    assert SystemProfileSelect(coord).current_option == "AI Optimisation"
+    assert coord.battery_ai_optimisation_blocks_writes
+    assert runtime.profile_mismatch.live is None
+
+
+@pytest.mark.parametrize("source", ["live", "settings"])
+@pytest.mark.asyncio
+async def test_incomplete_status_feedback_cannot_override_ai(
+    coordinator_factory, source
+):
+    coord = coordinator_factory()
+    runtime = coord.battery_runtime
+    if source == "live":
+        runtime.parse_battery_profile_payload({"data": {"profile": "self-consumption"}})
+        runtime.parse_battery_status_payload(
+            {"storages": [{"id": 1, "battery_mode": "AI Optimisation"}]}
+        )
+    else:
+        runtime.apply_battery_settings_readback(ai_settings_payload())
+    coord.control_updates.begin(
+        "system_profile",
+        None,
+        {"profile_key": "self-consumption"},
+        {"profile_key": "ai_optimisation"},
+        group="battery_profile",
+    )
+    coord.client.battery_status = AsyncMock(
+        return_value={"storages": [{"id": 1, "battery_mode": "unknown"}]}
+    )
+
+    await runtime.async_refresh_battery_status(force=True)
+    assert coord.control_updates.values[("system_profile", None)]["profile_key"] is None
+    assert SystemProfileSelect(coord).current_option == "AI Optimisation"
+    with pytest.raises(ServiceValidationError):
+        await ChargeFromGridSwitch(coord).async_turn_on()
+
+
+@pytest.mark.parametrize("source", ["settings", "profile", "stale_settings"])
+@pytest.mark.asyncio
+async def test_rejected_profile_feedback_cannot_override_ai(
+    coordinator_factory, source
+):
+    coord = coordinator_factory()
+    runtime = coord.battery_runtime
+    settings = ai_settings_payload()
+    runtime.apply_battery_settings_readback(settings)
+    runtime.ev_preferences.observe(settings)
+    if source == "stale_settings":
+        runtime.parse_battery_profile_payload(settings)
+    coord.control_updates.begin(
+        "system_profile",
+        None,
+        {"profile_key": "self-consumption"},
+        {"profile_key": "ai_optimisation"},
+        group="battery_profile",
+    )
+    rejected_profile = "self-consumption" if source == "stale_settings" else False
+    response = {"data": {"profile": rejected_profile, "batteryBackupPercentage": 80}}
+    if source != "profile":
+        coord.client.battery_settings_details = AsyncMock(return_value=response)
+        await runtime.async_refresh_battery_settings(force=True)
+    else:
+        coord.client.storm_guard_profile = AsyncMock(return_value=response)
+        await runtime.async_refresh_storm_guard_profile(force=True)
+
+    assert SystemProfileSelect(coord).current_option == "AI Optimisation"
+    assert EVBatteryLimitNumber(coord).native_value == 20
+    assert BatteryReserveNumber(coord).native_value == 20
+
+
+def test_manual_confirmation_before_incomplete_status_can_release_ai(
+    coordinator_factory,
+):
+    coord = coordinator_factory()
+    runtime = coord.battery_runtime
+    runtime.parse_battery_status_payload(
+        {"storages": [{"id": 1, "battery_mode": "AI Optimisation"}]}
+    )
+    malformed = {"data": {"profile": False}}
+    runtime.parse_battery_profile_payload(malformed)
+    runtime.apply_battery_settings_readback(malformed)
+    runtime.parse_battery_status_payload({"storages": [{"id": 1}]})
+    assert coord.battery_ai_optimisation_blocks_writes
+
+    runtime.parse_battery_status_payload(
+        {"storages": [{"id": 1, "battery_mode": "AI Optimisation"}]}
+    )
+    manual = {"data": {"profile": "self-consumption"}}
+    runtime.parse_battery_profile_payload(manual)
+    runtime.apply_battery_settings_readback(manual)
+    assert coord.battery_ai_optimisation_blocks_writes
+    runtime.parse_battery_status_payload({"storages": [{"id": 1}]})
+    assert SystemProfileSelect(coord).current_option == "Self-Consumption"
+    assert not coord.battery_ai_optimisation_blocks_writes
+
+
+def test_manual_readbacks_keep_ai_values_while_tracked_profile_is_ai(
+    coordinator_factory,
+):
+    coord = coordinator_factory()
+    runtime = coord.battery_runtime
+    settings = ai_settings_payload()
+    runtime.apply_battery_settings_readback(settings)
+    runtime.ev_preferences.observe(settings)
+    runtime.parse_battery_status_payload(
+        {"storages": [{"id": 1, "battery_mode": "AI Optimisation"}]}
+    )
+    runtime.parse_battery_status_payload({"storages": [{"id": 1}]})
+    coord.control_updates.begin(
+        "system_profile",
+        None,
+        {"profile_key": "self-consumption"},
+        {"profile_key": "ai_optimisation"},
+        group="battery_profile",
+    )
+
+    manual = {"data": {"profile": "self-consumption"}}
+    runtime.parse_battery_profile_payload(manual)
+    runtime.apply_battery_settings_readback(manual)
+
+    assert not runtime.ai_optimisation_settings.retained_live_profile
+    assert SystemProfileSelect(coord).current_option == "AI Optimisation"
+    assert EVBatteryLimitNumber(coord).native_value == 20
+    assert ChargeFromGridSwitch(coord).is_on is True
+    assert coord.battery_ai_optimisation_blocks_writes
+
+
+def test_pending_ai_profile_cannot_replace_confirmed_settings(coordinator_factory):
+    coord = coordinator_factory()
+    runtime = coord.battery_runtime
+    confirmed = ai_settings_payload()
+    runtime.apply_battery_settings_readback(confirmed)
+    runtime.ev_preferences.observe(confirmed)
+    runtime.set_battery_pending(profile="ai_optimisation", reserve=30, sub_type=None)
+
+    unconfirmed = ai_settings_payload()
+    unconfirmed["data"]["batteryBackupPercentage"] = 30
+    unconfirmed["data"]["cfgControl"]["enabled"] = False
+    runtime.apply_battery_settings_readback(unconfirmed)
+
+    assert coord.battery_profile_pending
+    assert EVBatteryLimitNumber(coord).native_value == 20
+    assert ChargeFromGridSwitch(coord).is_on is True
+
+
+def test_ai_profile_reserve_is_independent_of_manual_bounds(coordinator_factory):
+    coord = coordinator_factory()
+    runtime = coord.battery_runtime
+    settings = ai_settings_payload()
+    settings["data"]["batteryBackupPercentageMin"] = 20
+    runtime.apply_battery_settings_readback(settings)
+    runtime.ev_preferences.observe(settings)
+
+    runtime.parse_battery_profile_payload(
+        {"data": {"profile": "ai_optimisation", "batteryBackupPercentage": 5}}
+    )
+
+    number = EVBatteryLimitNumber(coord)
+    assert number.native_value == 5
+    assert number.extra_state_attributes["read_only"] is True
+
+
+def test_spaced_live_self_consumption_label_can_release_ai(coordinator_factory):
+    coord = coordinator_factory()
+    runtime = coord.battery_runtime
+    manual = {"data": {"profile": "self-consumption"}}
+    runtime.parse_battery_profile_payload(manual)
+    runtime.apply_battery_settings_readback(manual)
+    runtime.parse_battery_status_payload(
+        {"storages": [{"id": 1, "battery_mode": "AI Optimisation"}]}
+    )
+    assert coord.battery_ai_optimisation_blocks_writes
+
+    runtime.parse_battery_status_payload(
+        {"storages": [{"id": 1, "battery_mode": "Self - Consumption"}]}
+    )
+    assert SystemProfileSelect(coord).current_option == "Self-Consumption"
+    assert not coord.battery_ai_optimisation_blocks_writes
+
+
+@pytest.mark.parametrize("manual_first", ["profile", "settings"])
+@pytest.mark.asyncio
+async def test_corroborated_regional_settings_can_clear_the_ai_write_lock(
+    coordinator_factory,
+    manual_first,
+):
+    coord = coordinator_factory()
+    runtime = coord.battery_runtime
+    regional = payload(False, 95, 10)
+    regional["data"]["profile"] = "regional_special"
+    coord.client.battery_settings_details = AsyncMock(
+        side_effect=[ai_settings_payload(), regional]
+    )
+    assert await runtime.async_refresh_battery_settings(force=True)
+    runtime.parse_battery_status_payload(
+        {"storages": [{"id": 1, "battery_mode": "AI Optimisation"}]}
+    )
+    runtime.parse_battery_status_payload({"storages": [{"id": 1}]})
+    regional_profile = {"data": {"profile": "regional_special"}}
+    if manual_first == "profile":
+        runtime.parse_battery_profile_payload(regional_profile)
+        assert coord.battery_ai_optimisation_blocks_writes
+        assert await runtime.async_refresh_battery_settings(force=True)
+    else:
+        assert await runtime.async_refresh_battery_settings(force=True)
+        assert coord.battery_ai_optimisation_blocks_writes
+        runtime.parse_battery_profile_payload(regional_profile)
+    runtime.assert_ai_managed_settings_writable()
+    assert SystemProfileSelect(coord).current_option == "Regional Special"
+    assert EVBatteryLimitNumber(coord).native_value == 95
+
+
+@pytest.mark.parametrize("stale_source", ["settings", "profile"])
+def test_manual_profile_confirmation_requires_both_sources_to_be_fresh(
+    coordinator_factory, monkeypatch, stale_source
+):
+    from custom_components.enphase_ev import battery_runtime
+
+    coord = coordinator_factory()
+    runtime = coord.battery_runtime
+    clock = [1000.0]
+    monkeypatch.setattr(
+        battery_runtime, "time", SimpleNamespace(monotonic=lambda: clock[0])
+    )
+    runtime.parse_battery_status_payload(
+        {"storages": [{"id": 1, "battery_mode": "AI Optimisation"}]}
+    )
+    runtime.parse_battery_status_payload({"storages": [{"id": 1}]})
+    manual = {"data": {"profile": "self-consumption"}}
+    observers = {
+        "settings": runtime.apply_battery_settings_readback,
+        "profile": runtime.parse_battery_profile_payload,
+    }
+    fresh_source = "profile" if stale_source == "settings" else "settings"
+    clock[0] += 1
+    observers[stale_source](manual)
+    clock[0] += 1000
+    observers[fresh_source](manual)
+    assert coord.battery_ai_optimisation_blocks_writes
+    clock[0] += 1
+    observers[stale_source](manual)
+    runtime.assert_ai_managed_settings_writable()
+
+
+@pytest.mark.parametrize("opted_marker", [False, None])
+@pytest.mark.asyncio
+async def test_ai_forced_schedule_is_read_only_when_explicitly_supported(
+    coordinator_factory, opted_marker
+):
+    coord = coordinator_factory()
+    runtime = coord.battery_runtime
+    settings = ai_settings_payload()
+    cfg = settings["data"]["cfgControl"]
+    cfg["forceScheduleSupported"] = True
+    if opted_marker is not None:
+        cfg["forceScheduleOpted"] = opted_marker
+    settings["data"]["chargeFromGridScheduleEnabled"] = True
+    coord.client.battery_settings_details = AsyncMock(return_value=settings)
+    assert await runtime.async_refresh_battery_settings(force=True)
+
+    switch = ChargeFromGridScheduleSwitch(coord)
+    assert switch.available
+    assert switch.is_on is (opted_marker is None)
+    assert switch.extra_state_attributes["read_only"] is True
+    assert switch.extra_state_attributes["schedule_enabled"] is switch.is_on
+    assert "charge_from_grid_schedule" in _retained_site_switch_keys(coord)
+
+
+@pytest.mark.asyncio
+async def test_ai_readbacks_publish_with_unchanged_charger_data(coordinator_factory):
+    coord = coordinator_factory()
+    runtime = coord.battery_runtime
+    settings = ai_settings_payload()
+    del settings["data"]["devices"]
+    settings["data"]["isUseBatteryForEVSESupported"] = True
+    coord.client.battery_settings_details = AsyncMock(return_value=settings)
+    coord.battery_state._battery_live_profile = "ai_optimisation"
+    runtime.parse_battery_profile_payload(
+        {"data": {"profile": "self-consumption", "batteryBackupPercentage": 35}}
+    )
+    assert await runtime.async_refresh_battery_settings(force=True)
+    number = EVBatteryLimitNumber(coord)
+    assert number.available
+    charger_data = dict(coord.data)
+    coord.async_set_updated_data(charger_data)
+    before = coord.integration_snapshot
+    assert before.ev_battery_preference.supported is True
+
+    async def refresh(_context):
+        assert await runtime.async_refresh_battery_settings(force=True)
+        return charger_data
+
+    coord._async_update_data_impl = AsyncMock(side_effect=refresh)
+    published = []
+    remove = coord.async_add_listener(
+        lambda: published.append(coord.integration_snapshot)
+    )
+    try:
+        settings["data"]["isUseBatteryForEVSESupported"] = False
+        await coord.async_refresh()
+        assert len(published) == 1
+        after = published[0]
+        assert after.chargers == before.chargers
+        assert after.features == before.features
+        assert after.ev_battery_preference.supported is False
+        assert before.ev_battery_preference.supported is True
+        assert not number.available
+
+        settings["data"]["batteryBackupPercentage"] = 30
+        await coord.async_refresh()
+        assert len(published) == 2
+        assert published[1].chargers == after.chargers
+        assert published[1].features == after.features
+        assert after.ai_optimisation_settings.reserve == 20
+        assert published[1].ai_optimisation_settings.reserve == 30
+
+        await coord.async_refresh()
+        assert len(published) == 2
+    finally:
+        remove()
+
+
+@pytest.mark.asyncio
+async def test_ai_ev_limit_discovered_for_read_only_account(
+    hass, config_entry, coordinator_factory
+):
+    from custom_components.enphase_ev import number
+    from custom_components.enphase_ev.runtime_data import EnphaseRuntimeData
+
+    coord = coordinator_factory()
+    coord.battery_state._battery_user_is_owner = False
+    coord.battery_state._battery_user_is_installer = False
+    coord.client.battery_settings_details = AsyncMock(
+        return_value=ai_settings_payload()
+    )
+    assert await coord.battery_runtime.async_refresh_battery_settings(force=True)
+    config_entry.runtime_data = EnphaseRuntimeData(coordinator=coord)
+
+    added = []
+    await number.async_setup_entry(
+        hass, config_entry, lambda entities, **kwargs: added.extend(entities)
+    )
+    entity = next(
+        entity for entity in added if isinstance(entity, EVBatteryLimitNumber)
+    )
+    assert entity.available
+    assert entity.native_value == 20
+    assert not any(isinstance(entity, BatteryReserveNumber) for entity in added)
+
+
+@pytest.mark.parametrize("startup_profile", ["unknown", "ai", "disagreement"])
+@pytest.mark.asyncio
+async def test_ai_reload_retains_registered_grid_switches_without_state(
+    hass, config_entry, coordinator_factory, startup_profile
+):
+    from homeassistant.helpers import entity_registry as er
+
+    from custom_components.enphase_ev import switch
+    from custom_components.enphase_ev.runtime_data import EnphaseRuntimeData
+
+    coord = coordinator_factory()
+    coord._devices_inventory_ready = True
+    settings = ai_settings_payload()
+    del settings["data"]["dtgControl"]
+    settings["data"]["cfgControl"]["forceScheduleSupported"] = False
+    if startup_profile == "disagreement":
+        coord.battery_runtime.parse_battery_profile_payload(
+            {"data": {"profile": "self-consumption"}}
+        )
+    if startup_profile != "unknown":
+        coord.battery_runtime.apply_battery_settings_readback(settings)
+    if startup_profile == "disagreement":
+        assert coord.battery_displayed_profile == "self-consumption"
+    config_entry.runtime_data = EnphaseRuntimeData(coordinator=coord)
+    registry = er.async_get(hass)
+    registered = [
+        registry.async_get_or_create(
+            "switch",
+            "enphase_ev",
+            f"enphase_ev_site_{coord.site_id}_{key}",
+            config_entry=config_entry,
+            suggested_object_id=key,
+        )
+        for key in ("discharge_to_grid_schedule", "charge_from_grid_schedule")
+    ]
+    for old in registered:
+        registry.async_update_entity(old.entity_id, name="My existing schedule switch")
+
+    added = []
+    await switch.async_setup_entry(
+        hass, config_entry, lambda entities, **kwargs: added.extend(entities)
+    )
+    if startup_profile == "unknown":
+        assert all(registry.async_get(old.entity_id) for old in registered)
+        coord.battery_runtime.apply_battery_settings_readback(settings)
+        coord.publish_runtime_state_update("test_battery_settings")
+    for old in registered:
+        assert registry.async_get(old.entity_id).name == "My existing schedule switch"
+        entity = next(entity for entity in added if entity.unique_id == old.unique_id)
+        assert not entity.available
+
+
+@pytest.mark.asyncio
+async def test_ai_profile_locks_legacy_ev_switch_before_capability_discovery(
+    coordinator_factory,
+):
+    coord = coordinator_factory()
+    coord.battery_state._battery_live_profile = "ai_optimisation"
+    coord.data[RANDOM_SERIAL].update(
+        green_battery_supported=True, green_battery_enabled=False
+    )
+    coord.client.set_green_battery_setting = AsyncMock()
+    switch = GreenBatterySwitch(coord, RANDOM_SERIAL)
+
+    assert not switch.available
+    assert switch.extra_state_attributes["read_only"] is True
+    with pytest.raises(ServiceValidationError):
+        await switch.async_turn_on()
+    coord.client.set_green_battery_setting.assert_not_awaited()
+    coord.battery_runtime.ev_preferences.observe(ai_settings_payload())
+    assert switch.available
+    assert switch.is_on
+
+
+@pytest.mark.asyncio
+async def test_legacy_ev_switch_without_site_preference_runtime(
+    coordinator_factory, monkeypatch
+):
+    coord = coordinator_factory()
+    monkeypatch.setattr(
+        "custom_components.enphase_ev.evse_runtime.preferences_for", lambda _: None
+    )
+    coord.async_request_refresh = AsyncMock()
+    coord.client.set_green_battery_setting = AsyncMock()
+    await GreenBatterySwitch(coord, RANDOM_SERIAL).async_turn_on()
+    coord.client.set_green_battery_setting.assert_awaited_once_with(
+        RANDOM_SERIAL, enabled=True
+    )
+
+
+@pytest.mark.asyncio
+async def test_stale_ev_settings_cannot_change_grid_state(coordinator_factory):
+    coord = coordinator_factory()
+    coord.battery_state._battery_user_is_owner = True
+    runtime = coord.battery_runtime
+    prefs = runtime.ev_preferences
+    prefs.observe(payload(True, 94))
+
+    async def read_settings():
+        runtime.set_battery_pending(
+            profile="self-consumption", reserve=37, sub_type=None
+        )
+        return ai_settings_payload()
+
+    coord.client.battery_settings_details = AsyncMock(side_effect=read_settings)
+    coord.client.set_ev_battery_preference = AsyncMock()
+    with pytest.raises(ServiceValidationError):
+        await EVBatteryLimitNumber(coord).async_set_native_value(25)
+    assert prefs.value.limit == 94
+    assert not coord.battery_ai_optimisation_active
+    assert coord.battery_cfg_control is None
+    coord.client.set_ev_battery_preference.assert_not_awaited()
+
+
+@pytest.mark.parametrize("transition_source", ["profile_write", "settings"])
+@pytest.mark.asyncio
+async def test_profile_transition_can_invalidate_ev_confirmation(
+    coordinator_factory, transition_source
+):
+    coord = coordinator_factory()
+    coord.battery_state._battery_user_is_owner = True
+    runtime = coord.battery_runtime
+
+    async def read_settings():
+        if coord.client.battery_settings_details.await_count == 1:
+            return payload(True, 94)
+        if transition_source == "profile_write":
+            runtime.set_battery_pending(
+                profile="ai_optimisation", reserve=37, sub_type=None
+            )
+            return payload(True, 25)
+        settings = ai_settings_payload()
+        settings["data"]["devices"]["iqEvse"].update(
+            useBatteryForEVSE=True, batteryLimit=25
+        )
+        return settings
+
+    coord.client.battery_settings_details = AsyncMock(side_effect=read_settings)
+    coord.client.set_ev_battery_preference = AsyncMock(
+        return_value={
+            "type": "iqevse-battery-preference",
+            "data": {"message": "success"},
+        }
+    )
+    with pytest.raises(HomeAssistantError, match="not confirmed"):
+        await EVBatteryLimitNumber(coord).async_set_native_value(25)
+    coord.client.set_ev_battery_preference.assert_awaited_once_with(
+        enabled=True, limit=25
+    )
+    assert runtime.ev_preferences.value is None
+    if transition_source == "settings":
+        assert EVBatteryLimitNumber(coord).native_value == 20
+
+
+@pytest.mark.parametrize("route", ["grid_charge", "grid_enable", "grid_discharge"])
+@pytest.mark.asyncio
+async def test_grid_switch_rechecks_profile_after_preflight(coordinator_factory, route):
+    coord = coordinator_factory()
+    coord.battery_state._battery_user_is_owner = True
+    settings = ai_settings_payload()
+    settings["data"]["profile"] = "self-consumption"
+    for family in ("cfgControl", "dtgControl", "rbdControl"):
+        settings["data"][family].update(locked=False, scheduleSupported=True)
+    runtime = coord.battery_runtime
+    runtime.parse_battery_settings_payload(settings)
+    coord.client.set_battery_settings = AsyncMock()
+    coord.client.accept_battery_settings_disclaimer = AsyncMock()
+
+    async def preflight(*_args):
+        coord.battery_state._battery_live_profile = "ai_optimisation"
+
+    if route == "grid_charge":
+        coord.client.validate_battery_schedule = AsyncMock(side_effect=preflight)
+        switch = ChargeFromGridSwitch(coord)
+    elif route == "grid_enable":
+        runtime.async_assert_battery_settings_write_allowed = AsyncMock(
+            side_effect=preflight
+        )
+        switch = ChargeFromGridSwitch(coord)
+    else:
+        runtime.async_assert_battery_settings_write_allowed = AsyncMock(
+            side_effect=preflight
+        )
+        switch = DischargeToGridScheduleSwitch(coord)
+
+    with pytest.raises(
+        ServiceValidationError, match="settings updates are unavailable"
+    ):
+        await (
+            switch.async_turn_on()
+            if route == "grid_enable"
+            else switch.async_turn_off()
+        )
+    coord.client.accept_battery_settings_disclaimer.assert_not_awaited()
+    coord.client.set_battery_settings.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "action", ["create", "update", "delete", "delete_batch", "commit_cfg", "commit_dtg"]
+)
+@pytest.mark.asyncio
+async def test_schedule_actions_cannot_mutate_ai_managed_battery_settings(
+    coordinator_factory, action
+):
+    coord = coordinator_factory()
+    runtime = coord.battery_runtime
+    runtime.apply_battery_settings_readback(ai_settings_payload())
+    coord.client.create_battery_schedule = AsyncMock()
+    coord.client.update_battery_schedule = AsyncMock()
+    coord.client.delete_battery_schedule = AsyncMock()
+    coord.client.set_battery_settings = AsyncMock()
+    coord.client.set_battery_settings_compat = AsyncMock()
+    coord.client.validate_battery_schedule = AsyncMock(return_value={"valid": True})
+    schedule = {
+        "schedule_type": "RBD",
+        "start_time": "09:00",
+        "end_time": "10:00",
+        "limit": 5,
+        "days": [1],
+        "timezone": "Australia/Melbourne",
+        "is_enabled": True,
+    }
+
+    with pytest.raises(
+        ServiceValidationError, match="settings updates are unavailable"
+    ):
+        if action == "create":
+            await runtime.async_create_battery_schedule(**schedule)
+        elif action == "update":
+            await runtime.async_update_battery_schedule("example", **schedule)
+        elif action == "delete":
+            await runtime.async_delete_battery_schedule("example", schedule_type="dtg")
+        elif action == "delete_batch":
+            await runtime.async_delete_battery_schedule_batch(
+                [("example", "dtg")], {"dtg": None}
+            )
+        elif action == "commit_cfg":
+            await runtime.async_commit_cfg_schedule_write(schedule_enabled=True)
+        else:
+            await runtime.async_apply_schedule_family_settings("dtg", enabled=False)
+    coord.client.create_battery_schedule.assert_not_awaited()
+    coord.client.update_battery_schedule.assert_not_awaited()
+    coord.client.delete_battery_schedule.assert_not_awaited()
+    coord.client.set_battery_settings.assert_not_awaited()
+    coord.client.set_battery_settings_compat.assert_not_awaited()
+
+
 @pytest.fixture
 def preferences():
     coord = SimpleNamespace(
@@ -50,6 +1145,12 @@ def preferences():
     )
     runtime = SimpleNamespace(
         coordinator=coord,
+        ai_optimisation_active=False,
+        ai_optimisation_blocks_writes=False,
+        assert_ai_managed_settings_writable=Mock(),
+        profile_read_generation=0,
+        battery_settings_data=BatteryRuntime.battery_settings_data,
+        normalize_battery_profile_key=BatteryRuntime.normalize_battery_profile_key,
         async_ensure_battery_write_access_confirmed=AsyncMock(),
         _apply_battery_permission_payload=Mock(),
         storm_guard_stuck_profile=SimpleNamespace(note_settings=Mock()),
@@ -77,10 +1178,11 @@ def preferences():
     "enabled,limit,minimum",
     [(False, 0, 20), (False, 95, 10), (True, 91, 20), (True, 100, 10)],
 )
-def test_parse_valid(enabled, limit, minimum):
-    assert parse_preference(payload(enabled, limit, minimum)) == EVBatteryPreference(
-        enabled, limit, minimum
-    )
+@pytest.mark.parametrize("flat", [False, True])
+def test_parse_valid(preferences, enabled, limit, minimum, flat):
+    settings = payload(enabled, limit, minimum)
+    preferences.observe(settings["data"] if flat else settings)
+    assert preferences.value == EVBatteryPreference(enabled, limit, minimum)
 
 
 @pytest.mark.parametrize(
@@ -102,8 +1204,9 @@ def test_parse_valid(enabled, limit, minimum):
         payload(True, 90, None),
     ],
 )
-def test_parse_missing_invalid(bad):
-    assert parse_preference(bad) is None
+def test_parse_missing_invalid(preferences, bad):
+    preferences.observe(bad)
+    assert preferences.value is None
 
 
 @pytest.mark.asyncio
@@ -180,7 +1283,7 @@ async def test_missing_fields_never_fall_back_or_write(preferences, state):
 @pytest.mark.asyncio
 async def test_capability_permission_guards(preferences, kind):
     if kind == "unsupported":
-        preferences.observe_capabilities({"isUseBatteryForEVSESupported": False})
+        preferences.observe_site_capabilities({"isUseBatteryForEVSESupported": False})
     elif kind == "permission":
         preferences.runtime.coordinator.battery_write_access_confirmed = False
     else:
@@ -202,6 +1305,21 @@ async def test_write_failure_not_optimistic(preferences, failure):
         await preferences.async_update(enabled=True)
     assert preferences.value is None
     assert preferences.seen
+
+
+@pytest.mark.parametrize(
+    ("status", "error"), [(400, ServiceValidationError), (503, ClientResponseError)]
+)
+@pytest.mark.asyncio
+async def test_ev_preference_write_http_failure(preferences, status, error):
+    preferences.runtime.coordinator.client.set_ev_battery_preference.side_effect = (
+        ClientResponseError(Mock(real_url="battery preference"), (), status=status)
+    )
+    with pytest.raises(error) as exc:
+        await preferences.async_update(enabled=True)
+    if status == 400:
+        assert exc.value.translation_key == "ev_battery_update_unconfirmed"
+    assert preferences.value is None
 
 
 @pytest.mark.asyncio
@@ -244,9 +1362,9 @@ async def test_readback_failure(preferences):
 
 
 def test_capability_and_accessor(preferences):
-    preferences.observe_capabilities({"isUseBatteryForEVSESupported": True})
+    preferences.observe_site_capabilities({"isUseBatteryForEVSESupported": True})
     assert preferences.available
-    preferences.observe_capabilities({})
+    preferences.observe_site_capabilities({})
     assert preferences.available
     assert preferences_for(preferences.runtime.coordinator) is preferences
     assert preferences_for(object()) is None
@@ -406,6 +1524,7 @@ async def test_number_without_runtime_is_unavailable(coordinator_factory, monkey
     monkeypatch.setattr(number, "preferences_for", lambda coord: None)
     assert not entity.available
     assert entity.native_value is None
+    assert not entity.extra_state_attributes
     assert entity.native_min_value == 0
     assert entity.device_info is not None
     with pytest.raises(ServiceValidationError):
@@ -493,7 +1612,9 @@ async def test_permission_bootstrap_honors_capability_denial(coordinator_factory
             }
         }
     )
-    coord.client.battery_settings_details = AsyncMock(return_value=payload())
+    settings = payload()
+    settings["data"]["isUseBatteryForEVSESupported"] = True
+    coord.client.battery_settings_details = AsyncMock(return_value=settings)
     coord.client.set_ev_battery_preference = AsyncMock()
     with pytest.raises(ServiceValidationError):
         await coord.battery_runtime.ev_preferences.async_update(enabled=True)
@@ -545,7 +1666,7 @@ def test_reload_handoff_preserves_ownership_without_state(coordinator_factory):
     from custom_components.enphase_ev.reload_snapshot import ReloadSnapshot
 
     old = coordinator_factory()
-    old.battery_runtime.ev_preferences.observe_capabilities(
+    old.battery_runtime.ev_preferences.observe_site_capabilities(
         {"isUseBatteryForEVSESupported": True}
     )
     old.battery_runtime.ev_preferences.observe(payload(True, 95))

@@ -2339,6 +2339,7 @@ def test_base_battery_schedule_switch_extra_state_attributes_empty(
     sw = switch_mod._BaseBatteryScheduleSwitch(
         coord,
         unique_suffix="custom_schedule",
+        schedule_family="rbd",
         availability_attr="custom_available",
         enabled_attr="custom_enabled",
         setter_name="async_custom_schedule_setter",
@@ -2478,6 +2479,7 @@ def test_base_battery_schedule_switch_fallbacks(coordinator_factory) -> None:
     switch = switch_mod._BaseBatteryScheduleSwitch(
         coord,
         unique_suffix="custom_schedule",
+        schedule_family="rbd",
         availability_attr="custom_schedule_available",
         enabled_attr="custom_schedule_enabled",
         setter_name="async_custom_schedule_enabled",

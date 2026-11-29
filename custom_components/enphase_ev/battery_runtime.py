@@ -9,7 +9,7 @@ import math
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import AsyncExitStack, asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, time as dt_time, timedelta
 from datetime import timezone as _tz
 from functools import partial
@@ -102,7 +102,12 @@ from .parsing_helpers import (
 from .runtime_helpers import coerce_int, coerce_optional_int
 from .service_validation import raise_translated_service_validation
 from .runtime_health import RuntimeHealthServices
-from .state_models import BatteryControlCapability, BatteryState
+from .state_models import (
+    AIOptimisationSettings,
+    BatteryControlCapability,
+    BatteryState,
+    AIGridControl,
+)
 from .storm_guard_stuck_profile import StormGuardStuckProfile
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -112,8 +117,10 @@ _LOGGER = logging.getLogger(__name__)
 
 
 _PROFILE_RECOVERY_RESERVE_RESTORE_DELAY_S = 75.0
+_INCOMPLETE_BATTERY_PROFILES = {None, "unknown", "unavailable", "n/a"}
 _LIVE_BATTERY_MODE_PROFILE_ALIASES = {
     "self-consumption": "self-consumption",
+    "self - consumption": "self-consumption",
     "self consumption": "self-consumption",
     "self_consumption": "self-consumption",
     "full backup": "backup_only",
@@ -200,6 +207,10 @@ class BatteryRuntime:
         self.health = RuntimeHealthServices(coordinator)
         self._state = state
         self.ev_preferences = EVBatteryPreferences(self)
+        self._ai_optimisation_settings = AIOptimisationSettings()
+        self._last_complete_live_ai_mono = 0.0
+        self._settings_profile_seen_mono = 0.0
+        self._unconfirmed_settings_profile: tuple[str, float] | None = None
         self.profile_mismatch = BatteryProfileMismatch(self)
         self.storm_guard_stuck_profile = StormGuardStuckProfile(self)
         self._pending_reserve_readback: _PendingReserveReadback | None = None
@@ -258,6 +269,169 @@ class BatteryRuntime:
             BatteryState,
             getattr(self.coordinator, "battery_state", self.coordinator),
         )
+
+    @property
+    def ai_optimisation_active(self) -> bool:
+        return self.coordinator.battery_displayed_profile == "ai_optimisation"
+
+    @property
+    def ai_optimisation_blocks_writes(self) -> bool:
+        coord = self.coordinator
+        return (
+            self._ai_optimisation_settings.retained_live_profile
+            or self.ai_optimisation_active
+            or self._ai_optimisation_settings.settings_profile == "ai_optimisation"
+            or "ai_optimisation"
+            in (
+                coord.battery_profile,
+                coord.battery_live_profile,
+                coord.battery_pending_profile,
+            )
+        )
+
+    @property
+    def profile_read_generation(self) -> int:
+        return getattr(self.battery_state, "_battery_profile_read_generation", 0)
+
+    @property
+    def ai_optimisation_settings(self) -> AIOptimisationSettings:
+        return self._ai_optimisation_settings
+
+    @property
+    def live_profile_for_display(self) -> str | None:
+        return self.coordinator.battery_live_profile or (
+            "ai_optimisation"
+            if self._ai_optimisation_settings.retained_live_profile
+            else None
+        )
+
+    def ai_managed_grid_control_state(self, family: AIGridControl) -> bool | None:
+        """Return the displayed toggle state of an AI-managed grid control."""
+        if (
+            not self.ai_optimisation_active
+            or self.coordinator.battery_has_encharge is False
+        ):
+            return None
+        settings = self._ai_optimisation_settings
+        return {
+            "cfg": settings.cfg,
+            "cfg_schedule": settings.cfg_schedule,
+            "dtg": settings.dtg,
+            "rbd": settings.rbd,
+        }[family]
+
+    def _observe_ai_optimisation_settings(
+        self,
+        data: dict[str, object],
+        profile: str | None,
+        reserve: int | None,
+        *,
+        complete: bool,
+    ) -> None:
+        if profile != "ai_optimisation":
+            return
+
+        previous = self._ai_optimisation_settings
+        cfg_control = self._parse_battery_control_capability(data.get("cfgControl"))
+        cfg_schedule = (
+            previous.cfg_schedule if not complete and "cfgControl" not in data else None
+        )
+        if (
+            cfg_control is not None
+            and cfg_control.show is True
+            and cfg_control.force_schedule_supported is True
+        ):
+            cfg_schedule = cfg_control.force_schedule_opted
+            if cfg_schedule is None:
+                cfg_schedule = self._coerce_optional_bool(
+                    data.get("chargeFromGridScheduleEnabled")
+                )
+
+        def displayed_toggle(
+            key: str, control: BatteryControlCapability | None, fallback: bool | None
+        ) -> bool | None:
+            if not complete and key not in data:
+                return fallback
+            return (
+                control.enabled
+                if control is not None and control.show is True
+                else None
+            )
+
+        self._ai_optimisation_settings = AIOptimisationSettings(
+            reserve=(
+                reserve
+                if reserve is not None and 0 <= reserve <= 100
+                else previous.reserve
+            ),
+            cfg=displayed_toggle("cfgControl", cfg_control, previous.cfg),
+            cfg_schedule=cfg_schedule,
+            dtg=displayed_toggle(
+                "dtgControl",
+                self._parse_battery_control_capability(data.get("dtgControl")),
+                previous.dtg,
+            ),
+            rbd=displayed_toggle(
+                "rbdControl",
+                self._parse_battery_control_capability(data.get("rbdControl")),
+                previous.rbd,
+            ),
+            settings_profile=previous.settings_profile,
+            retained_live_profile=previous.retained_live_profile,
+        )
+
+    def _clear_ai_settings_after_profile_exit(
+        self, previous_profile: str | None, profile: str | None
+    ) -> None:
+        coord = self.coordinator
+        if (
+            previous_profile == "ai_optimisation"
+            and profile is not None
+            and "ai_optimisation"
+            not in (coord.battery_profile, self.live_profile_for_display)
+        ):
+            self._ai_optimisation_settings = AIOptimisationSettings(
+                settings_profile=self._ai_optimisation_settings.settings_profile
+            )
+
+    def _release_retained_ai_profile(self) -> None:
+        settings = self._ai_optimisation_settings
+        profile_seen = (
+            getattr(
+                self.battery_state, "_battery_profile_authoritative_seen_mono", None
+            )
+            or 0.0
+        )
+        oldest_confirmation = min(profile_seen, self._settings_profile_seen_mono)
+        if (
+            settings.retained_live_profile
+            and settings.settings_profile not in {None, "ai_optimisation"}
+            and self.coordinator.battery_profile == settings.settings_profile
+            and oldest_confirmation > self._last_complete_live_ai_mono
+            and time.monotonic() - oldest_confirmation
+            <= self._battery_profile_refresh_cache_ttl_seconds(
+                BATTERY_SETTINGS_CACHE_TTL
+            )
+        ):
+            self._ai_optimisation_settings = replace(
+                settings, retained_live_profile=False
+            )
+            if not self.ai_optimisation_blocks_writes:
+                self._ai_optimisation_settings = AIOptimisationSettings(
+                    settings_profile=settings.settings_profile
+                )
+
+    def _record_settings_profile(self, profile: str, observed_mono: float) -> None:
+        self._settings_profile_seen_mono = observed_mono
+        self._unconfirmed_settings_profile = None
+        self._ai_optimisation_settings = replace(
+            self._ai_optimisation_settings, settings_profile=profile
+        )
+
+    def _corroborate_settings_profile(self, profile: str) -> None:
+        candidate = self._unconfirmed_settings_profile
+        if candidate is not None and candidate[0] == profile:
+            self._record_settings_profile(profile, candidate[1])
 
     def _normalize_battery_sub_type(self, value: object) -> str | None:
         coord = self.coordinator
@@ -728,6 +902,31 @@ class BatteryRuntime:
             else None
         )
 
+    def battery_profile_readback_key(
+        self, value: object, *, settings: bool = False
+    ) -> str | None:
+        profile = self._configured_profile_key(value)
+        if settings:
+            return self._corroborated_readback_profile(profile)
+        return None if profile in _INCOMPLETE_BATTERY_PROFILES else profile
+
+    def battery_profile_feedback_key(
+        self, value: object, *, settings: bool
+    ) -> str | None:
+        profile = self.battery_profile_readback_key(value, settings=settings)
+        if settings:
+            if self._settings_profile_is_stale_after_authoritative_read(profile):
+                # A legacy manual transition can supply companion fields before
+                # Profile confirms the target. AI-managed settings stay isolated.
+                if (
+                    profile != self.coordinator.battery_pending_profile
+                    or self.ai_optimisation_blocks_writes
+                ):
+                    return None
+        elif self._read_profile_is_stale_after_write(profile):
+            return None
+        return profile
+
     def normalize_live_battery_mode_profile(self, value: object) -> str | None:
         if value is None:
             return None
@@ -735,7 +934,7 @@ class BatteryRuntime:
             normalized = str(value).strip().lower()
         except Exception:  # noqa: BLE001
             return None
-        if not normalized:
+        if not normalized or normalized in _INCOMPLETE_BATTERY_PROFILES:
             return None
         profile = _LIVE_BATTERY_MODE_PROFILE_ALIASES.get(normalized)
         if profile == "cost_savings":
@@ -2004,14 +2203,13 @@ class BatteryRuntime:
         settings_read_started: float | None = None,
         from_site_settings: bool = False,
     ) -> None:
-        if not isinstance(payload, dict):
+        data = self.battery_settings_data(payload)
+        if data is None:
             if from_site_settings:
                 self.battery_state._battery_reserve_explicitly_exposed = False
             return
-        data = payload.get("data")
-        if not isinstance(data, dict):
-            data = payload
-        self.ev_preferences.observe_capabilities(data)
+        if from_site_settings:
+            self.ev_preferences.observe_site_capabilities(data)
         self._apply_battery_capability_blocks(
             data, settings_read_started=settings_read_started
         )
@@ -2567,12 +2765,14 @@ class BatteryRuntime:
             schedule_enabled=schedule_enabled,
         )
         await self._async_validate_cfg_schedule_commit()
+        self.assert_ai_managed_settings_writable()
         try:
             await coord.client.set_battery_settings(payload, schedule_type="cfg")
         except aiohttp.ClientResponseError as err:
             if err.status != HTTPStatus.FORBIDDEN:
                 self.raise_schedule_update_validation_error(err)
                 raise
+            self.assert_ai_managed_settings_writable()
             try:
                 await coord.client.set_battery_settings_compat(
                     payload,
@@ -2802,6 +3002,7 @@ class BatteryRuntime:
         settings_override: tuple[str, str, bool | None] | None = None,
     ) -> None:
         normalized_schedule_type = str(schedule_type).lower()
+        self._assert_schedule_writable_for_profile(normalized_schedule_type)
         self._raise_schedule_overlap_validation_error(
             start_time=start_time,
             end_time=end_time,
@@ -2872,6 +3073,7 @@ class BatteryRuntime:
         is_enabled: bool | None = None,
     ) -> None:
         normalized_schedule_type = str(schedule_type).lower()
+        self._assert_schedule_writable_for_profile(normalized_schedule_type)
         self._raise_schedule_overlap_validation_error(
             start_time=start_time,
             end_time=end_time,
@@ -2916,6 +3118,7 @@ class BatteryRuntime:
         enabled: bool | None = None,
     ) -> None:
         normalized_schedule_type = str(schedule_type).lower()
+        self._assert_schedule_writable_for_profile(normalized_schedule_type)
         try:
             await self.coordinator.client.delete_battery_schedule(
                 schedule_id,
@@ -2942,6 +3145,7 @@ class BatteryRuntime:
     ) -> None:
         """Delete and commit all selected schedules as one guarded command."""
         for schedule_id, schedule_type in schedules:
+            self._assert_schedule_writable_for_profile(schedule_type.lower())
             try:
                 await self.coordinator.client.delete_battery_schedule(
                     schedule_id, schedule_type=schedule_type
@@ -3107,6 +3311,7 @@ class BatteryRuntime:
         if payload is None:
             return
 
+        self.assert_ai_managed_settings_writable()
         try:
             await coord.client.set_battery_settings(
                 payload,
@@ -3116,6 +3321,7 @@ class BatteryRuntime:
             if err.status != HTTPStatus.FORBIDDEN:
                 self.raise_schedule_update_validation_error(err)
                 raise
+            self.assert_ai_managed_settings_writable()
             await coord.client.set_battery_settings_compat(
                 payload,
                 schedule_type=normalized_schedule_type,
@@ -3673,7 +3879,21 @@ class BatteryRuntime:
         state._battery_settings_cache_until = None
         self.coordinator.kick_fast(FAST_TOGGLE_POLL_HOLD_S)
 
-    async def async_apply_battery_settings(self, payload: dict[str, object]) -> None:
+    def assert_ai_managed_settings_writable(self) -> None:
+        if self.ai_optimisation_blocks_writes:
+            raise ServiceValidationError(
+                "Battery settings updates are unavailable.",
+                translation_domain=DOMAIN,
+                translation_key="battery_settings_updates_unavailable",
+            )
+
+    def _assert_schedule_writable_for_profile(self, schedule_type: str) -> None:
+        if schedule_type in {"cfg", "dtg", "rbd"}:
+            self.assert_ai_managed_settings_writable()
+
+    async def async_apply_battery_settings(
+        self, payload: dict[str, object], *, grid_switch: bool = False
+    ) -> None:
         coord = self.coordinator
         state = self.battery_state
         if not isinstance(payload, dict) or not payload:
@@ -3683,6 +3903,8 @@ class BatteryRuntime:
             )
         await self.async_assert_battery_settings_write_allowed()
         async with state._battery_settings_write_lock:
+            if grid_switch:
+                self.assert_ai_managed_settings_writable()
             state._battery_settings_last_write_mono = time.monotonic()
             try:
                 await coord.client.set_battery_settings(payload)
@@ -3725,6 +3947,7 @@ class BatteryRuntime:
         strip_devices: bool = False,
         partial_payload_only: bool = False,
         request_refresh: bool = True,
+        grid_switch: bool = False,
     ) -> None:
         coord = self.coordinator
         state = self.battery_state
@@ -3735,6 +3958,8 @@ class BatteryRuntime:
             )
         await self.async_assert_battery_settings_write_allowed()
         async with state._battery_settings_write_lock:
+            if grid_switch:
+                self.assert_ai_managed_settings_writable()
             state._battery_settings_last_write_mono = time.monotonic()
             try:
                 if partial_payload_only:
@@ -4022,7 +4247,9 @@ class BatteryRuntime:
         if not isinstance(data, dict):
             data = payload
 
-        profile = self._configured_profile_key(data.get("profile"))
+        raw_profile = data.get("profile")
+        profile = self.battery_profile_readback_key(raw_profile)
+        rejected_profile = raw_profile is not None and profile is None
         if (
             self._pending_reserve_readback is None
             and self._pending_requires_authoritative_confirmation()
@@ -4090,19 +4317,34 @@ class BatteryRuntime:
                         }
 
         self.profile_mismatch.note_configured(profile)
-        stale_profile_read = self._read_profile_is_stale_after_write(profile)
+        stale_profile_read = (
+            rejected_profile or self._read_profile_is_stale_after_write(profile)
+        )
         if stale_profile_read:
             if self._pending_reserve_readback is not None:
                 self._discard_conflicting_reserve_subtypes(None)
         else:
             if profile is not None:
+                previous_profile = state._battery_profile
                 state._battery_profile = profile
                 self._note_authoritative_profile_read(profile)
+                self._corroborate_settings_profile(profile)
+                self._release_retained_ai_profile()
+                self._clear_ai_settings_after_profile_exit(previous_profile, profile)
             self._note_reserve_write_profile(data, profile, profile_read_started)
             self._note_profile_reserve_readback(data, profile)
         if reserve is not None and not stale_profile_read:
             state._battery_backup_percentage = reserve
             self.remember_battery_reserve(profile or state._battery_profile, reserve)
+        if not stale_profile_read and not self._reserve_write_in_flight:
+            ai_reserve = (
+                self._coerce_optional_int(data.get("batteryBackupPercentage"))
+                if self._pending_reserve_readback is None
+                else reserve
+            )
+            self._observe_ai_optimisation_settings(
+                data, profile, ai_reserve, complete=False
+            )
         if subtype is not None and not stale_profile_read:
             state._battery_operation_mode_sub_type = subtype
         elif not stale_profile_read and (
@@ -4180,9 +4422,7 @@ class BatteryRuntime:
             state._battery_aggregate_status = None
             state._battery_aggregate_status_details = {}
             state._battery_summary_sample_utc = None
-            state._battery_live_profile = None
-            state._battery_live_profile_label = None
-            state._battery_live_profile_sample_utc = None
+            self._clear_unobserved_live_profile()
             self.profile_mismatch.note_live(None)
             self._refresh_cached_topology()
             return
@@ -4203,6 +4443,8 @@ class BatteryRuntime:
         worst_status: str | None = None
         worst_severity = self._battery_status_severity_value("normal")
         live_profiles: list[tuple[str, str]] = []
+        included_profile_devices: set[str] = set()
+        excluded_profile_devices: set[str] = set()
         complete_live_profiles = True
 
         for item in storage_items:
@@ -4213,18 +4455,31 @@ class BatteryRuntime:
             for raw_key, raw_value in item.items():
                 raw_payload[str(raw_key)] = raw_value
 
-            live_label = self._coerce_optional_text(raw_payload.get("battery_mode"))
-            live_profile = self.normalize_live_battery_mode_profile(live_label)
-            if live_profile is not None and live_label is not None:
+            key = self._battery_storage_key(raw_payload)
+            raw_id = raw_payload.get("id")
+            profile_device = key or (raw_id.strip() if isinstance(raw_id, str) else "")
+            raw_mode = raw_payload.get("battery_mode")
+            live_label = (
+                self._coerce_optional_text(raw_mode)
+                if isinstance(raw_mode, str)
+                else None
+            )
+            live_profile = self._corroborated_readback_profile(
+                self.normalize_live_battery_mode_profile(live_label)
+            )
+            excluded = self._coerce_optional_bool(raw_payload.get("excluded")) is True
+            if profile_device and live_profile is not None and live_label is not None:
                 live_profiles.append((live_profile, live_label))
+                devices = (
+                    excluded_profile_devices if excluded else included_profile_devices
+                )
+                devices.add(profile_device)
             else:
                 complete_live_profiles = False
 
-            excluded = self._coerce_optional_bool(raw_payload.get("excluded")) is True
             if excluded:
                 excluded_count += 1
 
-            key = self._battery_storage_key(raw_payload)
             if not key or excluded:
                 continue
 
@@ -4311,22 +4566,48 @@ class BatteryRuntime:
         state._battery_aggregate_status = aggregate_status
         sample_utc = dt_util.utcnow()
         state._battery_summary_sample_utc = sample_utc
-        if live_profiles:
+        site_included_count = self._coerce_optional_int(payload.get("included_count"))
+        site_excluded_count = self._coerce_optional_int(payload.get("excluded_count"))
+        profile_confirmed = (
+            complete_live_profiles
+            and included_profile_devices.isdisjoint(excluded_profile_devices)
+            and (
+                "included_count" not in payload
+                or len(included_profile_devices) == site_included_count
+            )
+            and (
+                "excluded_count" not in payload
+                or len(excluded_profile_devices) == site_excluded_count
+            )
+            and len({p for p, _label in live_profiles}) == 1
+        )
+        previous_live_profile = self.live_profile_for_display
+        if live_profiles and (
+            profile_confirmed
+            or (
+                not self.ai_optimisation_active
+                and "ai_optimisation"
+                not in (previous_live_profile, live_profiles[0][0])
+            )
+        ):
             live_profile, live_label = live_profiles[0]
+            if live_profile == "ai_optimisation":
+                self._last_complete_live_ai_mono = time.monotonic()
+            self._ai_optimisation_settings = replace(
+                self._ai_optimisation_settings, retained_live_profile=False
+            )
             state._battery_live_profile = live_profile
             state._battery_live_profile_label = live_label
             state._battery_live_profile_sample_utc = sample_utc
+            if profile_confirmed:
+                self._corroborate_settings_profile(live_profile)
+            self._clear_ai_settings_after_profile_exit(
+                previous_live_profile, live_profile
+            )
         else:
-            state._battery_live_profile = None
-            state._battery_live_profile_label = None
-            state._battery_live_profile_sample_utc = None
+            self._clear_unobserved_live_profile()
         self.profile_mismatch.note_live(
-            (
-                state._battery_live_profile
-                if complete_live_profiles
-                and len({p for p, _label in live_profiles}) <= 1
-                else None
-            ),
+            state._battery_live_profile if profile_confirmed else None,
             authoritative_absence=isinstance(storages, list) and not storages,
         )
         state._battery_aggregate_status_details = {
@@ -4363,12 +4644,8 @@ class BatteryRuntime:
             "site_inactive_micros": self._coerce_optional_int(
                 payload.get("inactive_micros")
             ),
-            "site_included_count": self._coerce_optional_int(
-                payload.get("included_count")
-            ),
-            "site_excluded_count": self._coerce_optional_int(
-                payload.get("excluded_count")
-            ),
+            "site_included_count": site_included_count,
+            "site_excluded_count": site_excluded_count,
         }
         self._refresh_cached_topology()
         if (
@@ -4376,6 +4653,18 @@ class BatteryRuntime:
             and self._pending_authoritative_confirmation_received()
         ):
             self.confirm_battery_pending()
+
+    def _clear_unobserved_live_profile(self) -> None:
+        """Do not treat an incomplete status response as leaving AI Optimisation."""
+        state = self.battery_state
+        if state._battery_live_profile == "ai_optimisation":
+            self._ai_optimisation_settings = replace(
+                self._ai_optimisation_settings, retained_live_profile=True
+            )
+        state._battery_live_profile = None
+        state._battery_live_profile_label = None
+        state._battery_live_profile_sample_utc = None
+        self._release_retained_ai_profile()
 
     def parse_battery_site_settings_payload(
         self, payload: object, *, settings_read_started: float | None = None
@@ -4388,7 +4677,7 @@ class BatteryRuntime:
         if not isinstance(data, dict):
             data = payload
 
-        self.ev_preferences.observe_capabilities(data)
+        self.ev_preferences.observe_site_capabilities(data)
 
         def _as_text(value: object) -> str | None:
             if value is None:
@@ -4471,6 +4760,83 @@ class BatteryRuntime:
             state._battery_site_status_text = _as_text(site_status.get("text"))
             state._battery_site_status_severity = _as_text(site_status.get("severity"))
 
+    @staticmethod
+    def battery_settings_data(payload: object) -> dict[str, object] | None:
+        if not isinstance(payload, dict):
+            return None
+        data = payload.get("data")
+        return data if isinstance(data, dict) else payload
+
+    def _corroborated_readback_profile(self, profile: str | None) -> str | None:
+        if profile in _INCOMPLETE_BATTERY_PROFILES:
+            return None
+        coord = self.coordinator
+        if (
+            profile not in BATTERY_PROFILE_DEFAULT_RESERVE
+            and profile
+            not in (
+                coord.battery_profile,
+                coord.battery_live_profile,
+                self._ai_optimisation_settings.settings_profile,
+            )
+            and self.ai_optimisation_blocks_writes
+        ):
+            return None
+        return profile
+
+    def apply_battery_settings_readback(
+        self,
+        payload: object,
+        *,
+        requested_mono: float | None = None,
+        settings_read_is_latest: bool = True,
+    ) -> None:
+        """Apply a fresh settings read and retain its explicit profile evidence."""
+        pending_profile = self._pending_requires_authoritative_confirmation()
+        self.parse_battery_settings_payload(
+            payload,
+            clear_missing_schedule_times=True,
+            clear_missing_controls=True,
+            settings_read_started=requested_mono,
+            settings_read_is_latest=settings_read_is_latest,
+        )
+        data = self.battery_settings_data(payload)
+        seen_mono = time.monotonic() if requested_mono is None else requested_mono
+        if (
+            data is None
+            or not settings_read_is_latest
+            or seen_mono < self._settings_profile_seen_mono
+        ):
+            return
+        reported_profile = self._configured_profile_key(data.get("profile"))
+        profile = self._corroborated_readback_profile(reported_profile)
+        if profile is None:
+            if (
+                reported_profile is not None
+                and reported_profile not in _INCOMPLETE_BATTERY_PROFILES
+            ):
+                self._unconfirmed_settings_profile = (
+                    reported_profile,
+                    seen_mono,
+                )
+            return
+
+        self._record_settings_profile(profile, seen_mono)
+        if profile == "ai_optimisation":
+            if not pending_profile:
+                self._observe_ai_optimisation_settings(
+                    data,
+                    profile,
+                    self._coerce_optional_int(data.get("batteryBackupPercentage")),
+                    complete=True,
+                )
+        else:
+            self._release_retained_ai_profile()
+            if not self.ai_optimisation_blocks_writes:
+                self._ai_optimisation_settings = AIOptimisationSettings(
+                    settings_profile=profile
+                )
+
     def parse_battery_settings_payload(
         self,
         payload: object,
@@ -4481,12 +4847,10 @@ class BatteryRuntime:
         settings_read_started: float | None = None,
         settings_read_is_latest: bool = True,
     ) -> None:
-        state = self.battery_state
-        if not isinstance(payload, dict):
+        data = self.battery_settings_data(payload)
+        if data is None:
             return
-        data = payload.get("data")
-        if not isinstance(data, dict):
-            data = payload
+        state = self.battery_state
 
         grid_mode = self._normalize_battery_grid_mode(data.get("batteryGridMode"))
         if grid_mode is not None:
@@ -4537,7 +4901,7 @@ class BatteryRuntime:
             data.get("previousBatteryBackupPercentage")
         )
         raw_profile = data.get("profile")
-        settings_profile = self._configured_profile_key(raw_profile)
+        settings_profile = self.battery_profile_readback_key(raw_profile, settings=True)
         unrelated_settings_profile = (
             self._settings_profile_is_stale_after_authoritative_read(settings_profile)
         )
@@ -4546,6 +4910,7 @@ class BatteryRuntime:
         )
         stale_profile_read = (
             self._pending_requires_authoritative_confirmation()
+            or (raw_profile is not None and settings_profile is None)
             or unrelated_settings_profile
             or not profile_readback_allowed
         )
@@ -4646,19 +5011,17 @@ class BatteryRuntime:
             clear_missing_controls=clear_missing_controls,
             settings_read_started=settings_read_started,
         )
+        dtg_control = data.get("dtgControl")
         dtg_enabled = self._coerce_optional_bool(
-            (data.get("dtgControl") or {}).get("enabled")
-            if isinstance(data.get("dtgControl"), dict)
-            else None
+            dtg_control.get("enabled") if isinstance(dtg_control, dict) else None
         )
         if dtg_enabled is not None:
             state._battery_dtg_schedule_enabled = dtg_enabled
         elif clear_missing_controls and "dtgControl" not in data:
             state._battery_dtg_schedule_enabled = None
+        rbd_control = data.get("rbdControl")
         rbd_enabled = self._coerce_optional_bool(
-            (data.get("rbdControl") or {}).get("enabled")
-            if isinstance(data.get("rbdControl"), dict)
-            else None
+            rbd_control.get("enabled") if isinstance(rbd_control, dict) else None
         )
         if rbd_enabled is not None:
             state._battery_rbd_schedule_enabled = rbd_enabled
@@ -5042,7 +5405,7 @@ class BatteryRuntime:
         fetcher = getattr(coord.client, "battery_status", None)
         if not callable(fetcher):
             return False
-        read_generation = getattr(state, "_battery_profile_read_generation", 0)
+        read_generation = self.profile_read_generation
         try:
             payload = await fetcher()
         except EnlightenReadSuperseded:
@@ -5054,7 +5417,7 @@ class BatteryRuntime:
                 family
             )
             return False
-        if read_generation != getattr(state, "_battery_profile_read_generation", 0):
+        if read_generation != self.profile_read_generation:
             return False
         redacted_payload = coord.redact_battery_payload(payload)
         if isinstance(redacted_payload, dict):
@@ -5142,7 +5505,7 @@ class BatteryRuntime:
         if not callable(fetcher):
             return False
         ev_generation = self.ev_preferences.generation
-        read_generation = getattr(state, "_battery_profile_read_generation", 0)
+        read_generation = self.profile_read_generation
         profile_readback_allowed = self._pending_reserve_readback is None
         self._settings_read_sequence += 1
         request_sequence = self._settings_read_sequence
@@ -5159,7 +5522,7 @@ class BatteryRuntime:
             return False
         finally:
             self._settings_reads_in_flight -= 1
-        if read_generation != getattr(state, "_battery_profile_read_generation", 0):
+        if read_generation != self.profile_read_generation:
             return False
         # Observe work queued on Settings even when its shared state is older.
         self.storm_guard_stuck_profile.note_settings(payload, now)
@@ -5198,12 +5561,8 @@ class BatteryRuntime:
             and settings_read_is_latest
             and not self._reserve_write_in_flight
         )
-        self.parse_battery_settings_payload(
-            payload,
-            clear_missing_schedule_times=True,
-            clear_missing_controls=True,
-            settings_read_started=now,
-            settings_read_is_latest=settings_read_is_latest,
+        self.apply_battery_settings_readback(
+            payload, requested_mono=now, settings_read_is_latest=settings_read_is_latest
         )
         self.sync_cfg_settings_pending()
         success_ttl = self._battery_control_refresh_success_ttl_seconds(
@@ -6047,20 +6406,22 @@ class BatteryRuntime:
             "Charge from grid setting is unavailable.",
             unavailable_key="charge_from_grid_unavailable",
         )
-        if not coord.charge_from_grid_control_available:
+        if (
+            self.ai_optimisation_blocks_writes
+            or not coord.charge_from_grid_control_available
+        ):
             self._raise_validation(
                 "charge_from_grid_unavailable",
                 message="Charge from grid setting is unavailable.",
             )
         payload: dict[str, object] = {"chargeFromGrid": bool(enabled)}
         if enabled:
+            await self.async_assert_battery_settings_write_allowed()
+            self.assert_ai_managed_settings_writable()
             await self._async_accept_charge_from_grid_disclaimer()
-            await self._async_validate_cfg_schedule_commit()
             payload["acceptedItcDisclaimer"] = True
-            await self.async_apply_battery_settings(payload)
-        else:
-            await self._async_validate_cfg_schedule_commit()
-            await self.async_apply_battery_settings(payload)
+        await self._async_validate_cfg_schedule_commit()
+        await self.async_apply_battery_settings(payload, grid_switch=True)
 
         for attempt in range(4):
             await self.async_refresh_battery_settings(force=True)
@@ -6151,7 +6512,10 @@ class BatteryRuntime:
             "Charge from grid schedule is unavailable.",
             unavailable_key="charge_from_grid_schedule_unavailable",
         )
-        if not coord.charge_from_grid_force_schedule_supported:
+        if (
+            self.ai_optimisation_blocks_writes
+            or not coord.charge_from_grid_force_schedule_supported
+        ):
             self._raise_validation(
                 "charge_from_grid_schedule_unavailable",
                 message="Charge from grid schedule is unavailable.",
@@ -6202,7 +6566,7 @@ class BatteryRuntime:
                     await asyncio.sleep(0.75)
             return False
 
-        await self.async_apply_battery_settings(payload)
+        await self.async_apply_battery_settings(payload, grid_switch=True)
         if await _verify():
             return
 
@@ -6212,6 +6576,7 @@ class BatteryRuntime:
             include_source=False,
             merged_payload=True,
             strip_devices=True,
+            grid_switch=True,
         )
         if await _verify():
             return
@@ -6236,6 +6601,7 @@ class BatteryRuntime:
             "Charge from grid schedule is unavailable.",
             unavailable_key="charge_from_grid_schedule_unavailable",
         )
+        self.assert_ai_managed_settings_writable()
         if not coord.charge_from_grid_schedule_supported:
             self._raise_validation(
                 "charge_from_grid_schedule_unavailable",
@@ -6357,7 +6723,7 @@ class BatteryRuntime:
             "chargeEndTime": next_end,
             "acceptedItcDisclaimer": self.battery_itc_disclaimer_value(),
         }
-        await self.async_apply_battery_settings(payload)
+        await self.async_apply_battery_settings(payload, grid_switch=True)
 
     @tracked_control("cfg_schedule", arguments=("limit",), group="battery_settings")
     async def async_set_cfg_schedule_limit(self, limit: int) -> None:
@@ -6820,7 +7186,9 @@ class BatteryRuntime:
             f"{label} schedule is unavailable.",
             unavailable_key="schedule_unavailable",
         )
-        if not getattr(coord, self._schedule_supported_property_name(schedule_type)):
+        if self.ai_optimisation_blocks_writes or not getattr(
+            coord, self._schedule_supported_property_name(schedule_type)
+        ):
             self._raise_validation(
                 "schedule_unavailable",
                 placeholders=self._schedule_label_placeholders(schedule_type),
@@ -6884,6 +7252,7 @@ class BatteryRuntime:
             payload: dict[str, object] = {control_key: control_payload}
             primary_write_rejected = False
             async with state._battery_settings_write_lock:
+                self.assert_ai_managed_settings_writable()
                 state._battery_settings_last_write_mono = time.monotonic()
                 try:
                     await coord.client.set_battery_settings(
@@ -6920,6 +7289,7 @@ class BatteryRuntime:
                     include_source=False,
                     merged_payload=True,
                     strip_devices=True,
+                    grid_switch=True,
                 )
                 await self._async_verify_schedule_family_toggle_applied(
                     schedule_type,

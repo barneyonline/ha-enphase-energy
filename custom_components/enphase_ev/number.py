@@ -62,19 +62,19 @@ def _retained_site_number_unique_ids(
     if not _type_available(coord, "encharge"):
         return unique_ids
     write_access_denied = _battery_write_access_explicitly_denied(coord)
-    core_unique_ids = {
-        f"{DOMAIN}_site_{coord.site_id}_battery_reserve",
-        f"{DOMAIN}_site_{coord.site_id}_battery_shutdown_level",
-    }
-    preferences = preferences_for(coord)
-    if preferences is not None and preferences.seen:
-        core_unique_ids.add(f"{DOMAIN}_site_{coord.site_id}_ev_battery_limit")
-    if not battery_scheduler_enabled(entry):
-        return set() if write_access_denied else core_unique_ids
-    editor_active = _battery_schedule_editor_active(coord, entry)
     if not write_access_denied:
-        unique_ids |= core_unique_ids
-    if editor_active:
+        unique_ids.update(
+            {
+                f"{DOMAIN}_site_{coord.site_id}_battery_reserve",
+                f"{DOMAIN}_site_{coord.site_id}_battery_shutdown_level",
+            }
+        )
+    if getattr(coord, "battery_ev_preferences_discovered", False) is True and (
+        not write_access_denied
+        or getattr(coord, "battery_ai_optimisation_active", False) is True
+    ):
+        unique_ids.add(f"{DOMAIN}_site_{coord.site_id}_ev_battery_limit")
+    if _battery_schedule_editor_active(coord, entry):
         unique_ids.add(f"{DOMAIN}_site_{coord.site_id}_battery_schedule_edit_limit")
     return unique_ids
 
@@ -599,27 +599,24 @@ class EVBatteryLimitNumber(CoordinatorEntity, NumberEntity):  # type: ignore[mis
 
     @property
     def available(self) -> bool:
-        preferences = preferences_for(self._coord)
-        return bool(
-            super().available and preferences is not None and preferences.available
-        )
+        return bool(super().available and self._coord.battery_ev_preferences_available)
 
     @property
     def native_value(self) -> float | None:
-        preferences = preferences_for(self._coord)
-        value = preferences.value if preferences is not None else None
-        # Zero is a disabled sentinel, not a user-selected minimum percentage.
+        limit = self._coord.battery_ev_charge_limit
+        return float(limit) if limit is not None else None
+
+    @property
+    def extra_state_attributes(self) -> dict[str, bool]:
         return (
-            float(value.limit)
-            if value is not None and value.limit >= value.minimum
-            else None
+            {"read_only": True}
+            if self._coord.battery_ai_optimisation_blocks_writes
+            else {}
         )
 
     @property
     def native_min_value(self) -> float:
-        preferences = preferences_for(self._coord)
-        value = preferences.value if preferences is not None else None
-        return float(value.minimum) if value is not None else 0.0
+        return float(self._coord.battery_ev_charge_minimum)
 
     @property
     def device_info(self) -> DeviceInfo:
