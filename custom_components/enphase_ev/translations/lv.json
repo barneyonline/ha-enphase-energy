@@ -2405,7 +2405,15 @@
         "name": "Noklusējuma uzlādes līmenis"
       },
       "battery_reserve": {
-        "name": "Akumulatora rezerve"
+        "name": "Akumulatora rezerve",
+        "state_attributes": {
+          "control_update_status": {
+            "name": "Pieprasījuma statuss",
+            "state": {
+              "enphase_reported_success": "Enphase ziņoja par sekmīgām izmaiņām"
+            }
+          }
+        }
       },
       "battery_shutdown_level": {
         "name": "Akumulatora izslēgšanas līmenis"
@@ -2940,12 +2948,20 @@
       "description": "Vietai {site_id} Enphase lādētāja autentifikācijas iestatījumu pakalpojums nav pieejams. Lietotņu autentifikācijas vadīklas ir īslaicīgi atspējotas."
     },
     "battery_profile_pending": {
-      "title": "Gaida Enphase Energy akumulatora profila atjauninājumu",
+      "title": "Enphase Energy akumulatora profila izmaiņām jāpievērš uzmanība",
       "fix_flow": {
         "step": {
           "init": {
             "title": "Akumulatora profila maiņa",
             "description": "Akumulatora profila maiņa vietai {site_id} gaida ilgāk nekā {pending_timeout_minutes} minūtes. Mākoņserviss, iespējams, joprojām apstrādā pieprasījumu.\n\nPārbaudiet statusu vai atceliet gaidošo pieprasījumu.",
+            "menu_options": {
+              "check_again": "Pārbaudīt vēlreiz",
+              "cancel_change": "Atcelt maiņu"
+            }
+          },
+          "rejected": {
+            "title": "Akumulatora profila maiņa",
+            "description": "Enphase ziņoja, ka akumulatora rezerves izmaiņas neizdevās piemērot. Pārbaudiet statusu vai atceliet pieprasījumu.",
             "menu_options": {
               "check_again": "Pārbaudīt vēlreiz",
               "cancel_change": "Atcelt maiņu"

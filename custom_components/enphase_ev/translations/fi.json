@@ -2405,7 +2405,15 @@
         "name": "Oletuslataustaso"
       },
       "battery_reserve": {
-        "name": "Akun varaus"
+        "name": "Akun varaus",
+        "state_attributes": {
+          "control_update_status": {
+            "name": "Pyynnön tila",
+            "state": {
+              "enphase_reported_success": "Enphase ilmoitti muutoksen onnistuneen"
+            }
+          }
+        }
       },
       "battery_shutdown_level": {
         "name": "Akun sammutustaso"
@@ -2940,12 +2948,20 @@
       "description": "Enphase laturin todennusasetuspalvelu kohteelle {site_id} ei ole käytettävissä. Sovellusten todennuksen hallinta on tilapäisesti poistettu käytöstä."
     },
     "battery_profile_pending": {
-      "title": "Enphase Energy -akun profiilin päivitys odottaa",
+      "title": "Enphase Energyn akkuprofiilin muutos vaatii huomiota",
       "fix_flow": {
         "step": {
           "init": {
             "title": "Akun profiilin muutos",
             "description": "Kohteen {site_id} akun profiilin muutos on ollut odottamassa yli {pending_timeout_minutes} minuuttia. Pilvipalvelu saattaa edelleen käsitellä pyyntöä.\n\nTarkista tila tai peruuta odottava pyyntö.",
+            "menu_options": {
+              "check_again": "Tarkista uudelleen",
+              "cancel_change": "Peruuta muutos"
+            }
+          },
+          "rejected": {
+            "title": "Akun profiilin muutos",
+            "description": "Enphase ilmoitti, ettei akun varauksen muutosta voitu ottaa käyttöön. Tarkista tila tai peruuta pyyntö.",
             "menu_options": {
               "check_again": "Tarkista uudelleen",
               "cancel_change": "Peruuta muutos"

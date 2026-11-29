@@ -2405,7 +2405,15 @@
         "name": "Standard ladeniveau"
       },
       "battery_reserve": {
-        "name": "Batterireserve"
+        "name": "Batterireserve",
+        "state_attributes": {
+          "control_update_status": {
+            "name": "Anmodningsstatus",
+            "state": {
+              "enphase_reported_success": "Enphase meldte, at ændringen lykkedes"
+            }
+          }
+        }
       },
       "battery_shutdown_level": {
         "name": "Batteriets nedlukningsniveau"
@@ -2940,12 +2948,20 @@
       "description": "Enphase-opladergodkendelsesindstillingstjenesten for anlæg {site_id} er ikke tilgængelig. Appgodkendelseskontroller er midlertidigt deaktiveret."
     },
     "battery_profile_pending": {
-      "title": "Opdatering af Enphase Energy-batteriprofil afventer",
+      "title": "Batteriprofilændringen i Enphase Energy kræver opmærksomhed",
       "fix_flow": {
         "step": {
           "init": {
             "title": "Ændring af batteriprofil",
             "description": "En ændring af batteriprofilen for anlæg {site_id} har været afventende i mere end {pending_timeout_minutes} minutter. Cloudtjenesten behandler muligvis stadig anmodningen.\n\nKontrollér status, eller annullér den afventende anmodning.",
+            "menu_options": {
+              "check_again": "Kontrollér igen",
+              "cancel_change": "Annullér ændring"
+            }
+          },
+          "rejected": {
+            "title": "Ændring af batteriprofil",
+            "description": "Enphase meldte, at ændringen af batterireserven ikke kunne gennemføres. Kontrollér status, eller annullér anmodningen.",
             "menu_options": {
               "check_again": "Kontrollér igen",
               "cancel_change": "Annullér ændring"

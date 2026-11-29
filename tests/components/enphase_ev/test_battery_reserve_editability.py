@@ -1554,6 +1554,8 @@ async def test_late_settings_profile_keeps_newer_explicit_lock_and_site_limit(
 async def test_locked_ai_reserve_compatibility_attempts_send_only_reserve(ai_reserve):
     coord, number, profile, read, write = ai_reserve
     runtime = coord.battery_runtime
+    coord._battery_supports_mqtt = True  # noqa: SLF001
+    coord.client.set_battery_reserve_confirmed = AsyncMock()
     settings = {
         **profile,
         "veryLowSoc": 10,
@@ -1579,6 +1581,8 @@ async def test_locked_ai_reserve_compatibility_attempts_send_only_reserve(ai_res
 
     await number.async_set_native_value(21)
 
+    assert coord.battery_supports_mqtt is True
+    coord.client.set_battery_reserve_confirmed.assert_not_awaited()
     assert write.await_count == 2
     for attempt in write.await_args_list:
         assert attempt.args[0] == "PUT"

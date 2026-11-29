@@ -398,11 +398,20 @@ class BatteryReserveNumber(CoordinatorEntity, NumberEntity):  # type: ignore[mis
         backend_pending = getattr(
             self._coord, "_battery_backend_profile_update_pending", None
         )
+        enphase_reported_success = bool(
+            update and update.status == "confirmed" and update.enphase_reported_success
+        )
         return {
             "reserve_source": "battery_config",
             "pending": bool(
                 self._coord.battery_profile_pending
-                or backend_pending is True
+                or (
+                    backend_pending is True
+                    and not (
+                        enphase_reported_success
+                        and self._coord.battery_reserve_acknowledgement_supersedes_backend_pending
+                    )
+                )
                 or (
                     update is not None
                     and (
@@ -412,7 +421,11 @@ class BatteryReserveNumber(CoordinatorEntity, NumberEntity):  # type: ignore[mis
             ),
             "backend_pending": backend_pending,
             "requested_reserve_percentage": self._coord.battery_pending_backup_percentage,
-            "control_update_status": update.status if update else "idle",
+            "control_update_status": (
+                "enphase_reported_success"
+                if enphase_reported_success
+                else update.status if update else "idle"
+            ),
         }
 
     @property

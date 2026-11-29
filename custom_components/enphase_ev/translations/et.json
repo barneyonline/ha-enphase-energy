@@ -2405,7 +2405,15 @@
         "name": "Vaikimisi laadimistase"
       },
       "battery_reserve": {
-        "name": "Aku reserv"
+        "name": "Aku reserv",
+        "state_attributes": {
+          "control_update_status": {
+            "name": "Taotluse olek",
+            "state": {
+              "enphase_reported_success": "Enphase teatas õnnestumisest"
+            }
+          }
+        }
       },
       "battery_shutdown_level": {
         "name": "Aku väljalülitustase"
@@ -2940,12 +2948,20 @@
       "description": "Enphase laadija autentimisseadete teenus asukoha {site_id} jaoks pole saadaval. Rakenduse autentimise juhtelemendid on ajutiselt keelatud."
     },
     "battery_profile_pending": {
-      "title": "Enphase Energy aku profiili uuendus on ootel",
+      "title": "Enphase Energy aku profiili muudatus vajab tähelepanu",
       "fix_flow": {
         "step": {
           "init": {
             "title": "Aku profiili muutmine",
             "description": "Asukoha {site_id} aku profiili muudatus on olnud ootel üle {pending_timeout_minutes} minuti. Pilveteenus võib päringut endiselt töödelda.\n\nKontrolli olekut või tühista ootel taotlus.",
+            "menu_options": {
+              "check_again": "Kontrolli uuesti",
+              "cancel_change": "Tühista muudatus"
+            }
+          },
+          "rejected": {
+            "title": "Aku profiili muutmine",
+            "description": "Enphase teatas, et aku reservi muudatust ei õnnestunud rakendada. Kontrolli olekut või tühista taotlus.",
             "menu_options": {
               "check_again": "Kontrolli uuesti",
               "cancel_change": "Tühista muudatus"

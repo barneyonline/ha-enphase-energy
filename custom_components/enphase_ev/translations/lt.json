@@ -2405,7 +2405,15 @@
         "name": "Numatytasis įkrovimo lygis"
       },
       "battery_reserve": {
-        "name": "Baterijos rezervas"
+        "name": "Baterijos rezervas",
+        "state_attributes": {
+          "control_update_status": {
+            "name": "Užklausos būsena",
+            "state": {
+              "enphase_reported_success": "„Enphase“ pranešė, kad pakeitimas pavyko"
+            }
+          }
+        }
       },
       "battery_shutdown_level": {
         "name": "Baterijos išjungimo lygis"
@@ -2940,12 +2948,20 @@
       "description": "„Enphase“ įkroviklio autentifikavimo nustatymų paslauga vietoje {site_id} nepasiekiama. Programų autentifikavimo valdikliai laikinai išjungti."
     },
     "battery_profile_pending": {
-      "title": "Laukiama „Enphase Energy“ baterijos profilio atnaujinimo",
+      "title": "Reikia patikrinti „Enphase Energy“ akumuliatoriaus profilio pakeitimą",
       "fix_flow": {
         "step": {
           "init": {
             "title": "Akumuliatoriaus profilio keitimas",
             "description": "Baterijos profilio pakeitimas vietai {site_id} laukia ilgiau nei {pending_timeout_minutes} min. Debesijos paslauga vis dar gali apdoroti užklausą.\n\nPatikrinkite būseną arba atšaukite laukiančią užklausą.",
+            "menu_options": {
+              "check_again": "Tikrinti dar kartą",
+              "cancel_change": "Atšaukti pakeitimą"
+            }
+          },
+          "rejected": {
+            "title": "Akumuliatoriaus profilio keitimas",
+            "description": "„Enphase“ pranešė, kad nepavyko pritaikyti akumuliatoriaus rezervo pakeitimo. Patikrinkite būseną arba atšaukite užklausą.",
             "menu_options": {
               "check_again": "Tikrinti dar kartą",
               "cancel_change": "Atšaukti pakeitimą"

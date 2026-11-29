@@ -4,33 +4,19 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from html.parser import HTMLParser
-from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlencode, urljoin, urlsplit
 
-import aiohttp
-
 from ..const import BASE_URL
+from .common import authorize_write_headers, guarded_write_trace
 from .errors import ActivationSessionExpired, Unauthorized
 
 if TYPE_CHECKING:
     from ..api import EnphaseEVClient
 
 
-async def authorize_export_limit_headers(
-    _session: aiohttp.ClientSession,
-    context: SimpleNamespace,
-    _params: aiohttp.TraceRequestHeadersSentParams,
-) -> None:
-    if context.trace_request_ctx is not None:
-        context.trace_request_ctx()
-
-
-def export_limit_write_trace() -> aiohttp.TraceConfig:
-    """Check authority after connection acquisition, before header serialization."""
-    trace = aiohttp.TraceConfig()
-    trace.on_request_headers_sent.append(authorize_export_limit_headers)
-    return trace
+authorize_export_limit_headers = authorize_write_headers
+export_limit_write_trace = guarded_write_trace
 
 
 class InvalidExportLimitForm(ValueError):

@@ -21,12 +21,13 @@ _QUOTED_KV_RE = re.compile(
     r"(?P<key>[A-Za-z][A-Za-z0-9_\-]*)(?P<sep>[\"']?\s*[=:]\s*)"
     r"(?P<value>\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*'|[^,&\s)]+)"
 )
+_MQTT_RESPONSE_TOPIC_RE = re.compile(r"v1/server/response-stream/[^\"',\s}]+")
 _BEARER_RE = re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/-]+=*")
 _SITE_URL_PATH_RE = re.compile(
     r"(?P<prefix>/(?:systems|sites|hems|app-api|fwDetails)/)"
     r"(?P<site>\d+)(?=$|[/?#\s])"
     r"|(?P<service_prefix>/service/(?:enho_historical_events_ms"
-    r"|batteryConfig/api/v1/(?:siteSettings|profile|batterySettings)"
+    r"|batteryConfig/api/v1/(?:siteSettings|profile|batterySettings|mqttSignedUrl)"
     r"|batteryConfig/api/v1/device/battery/preference"
     r"|batteryConfig/api/v1/batterySettings/acceptDisclaimer"
     r"|batteryConfig/api/v1/(?:acceptDisclaimer|cancel/profile)"
@@ -86,7 +87,7 @@ def _key_kind(key: object) -> str:
     if compact in {"entityid"}:
         # Entity IDs are user-visible Home Assistant names, not Enphase secrets.
         return "text"
-    if compact in {"cursor", "next"}:
+    if compact in {"cursor", "next", "awsdigest", "awsiotendpoint"}:
         return "redact"
     if any(
         token in compact
@@ -263,6 +264,7 @@ def redact_text(
     for site_id in _normalize_iterable(site_ids):
         text = text.replace(site_id, "[site]")
 
+    text = _MQTT_RESPONSE_TOPIC_RE.sub("[redacted]", text)
     text = _SITE_URL_PATH_RE.sub(_redact_site_path_match, text)
     text = _EMAIL_RE.sub("[redacted]", text)
     text = _IPV6_RE.sub("[redacted]", text)

@@ -22,6 +22,7 @@ from custom_components.enphase_ev.api import (
     EnphaseLoginWallUnauthorized,
     Unauthorized,
 )
+from custom_components.enphase_ev.api_client.common import BatteryReserveWriteOutcome
 from custom_components.enphase_ev.const import DOMAIN, ISSUE_BATTERY_PROFILE_PENDING
 from custom_components.enphase_ev.coordinator import EnphaseCoordinator
 from custom_components.enphase_ev.number import BatteryReserveNumber
@@ -129,6 +130,61 @@ async def test_overdue_issue_has_scoped_fixable_diagnostic_context(
     assert result["description_placeholders"]["site_id"] == coord.site_id
     assert result["description_placeholders"]["pending_timeout_minutes"] == "10"
     coord.client.cancel_battery_profile_update.assert_not_awaited()
+
+
+async def test_mqtt_rejection_opens_immediate_repair_with_rejection_copy(
+    hass, reserve_repair
+):
+    coord, manager, number = reserve_repair
+    coord._battery_supports_mqtt = True  # noqa: SLF001
+    coord.client.set_battery_reserve_confirmed = AsyncMock(
+        return_value=BatteryReserveWriteOutcome.REJECTED
+    )
+
+    await number.async_set_native_value(25)
+
+    issue_id = coord.diagnostics._repair_issue_id(
+        ISSUE_BATTERY_PROFILE_PENDING
+    )  # noqa: SLF001
+    issue = ir.async_get(hass).async_get_issue(DOMAIN, issue_id)
+    assert issue is not None and issue.is_fixable
+    assert issue.data["reserve_rejected"] is True
+    result = await start(manager, issue_id)
+    assert result["type"] == FlowResultType.MENU
+    assert result["step_id"] == "rejected"
+    assert result["menu_options"] == ["check_again", "cancel_change"]
+    assert number.native_value == 20
+    assert number.extra_state_attributes["control_update_status"] == "failed"
+
+
+async def test_replacement_mqtt_rejection_updates_repair_request_identity(
+    hass, reserve_repair
+):
+    coord, manager, number = reserve_repair
+    coord._battery_supports_mqtt = True  # noqa: SLF001
+
+    async def reject(*, on_dispatched, **_kwargs):
+        on_dispatched()
+        return BatteryReserveWriteOutcome.REJECTED
+
+    coord.client.set_battery_reserve_confirmed = AsyncMock(side_effect=reject)
+    registry = ir.async_get(hass)
+    issue_id = coord.diagnostics._repair_issue_id(
+        ISSUE_BATTERY_PROFILE_PENDING
+    )  # noqa: SLF001
+    await number.async_set_native_value(25)
+    first = registry.async_get_issue(DOMAIN, issue_id).data["requested_at"]
+    coord._battery_profile_last_write_mono -= 60  # noqa: SLF001
+    coord._battery_settings_last_write_mono -= 60  # noqa: SLF001
+
+    await number.async_set_native_value(27)
+
+    current = registry.async_get_issue(DOMAIN, issue_id)
+    assert current.data["requested_at"] != first
+    assert (
+        current.data["requested_at"] == coord.battery_pending_requested_at.isoformat()
+    )
+    assert (await start(manager, issue_id))["step_id"] == "rejected"
 
 
 async def test_check_again_reads_fresh_and_keeps_unresolved_issue(hass, profile_repair):

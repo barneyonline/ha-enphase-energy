@@ -2405,7 +2405,15 @@
         "name": "Nível de carga padrão"
       },
       "battery_reserve": {
-        "name": "Reserva de bateria"
+        "name": "Reserva de bateria",
+        "state_attributes": {
+          "control_update_status": {
+            "name": "Status da solicitação",
+            "state": {
+              "enphase_reported_success": "A Enphase informou que a alteração foi bem-sucedida"
+            }
+          }
+        }
       },
       "battery_shutdown_level": {
         "name": "Nível de desligamento da bateria"
@@ -2940,12 +2948,20 @@
       "description": "O serviço de configurações de autenticação do carregador Enphase para o site {site_id} não está disponível. Os controles de autenticação de aplicativos estão temporariamente desativados."
     },
     "battery_profile_pending": {
-      "title": "Atualização pendente do perfil de bateria do Enphase Energy",
+      "title": "A alteração do perfil da bateria da Enphase Energy requer atenção",
       "fix_flow": {
         "step": {
           "init": {
             "title": "Alteração do perfil da bateria",
             "description": "Uma alteração de perfil de bateria para o local {site_id} está pendente há mais de {pending_timeout_minutes} minutos. A nuvem ainda pode estar processando a solicitação.\n\nVerifique o status ou cancele a solicitação pendente.",
+            "menu_options": {
+              "check_again": "Verificar novamente",
+              "cancel_change": "Cancelar alteração"
+            }
+          },
+          "rejected": {
+            "title": "Alteração do perfil da bateria",
+            "description": "A Enphase informou que não conseguiu aplicar a alteração da reserva da bateria. Verifique o status ou cancele a solicitação.",
             "menu_options": {
               "check_again": "Verificar novamente",
               "cancel_change": "Cancelar alteração"

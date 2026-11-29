@@ -1148,6 +1148,19 @@ def test_battery_profile_strings_localized_for_non_english_locales() -> None:
             assert value != _at_path(
                 en_data, path
             ), f"{name} should localize {path} (still matches English)"
+        acknowledgement_path = (
+            "entity.number.battery_reserve.state_attributes.control_update_status"
+            ".state.enphase_reported_success"
+        )
+        assert _at_path(data, acknowledgement_path) != _at_path(
+            en_data, acknowledgement_path
+        )
+        rejection_path = (
+            "issues.battery_profile_pending.fix_flow.step.rejected.description"
+        )
+        rejection = _at_path(data, rejection_path)
+        assert rejection.strip() and rejection != _at_path(en_data, rejection_path)
+        assert "{pending_timeout_minutes}" not in rejection
         desc = _at_path(
             data, "issues.battery_profile_pending.fix_flow.step.init.description"
         )
