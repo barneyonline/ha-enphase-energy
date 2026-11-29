@@ -140,6 +140,7 @@ from .battery_runtime import BatteryRuntime
 from .coordinator_diagnostics import CoordinatorDiagnostics
 from .current_power_runtime import CurrentPowerRuntime, CurrentPowerSample
 from .directional_battery_energy import (
+    directional_battery_entities_loaded,
     directional_battery_store,
     has_directional_battery_entities,
 )
@@ -1112,6 +1113,12 @@ class EnphaseCoordinator(
                 if config_entry is not None
                 else None
             ),
+            publish_directional_energy=(
+                self._publish_directional_battery_energy
+                if config_entry is not None
+                else None
+            ),
+            directional_energy_active=self._directional_battery_energy_active,
         )
         self.evse_timeseries = EVSETimeseriesManager(
             hass,
@@ -1424,6 +1431,32 @@ class EnphaseCoordinator(
         )
         current = self.data if isinstance(self.data, dict) else {}
         self.publish_enrichment(dict(current))
+
+    def _publish_directional_battery_energy(self) -> None:
+        if self.data is not None:
+            self.publish_runtime_state_update("directional_battery_energy")
+
+    def _directional_battery_energy_active(self) -> bool:
+        """Allow directional writes only while platforms can receive the state."""
+        if self.config_entry is not None and (
+            not site_battery_device_available(self)
+            or (self.last_success_utc is None and not self.last_update_success)
+        ):
+            return False
+        runtime = getattr(self.config_entry, "runtime_data", None)
+        unload = getattr(runtime, "unload_task", None)
+        if not isinstance(unload, asyncio.Task):
+            return True
+        if not unload.done():
+            return False
+        if not unload.cancelled() and unload.exception() is None:
+            return True
+        # A failed unload can leave the runtime active after its sensor
+        # platform has already removed the directional listeners.
+        assert self.config_entry is not None
+        return directional_battery_entities_loaded(
+            self.hass, self.config_entry, self.site_id
+        )
 
     def _ensure_coordinator_runtime(self, attr_name: str) -> object:
         """Instantiate and cache a coordinator sub-runtime (single factory for __init__ / __getattr__)."""

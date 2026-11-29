@@ -1,10 +1,10 @@
 # Directional battery power source validation
 
-The four site-level sensors share the IQ Battery device and the default-on
-**Enable Directional Battery Energy** setting introduced in [#1029].
-Each would report a nonnegative source-window average in watts. The Energy
-Dashboard assumes omitted directions are zero, so configure all four together
-when they become available. These are the Home Assistant 2026.12 power inputs.
+The four opt-in site-level power sensors share the IQ Battery device with
+the directional energy sensors introduced in [#1029].
+Each reports a nonnegative source-window average in watts. The Energy
+Dashboard assumes omitted directions are zero, so configure all four together.
+These are the Home Assistant 2026.12 power inputs.
 
 | Sensor | Enphase `lifetime_energy` counter | Home Assistant `power_config` key |
 | --- | --- | --- |
@@ -20,8 +20,10 @@ Daily bucket width describes the aggregation period and can contain several
 closer report timestamps for the current partial day. A valid interval with
 unchanged counters can report 0 W. Missing channels or an invalid interval make
 the group unavailable. A reconciled decrease in the current day's counters on
-an advancing report clock discards both estimates and seeds a new power baseline.
-Power resumes after a full, reconciled window following that baseline. The
+an advancing report clock resets both calculations and seeds a new power
+baseline. During a verified revision, the last measured readings stay
+visible with their original timestamps. They expire at the normal deadline.
+Power updates after a full, reconciled window following the new baseline. The
 counters for one or both directions and their direct aggregate can fall during
 a cloud dropout, sometimes over successive reports. The group waits for both
 directions and the direct aggregate in the affected pair to recover to their
@@ -85,10 +87,10 @@ total is negligible. The calculator accepts an unchanged directional pair
 only when its direct counter also has zero raw change. The final readings round
 to the nearest watt, so movement below half a watt can display as 0 W.
 These checks have fixture coverage. The available
-recordings do not establish a real-world window error bound. The registration
-gate in the integration stays closed.
+recordings do not establish a real-world window error bound. Registration
+requires the power option and an accepted window.
 
-## Captures needed to enable registration
+## Captures needed to validate accuracy
 
 Collect timestamped, sanitized `lifetime_energy` responses at the existing
 polling cadence over active charge, active discharge, and idle periods. Include

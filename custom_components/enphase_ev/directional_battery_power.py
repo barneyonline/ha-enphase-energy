@@ -16,6 +16,7 @@ from .directional_battery_energy import (
     _pairs_reconcile,
     OBSERVED_POWER_REPORT_LIMIT,
     DirectionalBatteryPairReference,
+    DirectionalBatteryPowerReport,
     DirectionalBatteryRecovery,
     DirectionalBatterySource,
     merge_power_recovery,
@@ -57,23 +58,13 @@ class DirectionalBatteryPowerSnapshot:
     average: DirectionalBatteryPowerReading | None = None
 
 
-@dataclass(frozen=True, slots=True)
-class _Report:
-    """The current partial day's raw Wh counters and report clock."""
-
-    source: DirectionalBatterySource
-    reported_at: datetime
-    bucket_count: int
-    wh: dict[str, float]
-
-
 class DirectionalBatteryPower:
     """Derive watts from fresh, independently reconciled source intervals."""
 
     def __init__(self, minimum_window_seconds: float) -> None:
         self._minimum_window_seconds = minimum_window_seconds
-        self._baseline: _Report | None = None
-        self._last_report: _Report | None = None
+        self._baseline: DirectionalBatteryPowerReport | None = None
+        self._last_report: DirectionalBatteryPowerReport | None = None
         self._source_cursor: datetime | None = None
         self._observed_signatures: deque[str] = deque(
             maxlen=OBSERVED_POWER_REPORT_LIMIT
@@ -85,6 +76,8 @@ class DirectionalBatteryPower:
         self._averages = {field: EnergyPowerAverage(wh_per_unit=1) for field in _FIELDS}
         self._next_interval: DirectionalBatteryPowerReading | None = None
         self._next_average: DirectionalBatteryPowerReading | None = None
+        self._retaining_for_revision = False
+        self._revision_anchor: DirectionalBatteryPowerReport | None = None
         self._snapshot = DirectionalBatteryPowerSnapshot()
 
     @property
@@ -106,10 +99,18 @@ class DirectionalBatteryPower:
     def invalidate(self) -> None:
         """Discard the window while retaining the source timestamp watermark."""
         self._reset_window()
-        self.publish()
+        self._snapshot = DirectionalBatteryPowerSnapshot(self._snapshot.qualified)
 
-    def publish(self) -> None:
+    def publish(self, received_at: datetime) -> None:
         """Expose the staged window after the source checkpoint is acknowledged."""
+        previous = self._snapshot.interval
+        if (
+            self._retaining_for_revision
+            and previous is not None
+            and (received_at - previous.reported_at).total_seconds()
+            < CLOUD_TELEMETRY_STALE_AFTER_S
+        ):
+            return
         self._snapshot = DirectionalBatteryPowerSnapshot(
             self._snapshot.qualified or self._next_interval is not None,
             self._next_interval,
@@ -129,10 +130,17 @@ class DirectionalBatteryPower:
         )
 
     def reject_report(
-        self, reported_at: datetime, startup: DirectionalBatteryRecovery | None = None
+        self,
+        reported_at: datetime,
+        startup: DirectionalBatteryRecovery | None = None,
+        *,
+        closed_revision: DirectionalBatteryPowerReport | None = None,
     ) -> None:
-        """Retain the first unavailable interval without trusting its counters."""
-        self._reset_window()
+        """Break the calculation window without trusting the rejected counters."""
+        retain = closed_revision is not None and self._can_retain_revision(
+            closed_revision, self._last_report
+        )
+        self._reset_window(retain_for_revision=retain)
         if self._recovery_scope is None and startup is not None:
             self._restore_recovery(startup)
         if self._source_cursor is not None and reported_at <= self._source_cursor:
@@ -191,11 +199,12 @@ class DirectionalBatteryPower:
     def implausible_cumulative_pairs(
         self,
         cumulative: DirectionalBatteryRecovery,
-        totals: dict[str, tuple[float, int]],
     ) -> frozenset[str]:
         """Check a cumulative floor whose raw power report was unusable."""
         if self._recovery_scope != (cumulative.source, cumulative.bucket_count):
             return frozenset()
+        totals = cumulative.lifetime_totals_wh
+        assert totals is not None
         rejected = set()
         for aggregate, fields in _AGGREGATE_PAIRS.items():
             reference = self._recovery_references.get(aggregate)
@@ -226,9 +235,12 @@ class DirectionalBatteryPower:
                 ),
             )
 
-    def _reset_window(self) -> None:
+    def _reset_window(self, *, retain_for_revision: bool = False) -> None:
         self._baseline = None
         self._next_interval = self._next_average = None
+        self._retaining_for_revision = retain_for_revision
+        if not retain_for_revision:
+            self._revision_anchor = None
         for field in _FIELDS:
             self._validators[field].clear()
             self._averages[field].clear()
@@ -263,25 +275,34 @@ class DirectionalBatteryPower:
                 return
             wh[field] = value
         self._observe(
-            _Report(source, reported_at, bucket_count, wh),
+            DirectionalBatteryPowerReport(
+                source,
+                reported_at,
+                bucket_count,
+                wh,
+                {field: total for field, (total, _count) in totals.items()},
+            ),
             received_at,
-            totals,
             startup,
             source_signature,
         )
 
     def _observe(
         self,
-        report: _Report,
+        report: DirectionalBatteryPowerReport,
         received_at: datetime,
-        totals: dict[str, tuple[float, int]],
         startup: DirectionalBatteryRecovery | None,
         source_signature: str | None,
     ) -> None:
         previous = self._last_report
-        scope = report.source, report.bucket_count
+        scope = report.scope
+        keep_revision = (
+            self._retaining_for_revision
+            and self._recovery_scope is not None
+            and report.source == self._recovery_scope[0]
+        )
         if startup is not None and self._recovery_scope != scope:
-            self._reset_window()
+            self._reset_window(retain_for_revision=keep_revision)
             self._restore_recovery(startup)
         if (
             self._source_cursor is not None
@@ -296,13 +317,23 @@ class DirectionalBatteryPower:
             self._recovery_references.clear()
             self._observed_signatures.clear()
             self._cumulative_signature = None
-            self._reset_window()
+            self._reset_window(retain_for_revision=keep_revision)
         self._recovery_scope = scope
         if source_signature is not None:
             self._observed_signatures.append(source_signature)
+        revised = (
+            previous is not None
+            and previous.scope == scope
+            and any(value < previous.wh[field] for field, value in report.wh.items())
+        )
+        retain_for_revision = (
+            self._retaining_for_revision or revised
+        ) and self._can_retain_revision(report, previous)
+        self._retaining_for_revision = retain_for_revision
+        totals = report.lifetime_wh
         self._track_recovery(report, totals)
         if any(reference.held for reference in self._recovery_references.values()):
-            self._reset_window()
+            self._reset_window(retain_for_revision=retain_for_revision)
             return
         baseline = self._baseline
         if (
@@ -311,14 +342,9 @@ class DirectionalBatteryPower:
             >= CLOUD_TELEMETRY_STALE_AFTER_S
             or (received_at - baseline.reported_at).total_seconds()
             >= CLOUD_TELEMETRY_STALE_AFTER_S
-            or (
-                previous is not None
-                and any(
-                    value < previous.wh[field] for field, value in report.wh.items()
-                )
-            )
+            or revised
         ):
-            self._reset_window()
+            self._reset_window(retain_for_revision=retain_for_revision)
             self._baseline = report
             return
 
@@ -336,6 +362,8 @@ class DirectionalBatteryPower:
                 return
             watts.update(pair_watts)
         self._baseline = report
+        self._retaining_for_revision = False
+        self._revision_anchor = None
         validation = {
             field: validator.evaluate(
                 watts[field], sample_ts=report.reported_at.timestamp()
@@ -347,7 +375,7 @@ class DirectionalBatteryPower:
             or (
                 not result.confirmed_extreme
                 and not site_power_sample_is_plausible(
-                    watts[field], deltas[field] / 1000.0, (totals[field][0] / 1000.0,)
+                    watts[field], deltas[field] / 1000.0, (totals[field] / 1000.0,)
                 )
             )
             for field, result in validation.items()
@@ -393,10 +421,45 @@ class DirectionalBatteryPower:
             report.reported_at, window, MappingProxyType(averaged_watts)
         )
 
+    def _can_retain_revision(
+        self,
+        report: DirectionalBatteryPowerReport,
+        previous: DirectionalBatteryPowerReport | None,
+    ) -> bool:
+        """Keep only a verified reading while checking independent counter pairs."""
+        if self._snapshot.interval is None:
+            return False
+        assert previous is not None
+        anchor = self._revision_anchor or self._baseline or previous
+        seconds = (report.reported_at - anchor.reported_at).total_seconds()
+        if anchor.scope != report.scope:
+            # The new day can only have accrued energy since the earlier report.
+            if anchor.source != report.source or not _counter_advances_are_plausible(
+                report.wh,
+                max(self._minimum_window_seconds, seconds),
+                _FIELDS,
+                report.lifetime_wh,
+            ):
+                return False
+            self._revision_anchor = report
+            return True
+        if seconds < self._minimum_window_seconds:
+            self._revision_anchor = anchor
+            return True
+        references = (
+            self._recovery_references if self._recovery_scope == report.scope else {}
+        )
+        if not _revision_window_is_plausible(
+            anchor, previous, report, seconds, references
+        ):
+            return False
+        self._revision_anchor = report
+        return True
+
     def _track_recovery(
         self,
-        report: _Report,
-        totals: dict[str, tuple[float, int]],
+        report: DirectionalBatteryPowerReport,
+        totals: Mapping[str, float],
     ) -> None:
         for aggregate, fields in _AGGREGATE_PAIRS.items():
             reference = self._recovery_references.get(aggregate)
@@ -435,7 +498,7 @@ class DirectionalBatteryPower:
 
 
 def _pair_reference(
-    report: _Report, aggregate: str, fields: tuple[str, str]
+    report: DirectionalBatteryPowerReport, aggregate: str, fields: tuple[str, str]
 ) -> DirectionalBatteryPairReference:
     return DirectionalBatteryPairReference(
         report.reported_at,
@@ -445,8 +508,8 @@ def _pair_reference(
 
 def _advance_pair_reference(
     reference: DirectionalBatteryPairReference,
-    report: _Report,
-    totals: dict[str, tuple[float, int]],
+    report: DirectionalBatteryPowerReport,
+    totals: Mapping[str, float],
     aggregate: str,
     fields: tuple[str, str],
     minimum_window_seconds: float,
@@ -489,8 +552,8 @@ def _advance_pair_reference(
 
 def _confirm_pair_revision(
     reference: DirectionalBatteryPairReference,
-    report: _Report,
-    totals: dict[str, tuple[float, int]],
+    report: DirectionalBatteryPowerReport,
+    totals: Mapping[str, float],
     aggregate: str,
     fields: tuple[str, str],
     confirmed: set[str],
@@ -521,12 +584,65 @@ def _pair_deltas_reconcile(
     deltas: Mapping[str, float], aggregate: str, fields: tuple[str, str]
 ) -> bool:
     direct = deltas[aggregate]
-    paired = sum(deltas[field] for field in fields)
+    left, right = deltas[fields[0]], deltas[fields[1]]
     return (
         direct >= 0
-        and (direct == 0) == (paired == 0)
-        and _pairs_reconcile(direct, paired)
+        and (direct == 0) == (left + right == 0)
+        and _pairs_reconcile(direct, left, right)
     )
+
+
+def _revision_window_is_plausible(
+    baseline: DirectionalBatteryPowerReport,
+    previous: DirectionalBatteryPowerReport,
+    report: DirectionalBatteryPowerReport,
+    seconds: float,
+    references: Mapping[str, DirectionalBatteryPairReference],
+) -> bool:
+    """Check clean intervals and advances beyond established corrections."""
+    last_wh = previous.wh if previous.scope == report.scope else baseline.wh
+    for aggregate, fields in _AGGREGATE_PAIRS.items():
+        counters = (*fields, aggregate)
+        deltas = {field: report.wh[field] - baseline.wh[field] for field in counters}
+        revised = any(
+            report.wh[field] < max(last_wh[field], baseline.wh[field])
+            for field in counters
+        )
+        reference = references.get(aggregate)
+        if reference is not None and reference.held:
+            # Returning to previously trusted values contributes no new energy.
+            for field in counters:
+                deltas[field] = report.wh[field] - reference.wh.get(
+                    field, baseline.wh[field]
+                )
+            if reference.aggregate_floor_wh is not None:
+                deltas[aggregate] = min(
+                    deltas[aggregate],
+                    report.wh[aggregate] - reference.aggregate_floor_wh,
+                )
+            revised = any(delta < 0 for delta in deltas.values())
+        if revised:
+            left, right = fields
+            directional_advance = max(0.0, deltas[left] + deltas[right])
+            direct_advance = max(0.0, deltas[aggregate])
+            if not _pair_deltas_reconcile(
+                {aggregate: direct_advance, left: directional_advance, right: 0.0},
+                aggregate,
+                fields,
+            ):
+                return False
+            # A peer's decrease can explain a direction's increase.
+            deltas[left], deltas[right] = (
+                deltas[left] + min(0, deltas[right]),
+                deltas[right] + min(0, deltas[left]),
+            )
+        elif not _pair_deltas_reconcile(deltas, aggregate, fields):
+            return False
+        if not _counter_advances_are_plausible(
+            deltas, seconds, fields, report.lifetime_wh
+        ):
+            return False
+    return True
 
 
 def _direction_watts(
@@ -546,10 +662,10 @@ def _direction_watts(
 def _counter_advances_are_plausible(
     deltas: Mapping[str, float],
     elapsed: float,
-    fields: tuple[str, str],
-    totals: dict[str, tuple[float, int]],
+    fields: tuple[str, ...],
+    totals: Mapping[str, float],
 ) -> bool:
     return all(
-        energy_advance_is_plausible(max(0.0, deltas[field]), elapsed, totals[field][0])
+        energy_advance_is_plausible(max(0.0, deltas[field]), elapsed, totals[field])
         for field in fields
     )
