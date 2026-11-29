@@ -772,6 +772,82 @@ def test_stale_live_profile_sample_does_not_confirm_pending(
     assert coord._battery_backend_profile_update_pending is False  # noqa: SLF001
 
 
+def test_profile_authoritative_read_post_write_guard_branches(
+    coordinator_factory,
+) -> None:
+    coord = coordinator_factory()
+    runtime = BatteryRuntime(coord)
+
+    coord._battery_pending_requested_mono = None  # noqa: SLF001
+    coord._battery_profile_authoritative_seen_mono = None  # noqa: SLF001
+    assert runtime._profile_authoritative_read_is_post_write() is False  # noqa: SLF001
+
+    coord._battery_pending_requested_mono = 100.0  # noqa: SLF001
+    coord._battery_profile_authoritative_seen_mono = 99.0  # noqa: SLF001
+    assert runtime._profile_authoritative_read_is_post_write() is False  # noqa: SLF001
+
+    coord._battery_profile_authoritative_seen_mono = 101.0  # noqa: SLF001
+    assert runtime._profile_authoritative_read_is_post_write() is True  # noqa: SLF001
+
+    class BadSeen:
+        def __float__(self) -> float:
+            raise ValueError("boom")
+
+    coord._battery_profile_authoritative_seen_mono = BadSeen()  # noqa: SLF001
+    assert runtime._profile_authoritative_read_is_post_write() is False  # noqa: SLF001
+
+
+def test_fast_fail_requires_post_write_profile_sample(
+    coordinator_factory, monkeypatch
+) -> None:
+    coord = coordinator_factory()
+    runtime = BatteryRuntime(coord)
+    coord._battery_profile = "self-consumption"  # noqa: SLF001
+    coord._battery_polling_interval_s = 45  # noqa: SLF001
+    runtime.set_battery_pending(profile="backup_only", reserve=100, sub_type=None)
+    requested_at = coord._battery_pending_requested_at  # noqa: SLF001
+    # Only a pre-write Profile sample exists: still inside the cache window, but
+    # older than the accepted write, so the fast-fail must not open a Repair.
+    coord._battery_profile_authoritative_seen_mono = (  # noqa: SLF001
+        coord._battery_pending_requested_mono - 1
+    )
+    coord._battery_backend_not_pending_observed_at = requested_at  # noqa: SLF001
+
+    monkeypatch.setattr(
+        "custom_components.enphase_ev.battery_runtime.dt_util.utcnow",
+        lambda: requested_at + timedelta(seconds=FAST_TOGGLE_POLL_HOLD_S + 5),
+    )
+    runtime.sync_backend_battery_profile_pending(False)
+
+    assert runtime._profile_authoritative_read_is_fresh() is True  # noqa: SLF001
+    assert runtime._profile_authoritative_read_is_post_write() is False  # noqa: SLF001
+    assert coord._battery_pending_apply_unconfirmed is False  # noqa: SLF001
+    assert coord.battery_profile_pending is True
+
+
+def test_fast_fail_opens_on_post_write_profile_sample(
+    coordinator_factory, monkeypatch
+) -> None:
+    coord = coordinator_factory()
+    runtime = BatteryRuntime(coord)
+    coord._battery_profile = "self-consumption"  # noqa: SLF001
+    coord._battery_polling_interval_s = 45  # noqa: SLF001
+    runtime.set_battery_pending(profile="backup_only", reserve=100, sub_type=None)
+    requested_at = coord._battery_pending_requested_at  # noqa: SLF001
+    coord._battery_profile_authoritative_seen_mono = time.monotonic()  # noqa: SLF001
+    coord._battery_backend_not_pending_observed_at = requested_at  # noqa: SLF001
+
+    monkeypatch.setattr(
+        "custom_components.enphase_ev.battery_runtime.dt_util.utcnow",
+        lambda: requested_at + timedelta(seconds=FAST_TOGGLE_POLL_HOLD_S + 5),
+    )
+    runtime.sync_backend_battery_profile_pending(False)
+
+    assert runtime._profile_authoritative_read_is_fresh() is True  # noqa: SLF001
+    assert runtime._profile_authoritative_read_is_post_write() is True  # noqa: SLF001
+    assert coord._battery_pending_apply_unconfirmed is True  # noqa: SLF001
+
+
 def test_backend_pending_false_keeps_pending_when_age_unavailable(
     coordinator_factory, monkeypatch
 ) -> None:

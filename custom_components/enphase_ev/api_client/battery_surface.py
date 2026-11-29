@@ -21,6 +21,7 @@ from ..const import (
     BATTERY_PROFILE_DEFAULT_RESERVE,
     ENTREZ_URL,
 )
+from ..log_redaction import redact_text
 from ..runtime_helpers import coerce_optional_int
 from ..scalar_helpers import coerce_optional_bool
 from .errors import (
@@ -66,6 +67,15 @@ _PROFILE_SCOPED_RESERVE_SETTINGS_FIELDS = (
     "rbdControl",
     "rbdControl.show",
 )
+
+
+def _redacted_request_error(err: BaseException, site_id: object) -> str:
+    """Summarize a request error without leaking signed-URL identifiers."""
+
+    if isinstance(err, aiohttp.ClientResponseError):
+        # str(err) embeds request_info.real_url (site id + userId query param).
+        return f"HTTP {err.status} {err.message}".strip()
+    return redact_text(err, site_ids=(site_id,))
 
 
 def _battery_config_user_id(self: EnphaseEVClient) -> str | None:
@@ -1937,7 +1947,10 @@ async def set_battery_reserve_confirmed(
         signed = await self.battery_mqtt_signed_url()
     except (aiohttp.ClientError, OSError, Unauthorized) as err:
         # Unauthorized is a translated 401/login-wall error, not an aiohttp error.
-        _LOGGER.debug("Battery reserve MQTT signed URL unavailable: %s", err)
+        _LOGGER.debug(
+            "Battery reserve MQTT signed URL unavailable: %s",
+            _redacted_request_error(err, self._site),
+        )
         signed = None
     if isinstance(signed, dict):
         topic = self._coerce_text(signed.get("topic"))
@@ -1986,7 +1999,10 @@ async def set_battery_reserve_confirmed(
             raise put_error
         if not put_done:
             await _put()
-        _LOGGER.debug("Battery reserve MQTT confirmation stream failed: %s", err)
+        _LOGGER.debug(
+            "Battery reserve MQTT confirmation stream failed: %s",
+            _redacted_request_error(err, self._site),
+        )
         return BatteryReserveWriteResult(
             confirmed=False,
             status=None,

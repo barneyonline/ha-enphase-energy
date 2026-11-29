@@ -12,6 +12,7 @@ import asyncio
 import base64
 import inspect
 import json
+import logging
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -418,6 +419,41 @@ async def test_set_battery_reserve_confirmed_falls_back_on_unauthorized_signed_u
     assert result.source == "stream_unavailable"
     put.assert_awaited_once()
     client._await_mqtt_write_result.assert_not_called()  # noqa: SLF001
+
+
+@pytest.mark.asyncio
+async def test_signed_url_error_redacts_identifiers_in_debug_log(caplog) -> None:
+    client = _make_client()
+    leaky = _make_cre(500, "Internal Server Error")
+    leaky.request_info = SimpleNamespace(
+        real_url=(
+            "https://enlighten.enphaseenergy.com/service/batteryConfig/api/v1/"
+            "mqttSignedUrl/SITE?userId=secret-user-9988776"
+        )
+    )
+    client.battery_mqtt_signed_url = AsyncMock(side_effect=leaky)
+    client.set_battery_reserve_via_profile = AsyncMock(
+        return_value={"message": "success"}
+    )
+    client._await_mqtt_write_result = AsyncMock()  # noqa: SLF001
+
+    with caplog.at_level(logging.DEBUG):
+        result = await client.set_battery_reserve_confirmed(
+            profile="self-consumption",
+            battery_backup_percentage=23,
+        )
+
+    assert result.source == "stream_unavailable"
+    signed_logs = " ".join(
+        record.getMessage()
+        for record in caplog.records
+        if "signed URL unavailable" in record.getMessage()
+    )
+    assert signed_logs
+    assert "HTTP 500" in signed_logs
+    assert "secret-user-9988776" not in signed_logs
+    assert "userId" not in signed_logs
+    assert "mqttSignedUrl/SITE" not in signed_logs
 
 
 @pytest.mark.asyncio

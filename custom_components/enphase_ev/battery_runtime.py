@@ -859,6 +859,21 @@ class BatteryRuntime:
             BATTERY_SETTINGS_CACHE_TTL
         )
 
+    def _profile_authoritative_read_is_post_write(self) -> bool:
+        # A pre-write Profile sample still inside the cache window qualifies as
+        # fresh, so the fast-fail path also needs the read to post-date the write.
+        state = self.battery_state
+        pending_requested_mono = getattr(state, "_battery_pending_requested_mono", None)
+        authoritative_seen_mono = getattr(
+            state, "_battery_profile_authoritative_seen_mono", None
+        )
+        if pending_requested_mono is None or authoritative_seen_mono is None:
+            return False
+        try:
+            return float(authoritative_seen_mono) >= float(pending_requested_mono)
+        except Exception:  # noqa: BLE001
+            return False
+
     def _settings_profile_is_stale_after_authoritative_read(
         self, profile: str | None
     ) -> bool:
@@ -1382,7 +1397,10 @@ class BatteryRuntime:
             # it is treated as successful; otherwise the pending timeout can
             # surface the unconfirmed change.
             if self._pending_requires_authoritative_confirmation():
-                if self._profile_authoritative_read_is_fresh():
+                if (
+                    self._profile_authoritative_read_is_fresh()
+                    and self._profile_authoritative_read_is_post_write()
+                ):
                     self._mark_battery_pending_apply_unconfirmed()
                 return
             self.clear_battery_pending()
