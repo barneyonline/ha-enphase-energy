@@ -21,7 +21,10 @@ import pytest
 
 from custom_components.enphase_ev import api
 from custom_components.enphase_ev.api_client import battery_surface as api_battery
-from custom_components.enphase_ev.api_client.errors import HttpUnauthorized
+from custom_components.enphase_ev.api_client.errors import (
+    HttpUnauthorized,
+    InvalidPayloadError,
+)
 
 
 class _RequestMock(AsyncMock):
@@ -487,6 +490,28 @@ async def test_set_battery_reserve_confirmed_socket_drop_before_put_retries() ->
 
     async def _fake_await(*_a, after_subscribe, **_k):
         raise aiohttp.ClientConnectionError("handshake failed")
+
+    client._await_mqtt_write_result = AsyncMock(side_effect=_fake_await)  # noqa: SLF001
+
+    result = await client.set_battery_reserve_confirmed(
+        profile="self-consumption",
+        battery_backup_percentage=23,
+    )
+
+    assert result.source == "stream_unavailable"
+    put.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_set_battery_reserve_confirmed_put_decode_error_no_retry() -> None:
+    client = _make_client()
+    client.battery_mqtt_signed_url = AsyncMock(return_value=_signed_payload())
+    put = AsyncMock(side_effect=InvalidPayloadError("malformed accepted body"))
+    client.set_battery_reserve_via_profile = put
+
+    async def _fake_await(*_a, after_subscribe, **_k):
+        await after_subscribe()
+        return None
 
     client._await_mqtt_write_result = AsyncMock(side_effect=_fake_await)  # noqa: SLF001
 

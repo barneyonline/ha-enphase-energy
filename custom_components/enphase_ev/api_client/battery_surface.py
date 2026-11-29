@@ -1972,17 +1972,17 @@ async def set_battery_reserve_confirmed(
             == requested
         )
 
-    put_done = False
+    put_attempted = False
     put_error: aiohttp.ClientResponseError | None = None
 
     async def _after_subscribe() -> None:
-        nonlocal put_done, put_error
+        nonlocal put_attempted, put_error
+        put_attempted = True
         try:
             await _put()
         except aiohttp.ClientResponseError as err:
             put_error = err
             raise
-        put_done = True
 
     try:
         matched = await self._await_mqtt_write_result(
@@ -1997,7 +1997,7 @@ async def set_battery_reserve_confirmed(
     except (aiohttp.ClientError, OSError) as err:
         if put_error is not None:
             raise put_error
-        if not put_done:
+        if not put_attempted:
             await _put()
         _LOGGER.debug(
             "Battery reserve MQTT confirmation stream failed: %s",

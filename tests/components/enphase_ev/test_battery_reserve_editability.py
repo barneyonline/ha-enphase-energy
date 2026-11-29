@@ -131,6 +131,22 @@ async def test_ai_reserve_is_editable_with_locked_discharge_schedule(ai_reserve)
     write.assert_awaited_once()
 
 
+async def test_locked_ai_reserve_edit_skips_mqtt_profile_write(ai_reserve):
+    coord, number, profile, read, write = ai_reserve
+    coord._battery_supports_mqtt = True  # noqa: SLF001
+    confirmed = AsyncMock()
+    coord.client.set_battery_reserve_confirmed = confirmed
+
+    await number.async_set_native_value(21)
+
+    confirmed.assert_not_awaited()
+    write.assert_awaited_once()
+    method, url = write.await_args.args
+    assert method == "PUT"
+    assert url.endswith(f"/batterySettings/{coord.site_id}")
+    assert write.await_args.kwargs["json"] == {"batteryBackupPercentage": 21}
+
+
 @pytest.mark.parametrize(
     ("field", "feedback"),
     [

@@ -3257,7 +3257,9 @@ class BatteryRuntime:
                 self._last_reserve_write_mono = state._battery_settings_last_write_mono
                 self._reserve_write_in_flight = require_exact_pending_match
                 use_mqtt_confirmation = (
-                    require_exact_pending_match and state._battery_supports_mqtt is True
+                    require_exact_pending_match
+                    and state._battery_supports_mqtt is True
+                    and not protected
                 )
                 mqtt_result: BatteryReserveWriteResult | None = None
                 try:
