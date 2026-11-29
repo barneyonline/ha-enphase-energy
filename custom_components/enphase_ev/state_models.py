@@ -504,7 +504,6 @@ class BatteryState:
     _battery_backend_profile_update_pending: bool | None = None
     _battery_backend_not_pending_observed_at: datetime | None = None
     _battery_pending_apply_unconfirmed: bool = False
-    _battery_mqtt_confirmed_reserve: int | None = None
     _battery_profile_reserve_memory: dict[str, int] = field(
         default_factory=lambda: dict(BATTERY_PROFILE_DEFAULT_RESERVE)
     )

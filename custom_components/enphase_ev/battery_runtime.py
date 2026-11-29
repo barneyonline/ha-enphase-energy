@@ -756,7 +756,6 @@ class BatteryRuntime:
         state._battery_pending_require_exact_settings = True
         state._battery_pending_authoritative_confirmation_required = False
         state._battery_pending_apply_unconfirmed = False
-        state._battery_mqtt_confirmed_reserve = None
         if clear_backend_pending:
             state._battery_backend_profile_update_pending = None
         state._battery_backend_not_pending_observed_at = None
@@ -770,16 +769,6 @@ class BatteryRuntime:
             return
         state._battery_pending_apply_unconfirmed = True
         self._sync_battery_profile_pending_issue()
-
-    def _store_read_reserve(self, reserve: int, profile_hint: str | None) -> None:
-        state = self.battery_state
-        hold = state._battery_mqtt_confirmed_reserve
-        if hold is not None and reserve != hold:
-            return
-        state._battery_backup_percentage = reserve
-        self.remember_battery_reserve(profile_hint, reserve)
-        if hold is not None:
-            state._battery_mqtt_confirmed_reserve = None
 
     def clear_battery_optimistic_profile(self) -> None:
         state = self.battery_state
@@ -1029,7 +1018,6 @@ class BatteryRuntime:
         state._battery_backend_profile_update_pending = None
         state._battery_backend_not_pending_observed_at = None
         state._battery_pending_apply_unconfirmed = False
-        state._battery_mqtt_confirmed_reserve = None
         self.set_battery_optimistic_profile(profile, reserve, sub_type)
         self._sync_battery_profile_pending_issue()
         coord.publish_runtime_state_update("system_profile")
@@ -3353,8 +3341,7 @@ class BatteryRuntime:
         if mqtt_confirmed_write:
             assert mqtt_result is not None
             if mqtt_result.confirmed:
-                self.confirm_battery_pending()
-                state._battery_mqtt_confirmed_reserve = normalized_reserve
+                self.clear_battery_pending(clear_backend_pending=False)
             else:
                 self._mark_battery_pending_apply_unconfirmed()
         state._storm_guard_cache_until = None
@@ -3790,7 +3777,8 @@ class BatteryRuntime:
             self._note_reserve_write_profile(data, profile, profile_read_started)
             self._note_profile_reserve_readback(data, profile)
         if reserve is not None and not stale_profile_read:
-            self._store_read_reserve(reserve, profile or state._battery_profile)
+            state._battery_backup_percentage = reserve
+            self.remember_battery_reserve(profile or state._battery_profile, reserve)
         if subtype is not None and not stale_profile_read:
             state._battery_operation_mode_sub_type = subtype
         elif not stale_profile_read and (
@@ -4280,8 +4268,9 @@ class BatteryRuntime:
                 settings_reserve = self.normalize_battery_reserve_for_profile(
                     configured_profile or "self-consumption", settings_reserve
                 )
-            self._store_read_reserve(
-                settings_reserve, settings_profile or state._battery_profile
+            state._battery_backup_percentage = settings_reserve
+            self.remember_battery_reserve(
+                settings_profile or state._battery_profile, settings_reserve
             )
         settings_subtype = (
             self._reserve_observed_subtype(data.get("operationModeSubType")) or None
@@ -5548,12 +5537,7 @@ class BatteryRuntime:
         )
         if runtime and result is not None and result.source == "mqtt":
             if result.confirmed:
-                runtime.observe(
-                    "battery_reserve",
-                    None,
-                    {"reserve": normalized, "profile_ready": True},
-                    runtime.read_tokens(),
-                )
+                runtime.mark_confirmed("battery_reserve", None)
             else:
                 return False
         return None

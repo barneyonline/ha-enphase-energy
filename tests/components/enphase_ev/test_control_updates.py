@@ -2284,3 +2284,21 @@ async def test_update_schedule_service_tracks_settings_commit_failure(
         "charge_from_grid", None, {"enabled": True}, {}, group="battery_settings"
     )
     assert retry.status == "pending"
+
+
+def test_mark_confirmed_resolves_status_without_observing(tracker):
+    coord, runtime, _timers = tracker
+    update = runtime.begin("example", None, {"enabled": True}, {"enabled": False})
+
+    runtime.mark_confirmed("example")
+
+    assert update.status == "confirmed"
+    assert update.observed is None
+    assert runtime.pending("example") is False
+    assert current_control_value(coord, "example", "enabled", True) is True
+
+    runtime.mark_confirmed("missing")
+
+    update.status = "failed"
+    runtime.mark_confirmed("example")
+    assert update.status == "failed"

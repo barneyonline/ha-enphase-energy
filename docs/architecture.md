@@ -493,13 +493,17 @@ Runtime managers keep endpoint-family behavior out of the main coordinator:
   profile change in flight after the local write grace but a fresh authoritative
   read still disagrees with the pending value, the write is treated as dropped
   and the Repair surfaces then rather than only after the ten-minute timeout.
-  On sites that report MQTT support, a reserve edit instead confirms from
-  Enphase's `profile_change_response` command stream rather than the Profile
-  readback above. The lean `/profile` write is issued only after the response
-  subscription is live, so the reply cannot be missed; a `status` of 1 clears
-  pending within seconds with no readback required, and a reported failure
-  marks the write unconfirmed so the recovery Repair surfaces immediately
-  instead of after the ten-minute timeout. Any stream failure (no signed URL,
+  On sites that report MQTT support, a reserve edit confirms its request status
+  from Enphase's `profile_change_response` command stream rather than the
+  Profile readback above. The lean `/profile` write is issued only after the
+  response subscription is live, so the reply cannot be missed; a `status` of 1
+  resolves the control to success within seconds and clears Pending without a
+  readback, and a reported failure surfaces the recovery Repair immediately
+  instead of after the ten-minute timeout. The stream only resolves the request
+  status: the displayed reserve continues to follow the value Enphase returns
+  during normal polling and is not shown optimistically, so it updates once a
+  Profile or Settings read reflects the change rather than snapping to the
+  requested value and risking a jump back. Any stream failure (no signed URL,
   socket drop, or no matching frame in time) degrades to the Profile-readback
   lifecycle above, leaving non-MQTT sites unchanged.
   Repeating a different pending reserve target reaches the runtime conflict

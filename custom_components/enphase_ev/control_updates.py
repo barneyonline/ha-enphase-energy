@@ -167,6 +167,16 @@ class ControlUpdates:
             self._cancel_timeout(update)
             self.publish()
 
+    def mark_confirmed(self, control: str, serial: str | None = None) -> None:
+        key = (control, serial)
+        update = self.updates.get(key)
+        if update is None or update.status in {"failed", "cancelled"}:
+            return
+        update.submitting = False
+        update.status = "confirmed"
+        self._cancel_timeout(update)
+        self.publish()
+
     def value(
         self, control: str, field: str, fallback: Any, serial: str | None = None
     ) -> Any:
