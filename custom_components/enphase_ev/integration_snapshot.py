@@ -54,6 +54,7 @@ class IntegrationSnapshot:
     evse: EvseControlSnapshot = field(default_factory=EvseControlSnapshot)
     auth: AuthRefreshSnapshot = field(default_factory=AuthRefreshSnapshot)
     health: tuple[object, ...] = ()
+    locked_ai_reserve_edit_range: tuple[int, int] | None = None
     features: FeatureSnapshot = field(default_factory=FeatureSnapshot)
     runtime_revisions: tuple[tuple[str, int], ...] = ()
     revision: int = field(default=0, compare=False)

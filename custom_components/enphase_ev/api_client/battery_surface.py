@@ -6,8 +6,9 @@ import asyncio
 import copy
 import json
 import re
+import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import replace
 from http import HTTPStatus
 from typing import TYPE_CHECKING, Any, cast
@@ -17,8 +18,11 @@ import aiohttp
 
 from ..const import (
     BASE_URL,
+    BATTERY_PROFILE_DEFAULT_RESERVE,
     ENTREZ_URL,
 )
+from ..runtime_helpers import coerce_optional_int
+from ..scalar_helpers import coerce_optional_bool
 from .errors import (
     EnphaseLoginWallUnauthorized,
 )
@@ -46,6 +50,19 @@ from .common import (
     _request_label,
     _seed_cookie_jar,
     _serialize_cookie_jar,
+)
+
+_RESERVE_SETTINGS_BOUND_FIELDS = (
+    "batteryBackupPercentageMin",
+    "batteryBackupPercentageMax",
+    "veryLowSocMin",
+)
+_PROFILE_SCOPED_RESERVE_SETTINGS_FIELDS = (
+    *_RESERVE_SETTINGS_BOUND_FIELDS,
+    "cfgControl.show",
+    "operationModeSubType",
+    "rbdControl",
+    "rbdControl.show",
 )
 
 
@@ -967,6 +984,105 @@ def _battery_config_payload_data(payload: object) -> dict[str, Any] | None:
     return payload
 
 
+def normalize_battery_profile_key(value: object) -> str | None:
+    """Normalize the configured BatteryConfig profile key."""
+    if value is None:
+        return None
+    try:
+        normalized = str(value).strip().lower()
+    except Exception:  # noqa: BLE001
+        return None
+    if normalized in (
+        "ai_optimisation",
+        "ai_optimization",
+        "ai optimization",
+        "ai-optimization",
+    ):
+        return "ai_optimisation"
+    return normalized or None
+
+
+def extract_battery_settings_reserve_context(payload: object) -> dict[str, object]:
+    """Extract the Settings fields relevant to a locked reserve edit."""
+    data = _battery_config_payload_data(payload) or {}
+    context: dict[str, object] = {
+        key: data[key]
+        for key in (
+            "profile",
+            "operationModeSubType",
+            "systemTask",
+        )
+        if key in data
+    }
+    for key in ("batteryBackupPercentage", *_RESERVE_SETTINGS_BOUND_FIELDS):
+        value = coerce_optional_int(data.get(key))
+        if value is not None and 0 <= value <= 100:
+            context[key] = value
+    if "rbdControl" in data:
+        control = data["rbdControl"]
+        if not isinstance(control, dict) or "locked" in control:
+            context["rbdControl"] = control
+    context.update(extract_battery_control_visibility(data))
+    return context
+
+
+def extract_battery_control_visibility(
+    data: Mapping[str, object],
+) -> dict[str, bool | None]:
+    """Preserve explicit visibility and explicit clears on battery controls."""
+    visibility: dict[str, bool | None] = {}
+    for control_name in ("cfgControl", "rbdControl"):
+        if control_name not in data:
+            continue
+        control = data[control_name]
+        if not isinstance(control, dict):
+            visibility[f"{control_name}.show"] = None
+        elif "show" in control:
+            visibility[f"{control_name}.show"] = coerce_optional_bool(control["show"])
+    return visibility
+
+
+def _remember_battery_settings_reserve_context(
+    self: EnphaseEVClient, context: Mapping[str, object], sequence: int, started: float
+) -> None:
+    """Keep explicit Settings fields by request order and configured profile."""
+    evidence = self.battery_settings_reserve_context
+    field_reads = self._battery_settings_reserve_field_reads
+    raw_profile = context.get("profile")
+    profile = (
+        normalize_battery_profile_key(raw_profile)
+        if isinstance(raw_profile, str)
+        else None
+    )
+    previous_profile = self.battery_settings_reserve_profile
+    known_profile = profile in BATTERY_PROFILE_DEFAULT_RESERVE
+    latest_profile = sequence > field_reads.get("profile", 0)
+    if known_profile and latest_profile and profile != previous_profile:
+        self.battery_settings_reserve_profile = profile
+        for field in _PROFILE_SCOPED_RESERVE_SETTINGS_FIELDS:
+            if sequence > field_reads.get(field, 0):
+                evidence.pop(field, None)
+                self.battery_settings_reserve_field_mono.pop(field, None)
+                field_reads[field] = sequence - 1
+    for field, value in context.items():
+        if "profile" not in context and field in _RESERVE_SETTINGS_BOUND_FIELDS:
+            site_field = f"site:{field}"
+            if sequence > field_reads.get(site_field, 0):
+                field_reads[site_field] = sequence
+                self.battery_settings_site_reserve_bounds[field] = value
+                self.battery_settings_reserve_field_mono[site_field] = started
+            continue
+        if "profile" in context and field in _PROFILE_SCOPED_RESERVE_SETTINGS_FIELDS:
+            if not known_profile or (
+                not latest_profile and profile != previous_profile
+            ):
+                continue
+        if sequence > field_reads.get(field, 0):
+            field_reads[field] = sequence
+            evidence[field] = value
+            self.battery_settings_reserve_field_mono[field] = started
+
+
 def _battery_config_merged_write_payload(
     self: EnphaseEVClient,
     endpoint_family: str,
@@ -1112,6 +1228,7 @@ async def _battery_config_write_request(
     strip_devices: bool = False,
     partial_payload_only: bool = False,
     on_accepted_profile: Callable[[object, object], None] | None = None,
+    validate_payload: Callable[[Mapping[str, object]], None] | None = None,
 ) -> JsonDict:
     """Issue a BatteryConfig write using endpoint-specific compatibility attempts."""
 
@@ -1146,6 +1263,9 @@ async def _battery_config_write_request(
             if signature in seen_signatures:
                 continue
             seen_signatures.add(signature)
+            if validate_payload is not None:
+                assert isinstance(attempt_json_body, dict)
+                validate_payload(attempt_json_body)
 
             try:
 
@@ -1169,6 +1289,9 @@ async def _battery_config_write_request(
                                 else attempt.auth_mode
                             ),
                         )
+                    if validate_payload is not None:
+                        assert isinstance(attempt_json_body, dict)
+                        validate_payload(attempt_json_body)
                     result = self._battery_config_attempt_headers(
                         attempt,
                         include_xsrf=True,
@@ -1579,14 +1702,33 @@ async def battery_settings_details(self: EnphaseEVClient) -> JsonDict:
 
     url = f"{BASE_URL}/service/batteryConfig/api/v1/batterySettings/{self._site}"
     params = self._battery_config_params(include_source="enlm")
+    self._battery_settings_read_sequence += 1
+    sequence = self._battery_settings_read_sequence
+    started = time.monotonic()
     result = await self._battery_config_request(
         "GET",
         url,
         params=params,
         endpoint_family="battery_settings",
     )
-    self._remember_battery_config_capabilities(result)
-    self._remember_battery_config_write_base("battery_settings", result)
+    context = extract_battery_settings_reserve_context(result)
+    _remember_battery_settings_reserve_context(self, context, sequence, started)
+    data = _battery_config_payload_data(result)
+    user = data.get("userDetails") if data is not None else None
+    if isinstance(user, dict):
+        for field in ("isOwner", "isInstaller"):
+            value = coerce_optional_bool(user.get(field))
+            previous, _ = self.battery_settings_role_evidence.get(field, (-1.0, None))
+            if value is not None and started >= previous:
+                self.battery_settings_role_evidence[field] = (started, value)
+    if sequence > self._latest_battery_settings_write_base_read:
+        self._latest_battery_settings_write_base_read = sequence
+        self.battery_settings_reserve_context_read_mono = started
+        self.battery_settings_reserve_context_is_usable = any(
+            value is not None for value in context.values()
+        )
+        self._remember_battery_config_capabilities(result)
+        self._remember_battery_config_write_base("battery_settings", result)
     return result
 
 
@@ -1656,6 +1798,7 @@ async def set_battery_settings_compat(
     strip_devices: bool = False,
     partial_payload_only: bool = False,
     on_accepted_profile: Callable[[object, object], None] | None = None,
+    validate_payload: Callable[[Mapping[str, object]], None] | None = None,
 ) -> JsonDict:
     """Update battery settings using an explicit compatibility payload shape."""
 
@@ -1680,6 +1823,7 @@ async def set_battery_settings_compat(
         strip_devices=strip_devices,
         partial_payload_only=partial_payload_only,
         on_accepted_profile=on_accepted_profile,
+        validate_payload=validate_payload,
     )
 
 

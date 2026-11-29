@@ -259,6 +259,7 @@ async def test_savings_reserve_and_profile_writes_preserve_subtype(
             merged_payload=True,
             strip_devices=True,
             on_accepted_profile=ANY,
+            validate_payload=ANY,
         )
         coord.client.set_battery_profile.assert_not_awaited()
     else:
@@ -594,6 +595,7 @@ async def test_battery_reserve_write_succeeds_when_role_unknown(
         merged_payload=True,
         strip_devices=True,
         on_accepted_profile=ANY,
+        validate_payload=ANY,
     )
 
 
@@ -708,6 +710,7 @@ async def test_battery_reserve_write_calls_client_set_battery_settings_compat(
         merged_payload=True,
         strip_devices=True,
         on_accepted_profile=ANY,
+        validate_payload=ANY,
     )
 
 
@@ -901,6 +904,7 @@ async def test_battery_reserve_write_direct_helper_refreshes_unknown_write_acces
         merged_payload=True,
         strip_devices=True,
         on_accepted_profile=ANY,
+        validate_payload=ANY,
     )
     assert coord.battery_user_is_owner is True
     assert coord.battery_write_access_confirmed is True
@@ -1301,13 +1305,16 @@ def test_battery_reserve_editable_non_emea_rejects_invalid_reserve_flag_value(
     assert coord.battery_reserve_editable is False
 
 
+@pytest.mark.parametrize("reserve_show", [None, True])
 def test_battery_reserve_editable_honors_rbd_control_locked(
     coordinator_factory,
+    reserve_show,
 ) -> None:
     coord = coordinator_factory()
     coord._battery_profile = "self-consumption"  # noqa: SLF001
     coord._battery_user_is_owner = True  # noqa: SLF001
     coord._battery_user_is_installer = False  # noqa: SLF001
+    coord._battery_show_battery_backup_percentage = reserve_show  # noqa: SLF001
     coord._battery_rbd_control = BatteryControlCapability(
         show=True, locked=True
     )  # noqa: SLF001
@@ -2054,6 +2061,7 @@ async def test_battery_profile_setter_validation_and_fallbacks(
         "merged_payload": True,
         "strip_devices": True,
         "on_accepted_profile": ANY,
+        "validate_payload": ANY,
     }
     assert coord._battery_pending_sub_type == "prioritize-energy"  # noqa: SLF001
 
@@ -2078,7 +2086,9 @@ async def test_battery_profile_setter_validation_and_fallbacks(
         "merged_payload": True,
         "strip_devices": True,
         "on_accepted_profile": ANY,
+        "validate_payload": ANY,
     }
+    kwargs["validate_payload"]({"batteryBackupPercentage": 5})
     assert coord._battery_pending_sub_type == "prioritize-energy"  # noqa: SLF001
 
     coord._clear_battery_pending()  # noqa: SLF001
