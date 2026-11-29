@@ -45,7 +45,7 @@ OBSERVED_POWER_REPORT_LIMIT = 300
 _LOGGER = logging.getLogger(__name__)
 
 type DirectionalBatterySource = tuple[date, str]
-type _ClosedBucket = tuple[float | None, ...]
+type _BatteryBucket = tuple[float | None, ...]
 _PENDING_ENERGY_RESTORES = f"{DOMAIN}_directional_battery_energy_restores"
 _ENERGY_STORE_LOCKS = f"{DOMAIN}_directional_battery_energy_store_locks"
 _MAX_PAIR_OFFSET_CHARS = len(str(round(float_info.max))) + 1
@@ -230,12 +230,13 @@ class _BatteryHistory:
     size: int
     closed: dict[str, float]
     raw_totals: dict[str, float]
-    closed_buckets: tuple[_ClosedBucket, ...] = ()
+    closed_buckets: tuple[_BatteryBucket, ...] = ()
     untrusted_power_pairs: frozenset[str] = frozenset()
     published_totals: dict[str, float] | None = None
     first_covered_bucket: int | None = None
     closed_signature: str | None = None
     recorder_pair_offsets: dict[str, int] | None = None
+    latest_power_wh: dict[str, float] | None = None
 
     @property
     def source(self) -> DirectionalBatterySource:
@@ -493,6 +494,29 @@ class DirectionalBatteryPairReference:
 
 
 @dataclass(frozen=True, slots=True)
+class DirectionalBatteryPowerReport:
+    """Current partial-day raw counters, lifetime totals, and source clock."""
+
+    source: DirectionalBatterySource
+    reported_at: datetime
+    bucket_count: int
+    wh: Mapping[str, float]
+    lifetime_wh: Mapping[str, float]
+
+    @property
+    def scope(self) -> tuple[DirectionalBatterySource, int]:
+        return self.source, self.bucket_count
+
+
+@dataclass(frozen=True, slots=True)
+class DirectionalBatteryObservation:
+    """Validated totals or a closed revision awaiting a confirming report."""
+
+    totals: dict[str, tuple[float, int]]
+    closed_revision: DirectionalBatteryPowerReport | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class DirectionalBatteryRecovery:
     """The latest source cursor and each independently trusted pair."""
 
@@ -669,7 +693,7 @@ def _decode_pair_reference(
     )
 
 
-def _closed_signature(buckets: Sequence[_ClosedBucket], size: int) -> str:
+def _closed_signature(buckets: Sequence[_BatteryBucket], size: int) -> str:
     closed = tuple(buckets[: size - 1])
     return sha256(repr(closed).encode()).hexdigest()
 
@@ -1121,11 +1145,22 @@ class DirectionalBatteryEnergy:
         for_power: bool = False,
     ) -> dict[str, tuple[float, int]]:
         """Return all four cumulative Wh totals only for a coherent observation."""
+        return self.observe(payload, start, reported_at, for_power=for_power).totals
+
+    def observe(
+        self,
+        payload: dict[str, object],
+        start: date,
+        reported_at: datetime,
+        *,
+        for_power: bool,
+    ) -> DirectionalBatteryObservation:
+        """Validate the counters and identify a pending closed revision for power."""
         ready = (
             self._power_loaded and self._history_readable if for_power else self._loaded
         )
         if not self._enabled or not ready or self._zone is None:
-            return {}
+            return DirectionalBatteryObservation({})
         previous = self._power_source_history if for_power else self._history
         if (
             for_power
@@ -1133,16 +1168,28 @@ class DirectionalBatteryEnergy:
             and self._saved_history is not None
             and reported_at <= self._saved_history.reported_at
         ):
-            return {}
+            return DirectionalBatteryObservation({})
         result = self._evaluate(
             payload, start, reported_at, previous, for_power=for_power
         )
         if result is None:
-            return {}
+            return DirectionalBatteryObservation({})
         history, count = result
         if for_power:
             if not self._accept_power_source_history(history):
-                return {}
+                if history != self._pending_power_source_history:
+                    return DirectionalBatteryObservation({})
+                assert history.latest_power_wh is not None
+                return DirectionalBatteryObservation(
+                    {},
+                    closed_revision=DirectionalBatteryPowerReport(
+                        history.source,
+                        reported_at,
+                        history.size,
+                        history.latest_power_wh,
+                        history.raw_totals,
+                    ),
+                )
         else:
             if (
                 previous is not None
@@ -1158,9 +1205,9 @@ class DirectionalBatteryEnergy:
                     ),
                 )
             self._history = history
-        return {
-            field: (total, count) for field, total in history.recorder_totals.items()
-        }
+        return DirectionalBatteryObservation(
+            {field: (total, count) for field, total in history.recorder_totals.items()}
+        )
 
     @property
     def power_source_context_ready(self) -> bool:
@@ -1177,6 +1224,11 @@ class DirectionalBatteryEnergy:
     def power_history_pending(self) -> bool:
         """Return whether a revision of closed history awaits power confirmation."""
         return self._pending_power_source_history is not None
+
+    @property
+    def pending_power_revision_at(self) -> datetime | None:
+        pending = self._pending_power_source_history
+        return pending.reported_at if pending is not None else None
 
     @property
     def power_source(self) -> DirectionalBatterySource:
@@ -1201,6 +1253,8 @@ class DirectionalBatteryEnergy:
                 history.closed_buckets[: len(previous.closed_buckets)]
                 != previous.closed_buckets
             )
+            if changed and history.reported_at == previous.reported_at:
+                return False
         elif (checkpoint := self._saved_power_checkpoint) is not None:
             saved = checkpoint.recovery
             if history.reported_at <= saved.reported_at:
@@ -1344,7 +1398,7 @@ class DirectionalBatteryEnergy:
         source_series = (*series.values(), *aggregates.values())
         totals = dict.fromkeys(_FIELDS, 0.0)
         closed = totals.copy()
-        closed_buckets: list[_ClosedBucket] = []
+        closed_buckets: list[_BatteryBucket] = []
         direct_totals = dict.fromkeys(_AGGREGATE_PAIRS, 0.0)
         recorder_pairs = (
             None if for_power else dict.fromkeys(_AGGREGATE_PAIRS, Decimal(0))
@@ -1352,14 +1406,12 @@ class DirectionalBatteryEnergy:
         reporting_started = False
         count = 0
         previous_energy = None if for_power else previous
-        required_from = None
-        if previous_energy is not None:
-            required_from = previous_energy.first_covered_bucket
-            if required_from is None:
-                required_from = previous_energy.size - 1
-                # Activity in closed history proves the previous day was covered.
-                if required_from and any(previous_energy.closed.values()):
-                    required_from -= 1
+        required_from = previous.first_covered_bucket if previous is not None else None
+        if previous_energy is not None and required_from is None:
+            required_from = previous_energy.size - 1
+            # Activity in closed history proves the previous day was covered.
+            if required_from and any(previous_energy.closed.values()):
+                required_from -= 1
         first_covered_bucket = None
         untrusted_power_pairs: frozenset[str] = frozenset()
         for index in range(size):
@@ -1453,7 +1505,7 @@ class DirectionalBatteryEnergy:
                     )
                 )
             count += 1
-        if (previous_energy is None and not any(totals.values())) or not all(
+        if (previous is None and not any(totals.values())) or not all(
             math.isfinite(total) for total in totals.values()
         ):
             return None
@@ -1530,6 +1582,7 @@ class DirectionalBatteryEnergy:
             untrusted_power_pairs=untrusted_power_pairs,
             first_covered_bucket=first_covered_bucket,
             closed_signature=closed_signature,
+            latest_power_wh={**reported, **direct} if for_power else None,
         )
         if recorder_pairs is not None:
             history = _recorder_history(

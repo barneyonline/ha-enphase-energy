@@ -25,6 +25,7 @@ from .const import (
 from .directional_battery_energy import (
     SITE_ENERGY_SOURCE_FUTURE_SKEW_S,
     DirectionalBatteryEnergy,
+    DirectionalBatteryObservation,
 )
 from .directional_battery_power import DirectionalBatteryPower
 from .log_redaction import redact_site_id, redact_text
@@ -665,6 +666,17 @@ class EnergyManager:
         *,
         for_power: bool = False,
     ) -> dict[str, tuple[float, int]]:
+        return self._directional_battery_observation(
+            payload, source, for_power=for_power
+        ).totals
+
+    def _directional_battery_observation(
+        self,
+        payload: dict[str, object],
+        source: datetime | None,
+        *,
+        for_power: bool,
+    ) -> DirectionalBatteryObservation:
         start = payload.get("start_date")
         interval = payload.get(
             "interval_minutes", payload.get("interval", DAILY_ENERGY_BUCKET_MINUTES)
@@ -676,8 +688,8 @@ class EnergyManager:
             or not isinstance(start, str)
             or (start_date := dt_util.parse_date(start)) is None
         ):
-            return {}
-        return self._directional_battery.totals(
+            return DirectionalBatteryObservation({})
+        return self._directional_battery.observe(
             payload, start_date, source, for_power=for_power
         )
 
@@ -1354,6 +1366,7 @@ class EnergyManager:
         directional_totals: dict[str, tuple[float, int]] = {}
         directional_energy_blocked = False
         power_totals: dict[str, tuple[float, int]] = {}
+        publish_power = False
         power = self.directional_battery_power
         if (
             accept
@@ -1374,10 +1387,19 @@ class EnergyManager:
             recovery = None
             if power is not None:
                 assert directional_source is not None
-                if power.source_clock_is_current(directional_source):
-                    power_totals = self._directional_battery_totals(
+                observation = DirectionalBatteryObservation({})
+                if (
+                    power.source_clock_is_current(directional_source)
+                    or self._directional_battery.pending_power_revision_at
+                    == directional_source
+                ):
+                    observation = self._directional_battery_observation(
                         payload, directional_source, for_power=True
                     )
+                power_totals = observation.totals
+                publish_power = (
+                    bool(power_totals) or observation.closed_revision is not None
+                )
                 if power_totals:
                     power.observe(
                         payload,
@@ -1393,6 +1415,7 @@ class EnergyManager:
                     power.reject_report(
                         directional_source,
                         self._directional_battery.power_startup_for_rejected_report(),
+                        closed_revision=observation.closed_revision,
                     )
                 recovery = power.recovery_checkpoint(directional_source)
             if directional_totals or recovery is not None:
@@ -1439,7 +1462,7 @@ class EnergyManager:
                             recovery
                         )
                     ):
-                        power_totals = {}
+                        publish_power = False
                     if directional_totals and (
                         not self._site_energy_read_is_current(generation)
                         or not self._directional_energy_active()
@@ -1468,8 +1491,8 @@ class EnergyManager:
                     power.invalidate()
                 return
         if power is not None:
-            if power_totals:
-                power.publish()
+            if publish_power:
+                power.publish(dt_util.utcnow())
             else:
                 power.invalidate()
         parsed = (

@@ -694,8 +694,10 @@ Directional battery power shares the lifetime read and validates it against an
 in-memory source history. The calculator checks all four source-precision
 partial-day counters against the direct charge and discharge deltas for the
 same report window. A reconciled revision of the current battery bucket on an
-advancing source clock clears both power estimates and seeds a fresh baseline.
-The next estimate uses only a complete, reconciled window after the revision.
+advancing source clock resets both calculations and seeds a fresh baseline.
+The group keeps its last verified readings during recovery, with their
+original timestamps and expiry deadline. The next estimate uses only a
+complete, reconciled window after the revision.
 The power baseline is independent of the saved cumulative energy baseline.
 Missing, stale, or inconsistent data break the group's calculation history.
 Corrections to closed history need confirmation at an advancing report
@@ -714,8 +716,9 @@ was revised. The group's qualification and both power readings participate in
 coordinator snapshot equality. Each entity uses the group's source timestamp
 for freshness. Reloads use saved raw counters and a checksum of closed history
 to detect a dropout or revision. The group publishes after storage acknowledges
-the checkpoint and the refresh is still current. Entity registration is gated
-pending [short-window source validation](api/directional_battery_power.md).
+the checkpoint and the refresh is still current. First-time entity registration requires
+the opt-in directional power setting and a
+[verified short-window reading](api/directional_battery_power.md).
 
 Current Grid Power and Current Battery Power reseed their cumulative-energy
 baselines when missing source channels return, including during reload or reauth.

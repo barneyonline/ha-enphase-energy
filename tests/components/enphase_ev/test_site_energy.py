@@ -1805,9 +1805,10 @@ async def test_directional_power_recovery_preserves_the_direct_counter_floor(
     manager = new_manager()
     await refresh(*initial)
     await refresh(*initial)
-    assert manager.directional_battery_power.interval.watts["grid_battery"] == 0
+    previous = manager.directional_battery_power.snapshot
+    assert previous.interval.watts["grid_battery"] == 0
     await refresh(*dropout)
-    assert manager.directional_battery_power.interval is None
+    assert manager.directional_battery_power.snapshot == previous
     power_store.async_load.return_value = power_store.async_save.await_args.args[0]
 
     manager = new_manager(energy=True, power=False)

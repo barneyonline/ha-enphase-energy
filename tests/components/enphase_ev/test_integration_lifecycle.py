@@ -397,13 +397,11 @@ async def test_directional_battery_discards_write_when_battery_support_disappear
     )
     write_data = Store._async_write_data
 
-    async def set_battery_support(supported):
-        responses["battery_site_settings"]["data"]["hasEncharge"] = supported
-        await coord._async_refresh_battery_site_settings(force=True)
-
     async def remove_battery_during_write(target, data):
         if target.key == store.key and data["data"]["totals"]["grid_battery"] == 12100:
-            await set_battery_support(False)
+            # Change the capability while storage is in flight without also
+            # starting unrelated platform discovery and its freshness timers.
+            coord._battery_has_encharge = False
         await write_data(target, data)
 
     monkeypatch.setattr(Store, "_async_write_data", remove_battery_during_write)
@@ -426,7 +424,7 @@ async def test_directional_battery_discards_write_when_battery_support_disappear
         assert not coord.energy.site_energy_refresh_due()
         await refresh(12075, seconds=1, force=False)
         assert calls["lifetime_energy"].await_count == attempts
-        await set_battery_support(True)
+        coord._battery_has_encharge = True
         await hass.async_block_till_done()
         assert coord.energy.site_energy_refresh_due()
         await refresh(12050, seconds=1, force=False)
@@ -499,8 +497,9 @@ async def test_directional_battery_tracks_sensors_after_partial_unload_failure(
 
 
 @pytest.mark.session_history_real
-async def test_directional_battery_power_publishes_same_cursor_invalidation(
-    hass, config_entry, platform_cloud, freezer
+@pytest.mark.parametrize("outcome", ["recovery", "expiry", "same_cursor_invalidation"])
+async def test_directional_battery_power_publishes_revision_lifecycle(
+    hass, config_entry, platform_cloud, freezer, outcome
 ):
     responses, calls, _unexpected = platform_cloud
     _configure_directional_battery_site(hass, config_entry, responses)
@@ -538,9 +537,48 @@ async def test_directional_battery_power_publishes_same_cursor_invalidation(
     assert float(hass.states.get(ids["battery_power_from_grid"]).state) == 600
     published = coord.directional_battery_power_snapshot
     assert published.interval.watts["grid_battery"] == 600
+    previous_states = {
+        key: hass.states.get(entity_id) for key, entity_id in ids.items()
+    }
 
+    freezer.tick(timedelta(minutes=5))
+    lifetime.update(
+        last_report_date=dt_util.utcnow().timestamp(),
+        grid_battery=[12048],
+        solar_battery=[302],
+    )
     await coord.async_refresh()
     await hass.async_block_till_done()
+    assert coord.directional_battery_power_snapshot == published
+    assert {key: hass.states.get(entity_id) for key, entity_id in ids.items()} == (
+        previous_states
+    )
+
+    if outcome == "recovery":
+        freezer.tick(timedelta(minutes=5))
+        lifetime.update(
+            last_report_date=dt_util.utcnow().timestamp(),
+            grid_battery=[12073],
+            charge=[12375],
+        )
+        await coord.async_refresh()
+        await hass.async_block_till_done()
+        reading = coord.directional_battery_power_snapshot.interval
+        assert reading.watts["grid_battery"] == 300
+        assert reading.reported_at == dt_util.utcnow()
+        assert float(hass.states.get(ids["battery_power_from_grid"]).state) == 300
+        return
+
+    if outcome == "expiry":
+        freezer.tick(timedelta(minutes=25))
+        async_fire_time_changed(hass, dt_util.utcnow())
+        await hass.async_block_till_done()
+        assert all(
+            hass.states.get(entity_id).state == STATE_UNAVAILABLE
+            for entity_id in ids.values()
+        )
+        return
+
     # Force the lifetime read at the same clock. The revised direct charge
     # rounds to the same aggregate kWh.
     previous_flows = dict(coord.energy.site_energy)
