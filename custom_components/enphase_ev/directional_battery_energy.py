@@ -2,18 +2,25 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import math
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta, timezone, tzinfo
+from decimal import Context, Decimal
+from fractions import Fraction
 from hashlib import sha256
 from sys import float_info
 from types import MappingProxyType
+from typing import cast
+from weakref import WeakValueDictionary
 
-from homeassistant.core import HomeAssistant
+from homeassistant.const import EVENT_HOMEASSISTANT_FINAL_WRITE
+from homeassistant.core import Event, HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.entity_platform import async_get_platforms
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 
@@ -23,8 +30,9 @@ from .const import (
     SITE_ENERGY_DEFAULT_INTERVAL_MIN,
 )
 from .power_validation import energy_advance_is_plausible, power_recovery_elapsed
+from .runtime_data import EnphaseConfigEntry
 from .serial_entity_metadata import site_sensor_unique_id
-from .storage import AcknowledgedStore
+from .storage import AcknowledgedStore, async_finish_storage_operation
 
 _FIELDS = tuple(DIRECTIONAL_BATTERY_ENERGY_FIELDS.values())
 _AGGREGATE_PAIRS = {
@@ -37,13 +45,46 @@ OBSERVED_POWER_REPORT_LIMIT = 300
 _LOGGER = logging.getLogger(__name__)
 
 type DirectionalBatterySource = tuple[date, str]
+type _ClosedBucket = tuple[float | None, ...]
+_PENDING_ENERGY_RESTORES = f"{DOMAIN}_directional_battery_energy_restores"
+_ENERGY_STORE_LOCKS = f"{DOMAIN}_directional_battery_energy_store_locks"
+_MAX_PAIR_OFFSET_CHARS = len(str(round(float_info.max))) + 1
+# Below this Wh value the float kWh conversion round-trips whole Wh safely.
+_EXACT_RECORDER_WH_THRESHOLD = 2**50
+# Cover the decimal range of finite source floats, including subnormals, plus
+# the digits needed to sum even a full datetime range of daily buckets.
+_SOURCE_WH_CONTEXT = Context(prec=650)
 
 
-def _pairs_reconcile(aggregate_wh: float, directional_wh: float) -> bool:
+def _pairs_reconcile(aggregate_wh: float, left_wh: float, right_wh: float) -> bool:
+    if not math.isfinite(aggregate_wh):
+        return False
     # Observed daily attribution differed by up to 3.17%.
     # One Wh also accommodates rounding in small buckets.
+    directional_wh = left_wh + right_wh
+    if not math.isfinite(directional_wh):
+        # Compare at half scale when two individually finite readings overflow.
+        return (
+            abs(aggregate_wh / 2 - (left_wh / 2 + right_wh / 2)) <= aggregate_wh * 0.025
+        )
     tolerance = max(1.0, aggregate_wh * 0.05) if directional_wh else 1.0
     return abs(aggregate_wh - directional_wh) <= tolerance
+
+
+def _recorded_wh(value: float) -> int | Fraction:
+    """Measure the publication in Wh at the precision of its kWh state."""
+    state = round(value / 1000.0, 3)
+    if value >= _EXACT_RECORDER_WH_THRESHOLD:
+        # Account for the exact published float as resolution approaches 1 Wh.
+        return Fraction(state) * 1000
+    return round(state * 1000.0)
+
+
+def _published_wh(raw_wh: float) -> float:
+    """Normalize a direction to its current representable sensor reading."""
+    if raw_wh >= _EXACT_RECORDER_WH_THRESHOLD:
+        return float(raw_wh)
+    return float(_recorded_wh(raw_wh))
 
 
 def directional_battery_store(
@@ -52,9 +93,89 @@ def directional_battery_store(
     """Retain the cumulative baseline or power checkpoint across same-site re-adds."""
     site_key = sha256(site_id.encode()).hexdigest()
     feature = "power" if for_power else "energy"
-    return AcknowledgedStore(
-        hass, 1, f"{DOMAIN}.directional_battery_{feature}.{site_key}", private=True
-    )
+    key = f"{DOMAIN}.directional_battery_{feature}.{site_key}"
+    if for_power:
+        return AcknowledgedStore(hass, 1, key, private=True)
+    return _DirectionalBatteryEnergyStore(hass, key)
+
+
+@dataclass(frozen=True, slots=True)
+class _PendingEnergyRestore:
+    record: dict[str, object] | None
+    unsubscribe: Callable[[], None]
+
+
+async def _async_write_energy_record(
+    store: Store[dict[str, object]], record: dict[str, object] | None
+) -> None:
+    if record is None:
+        await store.async_remove()
+    else:
+        await store.async_save(record)
+
+
+class _DirectionalBatteryEnergyStore(AcknowledgedStore):
+    """Let a replacement runtime recover the baseline during a storage failure."""
+
+    def __init__(self, hass: HomeAssistant, key: str) -> None:
+        super().__init__(hass, 1, key, private=True)
+        self._pending_restores: dict[str, _PendingEnergyRestore] = hass.data.setdefault(
+            _PENDING_ENERGY_RESTORES, {}
+        )
+        locks: WeakValueDictionary[str, asyncio.Lock] = hass.data.setdefault(
+            _ENERGY_STORE_LOCKS, WeakValueDictionary()
+        )
+        self._operation_lock = locks.get(key) or asyncio.Lock()
+        locks[key] = self._operation_lock
+
+    @property
+    def restore_pending(self) -> bool:
+        return self.key in self._pending_restores
+
+    def retain_baseline(self, record: dict[str, object] | None) -> None:
+        previous = self._pending_restores.get(self.key)
+        unsubscribe = (
+            previous.unsubscribe
+            if previous is not None
+            else self.hass.bus.async_listen(
+                EVENT_HOMEASSISTANT_FINAL_WRITE, self._async_restore_before_shutdown
+            )
+        )
+        self._pending_restores[self.key] = _PendingEnergyRestore(record, unsubscribe)
+
+    async def _async_restore_before_shutdown(self, _event: Event) -> None:
+        # A reloaded runtime has its own Store instance for the same path.
+        async with self._operation_lock:
+            if (pending := self._pending_restores.get(self.key)) is not None:
+                try:
+                    await self._async_commit(pending.record)
+                except (HomeAssistantError, OSError):
+                    _LOGGER.warning(
+                        "Unable to restore directional battery energy history before shutdown"
+                    )
+
+    async def _async_commit(self, record: dict[str, object] | None) -> None:
+        pending = self._pending_restores.get(self.key)
+        if record is None:
+            await super().async_remove()
+        else:
+            await super().async_save(record)
+        if pending is not None and self._pending_restores.get(self.key) is pending:
+            del self._pending_restores[self.key]
+            pending.unsubscribe()
+
+    async def async_load(self) -> dict[str, object] | None:
+        if self.restore_pending:
+            return self._pending_restores[self.key].record
+        return cast(dict[str, object] | None, await super().async_load())
+
+    async def async_save(self, data: dict[str, object]) -> None:
+        async with self._operation_lock:
+            await self._async_commit(data)
+
+    async def async_remove(self) -> None:
+        async with self._operation_lock:
+            await self._async_commit(None)
 
 
 def has_directional_battery_entities(
@@ -78,6 +199,29 @@ def has_directional_battery_entities(
     return False
 
 
+def directional_battery_entities_loaded(
+    hass: HomeAssistant, entry: EnphaseConfigEntry, site_id: str
+) -> bool:
+    """Check whether the enabled sensors can receive a state after a failed unload."""
+    unique_ids = {
+        site_sensor_unique_id(site_id, flow)
+        for flow in DIRECTIONAL_BATTERY_ENERGY_FIELDS
+    }
+    enabled_ids = {
+        entity.entity_id
+        for entity in er.async_entries_for_config_entry(
+            er.async_get(hass), entry.entry_id
+        )
+        if entity.domain == "sensor"
+        and entity.unique_id in unique_ids
+        and not entity.disabled
+    }
+    return bool(enabled_ids) and any(
+        platform.config_entry is entry and enabled_ids <= platform.entities.keys()
+        for platform in async_get_platforms(hass, DOMAIN)
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class _BatteryHistory:
     start: date
@@ -85,13 +229,21 @@ class _BatteryHistory:
     reported_at: datetime
     size: int
     closed: dict[str, float]
-    totals: dict[str, float]
-    closed_buckets: tuple[tuple[float | None, ...], ...] = ()
+    raw_totals: dict[str, float]
+    closed_buckets: tuple[_ClosedBucket, ...] = ()
     untrusted_power_pairs: frozenset[str] = frozenset()
+    published_totals: dict[str, float] | None = None
+    first_covered_bucket: int | None = None
+    closed_signature: str | None = None
+    recorder_pair_offsets: dict[str, int] | None = None
 
     @property
     def source(self) -> DirectionalBatterySource:
         return self.start, self.timezone
+
+    @property
+    def recorder_totals(self) -> dict[str, float]:
+        return self.published_totals or self.raw_totals
 
     @property
     def signature(self) -> str:
@@ -101,7 +253,7 @@ class _BatteryHistory:
             self.size,
             self.reported_at.isoformat(),
             tuple(self.closed[field] for field in _FIELDS),
-            tuple(self.totals[field] for field in _FIELDS),
+            tuple(self.raw_totals[field] for field in _FIELDS),
         )
         return sha256(repr(fields).encode()).hexdigest()
 
@@ -112,10 +264,23 @@ class _BatteryHistory:
             "reported_at": self.reported_at.isoformat(),
             "size": self.size,
             "closed": self.closed,
-            "totals": self.totals,
+            # Keep the published totals in the original field. Older releases
+            # can hold them or reject a reattribution they cannot represent.
+            "totals": self.recorder_totals,
         }
+        if self.published_totals is not None:
+            data["raw_totals"] = self.raw_totals
+        if self.first_covered_bucket is not None:
+            data["first_covered_bucket"] = self.first_covered_bucket
+        if self.closed_signature is not None:
+            data["closed_signature"] = self.closed_signature
         if self.untrusted_power_pairs:
             data["untrusted_power_pairs"] = sorted(self.untrusted_power_pairs)
+        if self.recorder_pair_offsets is not None:
+            # Home Assistant's JSON encoder only accepts 64-bit integers.
+            data["recorder_pair_offsets"] = {
+                pair: str(offset) for pair, offset in self.recorder_pair_offsets.items()
+            }
         return data
 
     @classmethod
@@ -125,7 +290,11 @@ class _BatteryHistory:
         raw_reported_at = data.get("reported_at")
         size = data.get("size")
         closed = data.get("closed")
-        totals = data.get("totals")
+        published_totals = data.get("totals")
+        raw_totals = data.get("raw_totals", published_totals)
+        first_covered_bucket = data.get("first_covered_bucket")
+        closed_signature = data.get("closed_signature")
+        raw_offsets = data.get("recorder_pair_offsets")
         untrusted_pairs = data.get("untrusted_power_pairs", [])
         if (
             not isinstance(start, str)
@@ -135,8 +304,34 @@ class _BatteryHistory:
             or not isinstance(raw_reported_at, str)
             or type(size) is not int
             or size < 1
+            or (
+                first_covered_bucket is not None
+                and (
+                    type(first_covered_bucket) is not int
+                    or not 0 <= first_covered_bucket < size
+                )
+            )
             or not isinstance(closed, dict)
-            or not isinstance(totals, dict)
+            or not isinstance(raw_totals, dict)
+            or not isinstance(published_totals, dict)
+            or (
+                raw_offsets is not None
+                and (
+                    not isinstance(raw_offsets, dict)
+                    or raw_offsets.keys() != _AGGREGATE_PAIRS.keys()
+                    or any(
+                        not isinstance(value, str)
+                        or not 1 <= len(value) <= _MAX_PAIR_OFFSET_CHARS
+                        for value in raw_offsets.values()
+                    )
+                )
+            )
+            or (
+                closed_signature is not None
+                and (
+                    not isinstance(closed_signature, str) or len(closed_signature) != 64
+                )
+            )
             or not isinstance(untrusted_pairs, list)
             or any(
                 not isinstance(key, str) or key not in _AGGREGATE_PAIRS
@@ -146,6 +341,11 @@ class _BatteryHistory:
             return None
         try:
             reported_at = datetime.fromisoformat(raw_reported_at)
+            recorder_pair_offsets = (
+                {pair: int(offset) for pair, offset in raw_offsets.items()}
+                if raw_offsets is not None
+                else None
+            )
         except ValueError:
             return None
         if reported_at.tzinfo is None or reported_at > dt_util.utcnow() + timedelta(
@@ -154,24 +354,128 @@ class _BatteryHistory:
             return None
         for field in _FIELDS:
             closed_value = closed.get(field)
-            total_value = totals.get(field)
+            total_value = raw_totals.get(field)
+            published_value = published_totals.get(field)
             if (
                 not isinstance(closed_value, int | float)
                 or not isinstance(total_value, int | float)
+                or not isinstance(published_value, int | float)
                 or isinstance(closed_value, bool)
                 or isinstance(total_value, bool)
+                or isinstance(published_value, bool)
                 or not 0 <= closed_value <= total_value <= float_info.max
+                or not 0 <= published_value <= float_info.max
             ):
                 return None
+        if recorder_pair_offsets is None:
+            for left, right in _AGGREGATE_PAIRS.values():
+                raw_pair = float(raw_totals[left]) + float(raw_totals[right])
+                published_pair = float(published_totals[left]) + float(
+                    published_totals[right]
+                )
+                if not (
+                    math.isfinite(raw_pair)
+                    and math.isfinite(published_pair)
+                    and raw_pair - published_pair <= math.ulp(raw_pair)
+                ):
+                    return None
         return cls(
             start_date,
             zone_name,
             reported_at,
             size,
             {key: closed[key] for key in _FIELDS},
-            {key: totals[key] for key in _FIELDS},
+            {key: raw_totals[key] for key in _FIELDS},
             untrusted_power_pairs=frozenset(untrusted_pairs),
+            published_totals=(
+                {key: published_totals[key] for key in _FIELDS}
+                if published_totals != raw_totals
+                else None
+            ),
+            first_covered_bucket=first_covered_bucket,
+            closed_signature=closed_signature,
+            recorder_pair_offsets=recorder_pair_offsets,
         )
+
+
+def _recorder_history(
+    history: _BatteryHistory,
+    previous: _BatteryHistory | None,
+    rounded_pairs: dict[str, int],
+) -> _BatteryHistory:
+    baseline = previous or history
+    published = {
+        field: _published_wh(value) for field, value in baseline.recorder_totals.items()
+    }
+    counted = {field: _recorded_wh(value) for field, value in published.items()}
+    offsets = baseline.recorder_pair_offsets
+    if offsets is None:
+        # Keep the initial difference between independently rounded sensor
+        # states and the rounded pair total across refreshes and reloads.
+        offsets = {}
+        for pair, (left, right) in _AGGREGATE_PAIRS.items():
+            rounded_baseline = rounded_pairs[pair]
+            if previous is not None:
+                left_wh, right_wh = (
+                    previous.raw_totals[left],
+                    previous.raw_totals[right],
+                )
+                pair_wh = _SOURCE_WH_CONTEXT.add(
+                    Decimal(str(left_wh)), Decimal(str(right_wh))
+                )
+                if previous.size > 1:
+                    # Older checkpoints summed binary floats across days.
+                    # Resolve an uncertain rounding boundary toward the old
+                    # baseline so migration cannot add phantom energy.
+                    ulp = math.ulp(float(left_wh) + float(right_wh))
+                    pair_wh = _SOURCE_WH_CONTEXT.add(
+                        pair_wh,
+                        _SOURCE_WH_CONTEXT.multiply(
+                            Decimal(ulp), Decimal(previous.size + 1)
+                        ),
+                    )
+                rounded_baseline = round(pair_wh)
+            offsets[pair] = (
+                math.floor(counted[left] + counted[right]) - rounded_baseline
+            )
+    if previous is not None and history.reported_at > previous.reported_at:
+        raw = history.raw_totals
+        for pair, (left, right) in _AGGREGATE_PAIRS.items():
+            remaining = max(
+                0,
+                rounded_pairs[pair] + offsets[pair] - counted[left] - counted[right],
+            )
+            for field in (left, right):
+                current = counted[field]
+                target = _published_wh(raw[field])
+                target_recorded = _recorded_wh(target)
+                limit = min(target_recorded, current + remaining)
+                if limit <= current:
+                    continue
+                if limit == target_recorded:
+                    candidate = target
+                elif limit < _EXACT_RECORDER_WH_THRESHOLD:
+                    candidate = float(math.floor(limit))
+                else:
+                    candidate = float(min(limit, target))
+                # Converting a budget to a Wh float can round it up past the
+                # limit. Step down at the precision of the stored value.
+                while candidate > published[field] and _recorded_wh(candidate) > limit:
+                    candidate = math.nextafter(candidate, 0.0)
+                if candidate > published[field]:
+                    remaining -= _recorded_wh(candidate) - current
+                    published[field] = candidate
+    return replace(
+        history,
+        published_totals=published if published != history.raw_totals else None,
+        recorder_pair_offsets=offsets,
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class _EnergySaveCheckpoint:
+    history: _BatteryHistory | None
+    record: dict[str, object] | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -365,8 +669,8 @@ def _decode_pair_reference(
     )
 
 
-def _closed_signature(history: _BatteryHistory, size: int) -> str:
-    closed = history.closed_buckets[: size - 1]
+def _closed_signature(buckets: Sequence[_ClosedBucket], size: int) -> str:
+    closed = tuple(buckets[: size - 1])
     return sha256(repr(closed).encode()).hexdigest()
 
 
@@ -375,7 +679,9 @@ def _legacy_recovery(saved: _BatteryHistory) -> DirectionalBatteryRecovery:
     counters = {
         field: max(
             0.0,
-            saved.totals[field] - saved.closed[field] - math.ulp(saved.totals[field]),
+            saved.raw_totals[field]
+            - saved.closed[field]
+            - math.ulp(saved.raw_totals[field]),
         )
         for field in _FIELDS
     }
@@ -391,7 +697,7 @@ def _legacy_recovery(saved: _BatteryHistory) -> DirectionalBatteryRecovery:
         },
         cumulative_signature=saved.signature,
         untrusted_pairs=saved.untrusted_power_pairs,
-        lifetime_totals_wh=MappingProxyType(saved.totals),
+        lifetime_totals_wh=MappingProxyType(saved.raw_totals),
     )
 
 
@@ -522,6 +828,7 @@ class DirectionalBatteryEnergy:
         self._power_loaded = power_store is None
         self._history: _BatteryHistory | None = None
         self._saved_history: _BatteryHistory | None = None
+        self._history_save_needs_retry = False
         self._stored_history_record: dict[str, object] | None = None
         self._saved_power_checkpoint: _PowerCheckpoint | None = None
         self._power_checkpoint_needs_migration = False
@@ -578,6 +885,8 @@ class DirectionalBatteryEnergy:
             self._warn_load_once("Unable to load directional battery energy history")
             return
         self._history_readable = True
+        if isinstance(store, _DirectionalBatteryEnergyStore):
+            self._history_save_needs_retry = store.restore_pending
         self._stored_history_record = saved if isinstance(saved, dict) else None
         if saved is not None:
             if not isinstance(saved, dict):
@@ -677,7 +986,11 @@ class DirectionalBatteryEnergy:
     async def async_save(self) -> bool:
         """Persist the cumulative baseline before publishing lifetime energy."""
         history = self._history
-        if self._store is None or history is None or history == self._saved_history:
+        if (
+            self._store is None
+            or history is None
+            or (history == self._saved_history and not self._history_save_needs_retry)
+        ):
             return True
         data = history.as_dict()
         # Preserve embedded checkpoints from older builds until a new power
@@ -695,7 +1008,41 @@ class DirectionalBatteryEnergy:
             return False
         self._saved_history = history
         self._stored_history_record = data
+        self._history_save_needs_retry = False
         return True
+
+    def energy_save_checkpoint(self) -> _EnergySaveCheckpoint:
+        """Capture the energy baseline before evaluating a new report."""
+        return _EnergySaveCheckpoint(self._history, self._stored_history_record)
+
+    async def async_restore_energy_save(
+        self, checkpoint: _EnergySaveCheckpoint
+    ) -> None:
+        """Restore the preceding baseline if this refresh cannot publish its write."""
+        self._history = checkpoint.history
+        if self._store is not None:
+            self._saved_history = checkpoint.history
+            self._stored_history_record = checkpoint.record
+            self._history_save_needs_retry = True
+            if isinstance(self._store, _DirectionalBatteryEnergyStore):
+                self._store.retain_baseline(checkpoint.record)
+            await async_finish_storage_operation(
+                self._async_restore_energy_record(self._store, checkpoint.record)
+            )
+
+    async def _async_restore_energy_record(
+        self, store: Store[dict[str, object]], record: dict[str, object] | None
+    ) -> None:
+        for _ in range(2):
+            try:
+                await _async_write_energy_record(store, record)
+            except (HomeAssistantError, OSError):
+                continue
+            self._history_save_needs_retry = False
+            return
+        _LOGGER.warning(
+            "Unable to restore unpublished directional battery energy history"
+        )
 
     async def async_save_power(self, recovery: DirectionalBatteryRecovery) -> bool:
         """Persist the power checkpoint before publishing a window."""
@@ -726,7 +1073,9 @@ class DirectionalBatteryEnergy:
             and power_source.source == recovery.source
             and power_source.size >= recovery.bucket_count
         ):
-            signature = _closed_signature(power_source, recovery.bucket_count)
+            signature = _closed_signature(
+                power_source.closed_buckets, recovery.bucket_count
+            )
             signature_size = recovery.bucket_count
         elif (
             previous is not None
@@ -804,10 +1153,14 @@ class DirectionalBatteryEnergy:
                 # rejected advance until power independently reevaluates it.
                 history = replace(
                     history,
-                    untrusted_power_pairs=previous.untrusted_power_pairs,
+                    untrusted_power_pairs=(
+                        history.untrusted_power_pairs | previous.untrusted_power_pairs
+                    ),
                 )
             self._history = history
-        return {field: (total, count) for field, total in history.totals.items()}
+        return {
+            field: (total, count) for field, total in history.recorder_totals.items()
+        }
 
     @property
     def power_source_context_ready(self) -> bool:
@@ -819,6 +1172,11 @@ class DirectionalBatteryEnergy:
             and self._history_readable
             and self._zone is not None
         )
+
+    @property
+    def power_history_pending(self) -> bool:
+        """Return whether a revision of closed history awaits power confirmation."""
+        return self._pending_power_source_history is not None
 
     @property
     def power_source(self) -> DirectionalBatterySource:
@@ -850,7 +1208,9 @@ class DirectionalBatteryEnergy:
             changed = (
                 saved.source == history.source
                 and checkpoint.closed_signature_size is not None
-                and _closed_signature(history, checkpoint.closed_signature_size)
+                and _closed_signature(
+                    history.closed_buckets, checkpoint.closed_signature_size
+                )
                 != checkpoint.closed_signature
             )
         if changed and (
@@ -907,6 +1267,11 @@ class DirectionalBatteryEnergy:
         """Record rejections with cumulative energy before either write can fail."""
         history = self._history
         assert history is not None
+        if self.power_history_pending:
+            self._history = replace(
+                history, untrusted_power_pairs=frozenset(_AGGREGATE_PAIRS)
+            )
+            return
         if observed is None or history.signature not in observed.observed_signatures:
             self._history = replace(
                 history, untrusted_power_pairs=history.untrusted_power_pairs | rejected
@@ -979,24 +1344,49 @@ class DirectionalBatteryEnergy:
         source_series = (*series.values(), *aggregates.values())
         totals = dict.fromkeys(_FIELDS, 0.0)
         closed = totals.copy()
-        closed_buckets: list[tuple[float | None, ...]] = []
+        closed_buckets: list[_ClosedBucket] = []
         direct_totals = dict.fromkeys(_AGGREGATE_PAIRS, 0.0)
+        recorder_pairs = (
+            None if for_power else dict.fromkeys(_AGGREGATE_PAIRS, Decimal(0))
+        )
         reporting_started = False
         count = 0
+        previous_energy = None if for_power else previous
+        required_from = None
+        if previous_energy is not None:
+            required_from = previous_energy.first_covered_bucket
+            if required_from is None:
+                required_from = previous_energy.size - 1
+                # Activity in closed history proves the previous day was covered.
+                if required_from and any(previous_energy.closed.values()):
+                    required_from -= 1
+        first_covered_bucket = None
+        untrusted_power_pairs: frozenset[str] = frozenset()
         for index in range(size):
+            requires_coverage = required_from is not None and index >= required_from
+            previous_day = (
+                previous_energy
+                if previous_energy is not None and index == previous_energy.size - 1
+                else None
+            )
             if for_power and any(
                 isinstance(values[index], bool)
                 for values in source_series
                 if index < len(values)
             ):
                 return None
-            if (
-                previous is not None
-                and index == previous.size - 1
-                and not for_power
-                and totals != previous.closed
-            ):
-                return None
+            if previous_day is not None and totals != previous_day.closed:
+                if (
+                    previous_day.first_covered_bucket is None
+                    and any(previous_day.closed.values())
+                    and any(None in bucket[: len(_FIELDS)] for bucket in closed_buckets)
+                ):
+                    # Old checkpoints retained sums without bucket coverage.
+                    # Missing days can account for this apparent correction.
+                    return None
+                # Lifetime energy can accept the revision before power sees or
+                # confirms it. Keep its current-day counters out of power recovery.
+                untrusted_power_pairs = frozenset(_AGGREGATE_PAIRS)
             if index == size - 1:
                 closed = totals.copy()
             reported = {
@@ -1010,74 +1400,141 @@ class DirectionalBatteryEnergy:
                 if index < len(values)
                 and (total := self._coerce_bucket(values[index])) is not None
             }
-            if for_power and index < size - 1:
+            if index < size - 1:
                 closed_buckets.append(
                     tuple(reported.get(field) for field in _FIELDS)
                     + tuple(direct.get(field) for field in _AGGREGATE_PAIRS)
                 )
             if not reported:
-                if reporting_started or any(direct.values()):
+                if reporting_started or requires_coverage or any(direct.values()):
                     return None
                 continue
             if len(reported) != len(_FIELDS):
                 return None
             reporting_started |= any(reported.values()) or any(direct.values())
+            if first_covered_bucket is None and (
+                reporting_started or requires_coverage
+            ):
+                first_covered_bucket = index
             for key, (left, right) in _AGGREGATE_PAIRS.items():
                 total = direct.get(key)
-                pair_total = reported[left] + reported[right]
-                if total is None and (reporting_started or index == size - 1):
+                left_wh, right_wh = reported[left], reported[right]
+                if total is None and (
+                    reporting_started or requires_coverage or index == size - 1
+                ):
                     return None
                 if not total:
-                    if pair_total:
+                    if left_wh or right_wh:
                         return None
                     continue
-                if not _pairs_reconcile(total, pair_total):
+                if not _pairs_reconcile(total, left_wh, right_wh):
                     return None
                 direct_totals[key] += total
+                if recorder_pairs is not None:
+                    # Sum the source buckets in decimal so reattribution
+                    # cannot move a binary float across a whole-Wh boundary.
+                    recorder_pairs[key] = _SOURCE_WH_CONTEXT.add(
+                        recorder_pairs[key],
+                        _SOURCE_WH_CONTEXT.add(
+                            Decimal(str(left_wh)), Decimal(str(right_wh))
+                        ),
+                    )
             for field, sample in reported.items():
                 totals[field] += sample
-            if (
-                previous is not None
-                and index == previous.size - 1
-                and not for_power
-                and any(
-                    total < previous.totals[field] for field, total in totals.items()
+            if previous_day is not None:
+                # A downward correction can reattribute energy within a pair.
+                # Power must see its direct counter before merging either side.
+                untrusted_power_pairs |= frozenset(
+                    aggregate
+                    for aggregate, fields in _AGGREGATE_PAIRS.items()
+                    if any(
+                        totals[field] < previous_day.raw_totals[field]
+                        for field in fields
+                    )
                 )
-            ):
-                # Recorder cannot accept any decrease in already counted
-                # energy. Power handles a formerly open bucket by reseeding
-                # when a counter decreases or the site enters a new day.
-                return None
             count += 1
-        if not any(totals.values()) or not all(
+        if (previous_energy is None and not any(totals.values())) or not all(
             math.isfinite(total) for total in totals.values()
         ):
             return None
         for key, (left, right) in _AGGREGATE_PAIRS.items():
-            pair_total = totals[left] + totals[right]
+            left_wh, right_wh = totals[left], totals[right]
             direct_total = direct_totals[key]
-            if pair_total:
-                if not _pairs_reconcile(direct_total, pair_total):
+            if left_wh or right_wh:
+                if not _pairs_reconcile(direct_total, left_wh, right_wh):
                     return None
             elif direct_total:
                 # An entirely inactive directional pair requires an entirely
                 # inactive direct aggregate, even if each bucket was within 1 Wh.
                 return None
-        if (
-            previous is not None
-            and reported_at == previous.reported_at
-            and totals != previous.totals
-        ):
-            return None
-        return (
-            _BatteryHistory(
-                start,
-                zone_name,
-                reported_at,
-                size,
-                closed,
-                totals,
-                tuple(closed_buckets),
-            ),
-            count,
+        closed_signature = (
+            None if for_power else _closed_signature(closed_buckets, size)
         )
+        if previous is not None and reported_at == previous.reported_at:
+            if totals != previous.raw_totals or (
+                not for_power and closed != previous.closed
+            ):
+                return None
+            first_covered_bucket = previous.first_covered_bucket
+            closed_signature = previous.closed_signature
+        elif not for_power:
+            reference_signature = (
+                previous_energy.closed_signature
+                if previous_energy is not None
+                else None
+            )
+            reference_size = (
+                previous_energy.size if previous_energy is not None else None
+            )
+            # v5.6.0 energy checkpoints only retained sums. A power
+            # checkpoint may still prove the closed prefix of the same site.
+            checkpoint = self._saved_power_checkpoint
+            if (
+                reference_signature is None
+                and checkpoint is not None
+                and checkpoint.recovery.source == (start, zone_name)
+            ):
+                reference_signature = checkpoint.closed_signature
+                reference_size = checkpoint.closed_signature_size
+            # A legacy prefix without a comparable fingerprint must be
+            # observed and validated by power before it can seed recovery.
+            unverifiable_closed_history = (
+                previous_energy is not None
+                and previous_energy.size > 1
+                and (
+                    reference_signature is None
+                    or reference_size is None
+                    or not previous_energy.size <= reference_size <= size
+                )
+            )
+            if unverifiable_closed_history or (
+                reference_signature is not None
+                and reference_size is not None
+                and reference_size <= size
+                and (
+                    closed_signature
+                    if size == reference_size
+                    else _closed_signature(closed_buckets, reference_size)
+                )
+                != reference_signature
+            ):
+                untrusted_power_pairs = frozenset(_AGGREGATE_PAIRS)
+        history = _BatteryHistory(
+            start,
+            zone_name,
+            reported_at,
+            size,
+            closed,
+            totals,
+            tuple(closed_buckets) if for_power else (),
+            untrusted_power_pairs=untrusted_power_pairs,
+            first_covered_bucket=first_covered_bucket,
+            closed_signature=closed_signature,
+        )
+        if recorder_pairs is not None:
+            history = _recorder_history(
+                history,
+                previous,
+                {key: round(total) for key, total in recorder_pairs.items()},
+            )
+        return history, count

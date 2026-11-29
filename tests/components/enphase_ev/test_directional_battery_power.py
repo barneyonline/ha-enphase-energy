@@ -179,16 +179,54 @@ async def test_power_reseeds_after_revision_without_rebasing_lifetime_energy(
 
     await refresh(607, 1008, 142, 0, 143)
     assert power.interval is power.average is None
-    assert "battery_energy_to_grid" not in manager.site_energy
+    assert manager.site_energy["battery_energy_to_grid"].value_kwh == 0.002
     await refresh(895, 1009, 178, 0, 179)
     assert power.interval is power.average is None
 
     await refresh(1255, 1010, 217, 1, 218)
-    assert "battery_energy_to_grid" not in manager.site_energy
+    assert manager.site_energy["battery_energy_to_grid"].value_kwh == 0.002
     assert power.interval is not None
     assert power.interval.window_seconds == 648
     assert power.interval.watts == dict(zip(_FIELDS, (11, 0, 417, 6), strict=True))
     assert power.average == power.interval
+
+
+async def test_unconfirmed_reallocation_cannot_raise_the_power_floor(
+    coordinator_factory, monkeypatch
+):
+    monkeypatch.setattr(coord_mod, "DEFAULT_DIRECTIONAL_BATTERY_POWER_ENABLED", True)
+    now = _START
+    monkeypatch.setattr(energy_mod.dt_util, "utcnow", lambda: now)
+    read = AsyncMock()
+    manager = coordinator_factory(client=SimpleNamespace(lifetime_energy=read)).energy
+    power = manager.directional_battery_power
+    for seconds, grid, solar, export, expected_solar, expected_power in (
+        (0, 1000, 0, 0, 0.0, None),
+        (300, 1000, 0, 0, 0.0, 0),
+        (600, 990, 10, False, 0.0, None),
+        (900, 990, 20, 0, 0.01, None),
+        (1200, 990, 30, 0, 0.02, 120),
+    ):
+        now = _START + timedelta(seconds=seconds)
+        read.return_value = {
+            "start_date": _START.date().isoformat(),
+            "last_report_date": now.timestamp(),
+            "grid_battery": [grid],
+            "solar_battery": [solar],
+            "battery_home": [0],
+            "battery_grid": [export],
+            "charge": [grid + solar],
+            "discharge": [0],
+        }
+        await manager._async_refresh_site_energy(force=True)
+        assert manager.site_energy["battery_energy_from_grid"].value_kwh == 1.0
+        assert (
+            manager.site_energy["battery_energy_from_solar"].value_kwh == expected_solar
+        )
+        if expected_power is None:
+            assert power.interval is None
+        else:
+            assert power.interval.watts["solar_battery"] == expected_power
 
 
 @pytest.mark.parametrize(
@@ -728,8 +766,8 @@ async def test_reload_during_dropout_uses_saved_same_day_counters(
         assert await refresh(600, 1100) is None
         assert await refresh(900, 1250) is None
         assert (await refresh(1200, 1300)).watts["grid_battery"] == 600
-        assert "battery_energy_from_grid" not in manager.site_energy
-        assert saved["totals"]["grid_battery"] == 1550
+        assert manager.site_energy["battery_energy_from_grid"].value_kwh == 1.75
+        assert saved["totals"]["grid_battery"] == 1750
     elif history_kind in (
         "legacy",
         "invalid_after_legacy_reload",
@@ -927,18 +965,51 @@ async def test_reload_during_dropout_uses_saved_same_day_counters(
         assert saved_power["observed_signatures"]
 
 
-@pytest.mark.parametrize("regressed", [False, True])
+@pytest.mark.parametrize(
+    "source",
+    [
+        "changed",
+        "regressed",
+        "unconfirmed_peak",
+        "malformed_peak",
+        "balanced_peak",
+        "legacy_balanced_peak",
+        "legacy_power_off_peak",
+        "legacy_unreadable_peak",
+    ],
+)
 async def test_closed_day_revision_waits_for_confirmation_then_seeds_power(
-    coordinator_factory, monkeypatch, regressed
+    coordinator_factory, monkeypatch, source
 ):
     monkeypatch.setattr(coord_mod, "DEFAULT_DIRECTIONAL_BATTERY_POWER_ENABLED", True)
     now = _START
     monkeypatch.setattr(energy_mod.dt_util, "utcnow", lambda: now)
     read = AsyncMock()
-    manager = coordinator_factory(client=SimpleNamespace(lifetime_energy=read)).energy
+    legacy = source.startswith("legacy_")
+    balanced = legacy or source == "balanced_peak"
+    energy_store, power_store = AsyncMock(), AsyncMock()
+    energy_store.async_load.return_value = power_store.async_load.return_value = None
+
+    def new_manager(*, with_power=True):
+        manager = coordinator_factory(
+            client=SimpleNamespace(lifetime_energy=read)
+        ).energy
+        if legacy:
+            manager._directional_battery._store = energy_store
+            manager._directional_battery._loaded = False
+            if with_power:
+                manager._directional_battery._power_store = power_store
+                manager._directional_battery._power_loaded = False
+            else:
+                manager.directional_battery_power = None
+        return manager
+
+    manager = new_manager()
     power = manager.directional_battery_power
 
-    async def refresh(seconds, closed_grid, active_grid, *, receipt_seconds=None):
+    async def refresh(
+        seconds, closed_grid, active_grid, *, receipt_seconds=None, valid_for_power=True
+    ):
         nonlocal now
         reported_at = _START + timedelta(seconds=seconds)
         now = (
@@ -946,22 +1017,69 @@ async def test_closed_day_revision_waits_for_confirmation_then_seeds_power(
             if receipt_seconds is None
             else _START + timedelta(seconds=receipt_seconds)
         )
+        closed = [closed_grid, 500 - closed_grid] if balanced else [closed_grid]
+        historical_solar = [100] + [0] * (len(closed) - 1)
+        historical_idle = [0] * len(closed)
         read.return_value = {
-            "start_date": (_START.date() - timedelta(days=1)).isoformat(),
+            "start_date": (_START.date() - timedelta(days=len(closed))).isoformat(),
             "last_report_date": reported_at.timestamp(),
-            "grid_battery": [closed_grid, active_grid],
-            "solar_battery": [100, 200],
-            "battery_home": [0, 0],
-            "battery_grid": [0, 0],
-            "charge": [closed_grid + 100, active_grid + 200],
-            "discharge": [0, 0],
+            "grid_battery": [*closed, active_grid],
+            "solar_battery": [*historical_solar, 200],
+            "battery_home": [*historical_idle, 0],
+            "battery_grid": [*historical_idle, 0 if valid_for_power else False],
+            "charge": [
+                *(
+                    grid + solar
+                    for grid, solar in zip(closed, historical_solar, strict=True)
+                ),
+                active_grid + 200,
+            ],
+            "discharge": [*historical_idle, 0],
         }
         await manager._async_refresh_site_energy(force=True)
 
     await refresh(0, 500, 1000)
     await refresh(300, 500, 1050)
     assert power.interval.watts["grid_battery"] == 600
-    if regressed:
+    if legacy:
+        history = energy_store.async_save.await_args.args[0]
+        history.pop("closed_signature")
+        history.pop("first_covered_bucket")
+        energy_store.async_load.return_value = history
+        power_store.async_load.return_value = power_store.async_save.await_args.args[0]
+        if source == "legacy_unreadable_peak":
+            power_store.async_load.side_effect = [
+                OSError,
+                power_store.async_load.return_value,
+            ]
+        manager = new_manager(with_power=source != "legacy_power_off_peak")
+        power = manager.directional_battery_power
+    if balanced or source in ("unconfirmed_peak", "malformed_peak"):
+        await refresh(600, 400, 1150, valid_for_power=source == "unconfirmed_peak")
+        assert power is None or power.interval is power.average is None
+        assert manager.site_energy["battery_energy_from_grid"].value_kwh == (
+            1.65 if balanced else 1.55
+        )
+        assert (
+            manager._directional_battery.cumulative_power_floor().untrusted_pairs
+            == {
+                "charge",
+                "discharge",
+            }
+        )
+        if source == "legacy_power_off_peak":
+            energy_store.async_load.return_value = (
+                energy_store.async_save.await_args.args[0]
+            )
+            manager = new_manager()
+            power = manager.directional_battery_power
+        confirmed_grid = 400 if source == "unconfirmed_peak" else 500
+        await refresh(900, confirmed_grid, 1100)
+        assert power.interval is power.average is None
+        await refresh(1200, confirmed_grid, 1120)
+        assert power.interval.watts["grid_battery"] == 240
+        return
+    if source == "regressed":
         now = _START + timedelta(minutes=20)
         read.return_value = {"last_report_date": now.timestamp()}
         await manager._async_refresh_site_energy(force=True)
@@ -976,12 +1094,12 @@ async def test_closed_day_revision_waits_for_confirmation_then_seeds_power(
     for seconds, closed in ((600, 450), (600, 450), (900, 400), (1200, 400)):
         await refresh(seconds, closed, 1100)
         assert power.interval is power.average is None
-        assert "battery_energy_from_grid" not in manager.site_energy
+        assert manager.site_energy["battery_energy_from_grid"].value_kwh == 1.55
 
     await refresh(1500, 400, 1150)
     assert power.interval.watts["grid_battery"] == 600
     assert power.average == power.interval
-    assert "battery_energy_from_grid" not in manager.site_energy
+    assert manager.site_energy["battery_energy_from_grid"].value_kwh == 1.55
 
 
 @pytest.mark.parametrize("bad_time", [150, 300])

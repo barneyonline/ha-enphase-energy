@@ -7,6 +7,7 @@ All notable changes to this project will be documented in this file.
 ### 🐛 Bug fixes
 
 - Restore Battery Reserve editing on supported AI Optimisation sites when Enphase locks the discharge schedule and explicitly exposes the reserve control.
+- Keep all four directional Battery Energy sensors available when Enphase corrects a verified lifetime report. An affected sensor holds its last published total until the corrected counter catches up, preserving Home Assistant energy statistics.
 
 ### 🔧 Improvements
 

@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime, timedelta, timezone
+from fractions import Fraction
 import logging
+from sys import float_info
 import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
@@ -22,6 +24,8 @@ from custom_components.enphase_ev.api_parsers import (
 from custom_components.enphase_ev.const import DIRECTIONAL_BATTERY_ENERGY_FIELDS
 from custom_components.enphase_ev.directional_battery_energy import (
     DirectionalBatteryEnergy,
+    _BatteryHistory,
+    directional_battery_store,
 )
 from custom_components.enphase_ev.energy import (
     EnergyManager,
@@ -348,26 +352,196 @@ def test_directional_battery_reconciles_across_bucket_rollover(
     flows, _ = _assemble_directional_site_energy(
         manager, next_payload, for_power=for_power
     )
-    if corrected and not for_power:
-        assert not flows.keys() & keys
-    else:
-        assert flows["battery_energy_from_grid"].value_kwh == (
-            3.352 if corrected else 3.452
+    assert flows["battery_energy_from_grid"].value_kwh == (
+        3.352 if corrected else 3.452
+    )
+    assert flows["battery_energy_to_grid"].value_kwh == 0.1
+    if corrected and for_power:
+        # Later valid updates in the new day also qualify for power.
+        next_payload.update(
+            last_report_date=1_700_086_701,
+            grid_battery=[None, 2750, latest_grid, 550],
+            charge=[None, 3510, 522, 600],
         )
-        assert flows["battery_energy_to_grid"].value_kwh == 0.1
-        if corrected:
-            # Later valid updates in the new day also qualify for power.
-            next_payload.update(
-                last_report_date=1_700_086_701,
-                grid_battery=[None, 2750, latest_grid, 550],
-                charge=[None, 3510, 522, 600],
-            )
-            current = manager._parse_site_energy_timestamp(
-                next_payload["last_report_date"], require_time=True
-            )
-            assert manager._directional_battery_totals(
-                next_payload, current, for_power=True
-            )
+        current = manager._parse_site_energy_timestamp(
+            next_payload["last_report_date"], require_time=True
+        )
+        assert manager._directional_battery_totals(
+            next_payload, current, for_power=True
+        )
+
+
+def test_directional_battery_holds_published_total_through_successive_corrections(
+    coordinator_factory, directional_battery_payload
+) -> None:
+    manager = coordinator_factory().energy
+    payload = directional_battery_payload
+    keys = DIRECTIONAL_BATTERY_ENERGY_FIELDS.keys()
+    assert _assemble_directional_site_energy(manager, payload)[0].keys() >= keys
+
+    # Moving energy between days at the same report timestamp is still a revision.
+    revised = {
+        **payload,
+        "grid_battery": [None, 2751, 201],
+        "charge": [None, 3511, 521],
+    }
+    assert not _assemble_directional_site_energy(manager, revised)[0].keys() & keys
+
+    for timestamp, grid_wh, expected in (
+        (1_700_000_301, 190, 2.952),
+        (1_700_000_601, 10, 2.952),
+        (1_700_000_901, 203, 2.953),
+    ):
+        revised = {
+            **payload,
+            "last_report_date": timestamp,
+            "grid_battery": [None, 2750, grid_wh],
+            "charge": [None, 3510, grid_wh + 320],
+        }
+        flows, _ = _assemble_directional_site_energy(manager, revised)
+        assert flows.keys() >= keys
+        assert flows["battery_energy_from_grid"].value_kwh == expected
+
+
+def test_directional_battery_requires_the_previous_report_day(coordinator_factory):
+    manager = coordinator_factory().energy
+    counters = {
+        "grid_battery": 250,
+        "solar_battery": 0,
+        "battery_home": 0,
+        "battery_grid": 0,
+        "charge": 250,
+        "discharge": 0,
+    }
+    payload = {
+        "start_date": "2023-11-14",
+        "last_report_date": 1_700_000_001,
+        **{field: [total] for field, total in counters.items()},
+    }
+    keys = DIRECTIONAL_BATTERY_ENERGY_FIELDS.keys()
+    assert _assemble_directional_site_energy(manager, payload)[0].keys() >= keys
+
+    skipped = {
+        **payload,
+        "last_report_date": 1_700_086_401,
+        **{field: [None, total] for field, total in counters.items()},
+    }
+    assert not _assemble_directional_site_energy(manager, skipped)[0].keys() & keys
+
+
+def test_held_directional_battery_total_does_not_change_site_export(
+    coordinator_factory, directional_battery_payload
+):
+    manager = coordinator_factory().energy
+    payload = {
+        **directional_battery_payload,
+        "solar_grid": [None, 0, 1000],
+        "battery_grid": [None, 0, 2],
+    }
+    manager.site_energy, _ = _assemble_directional_site_energy(manager, payload)
+    assert manager.site_energy["grid_export"].value_kwh == 1.002
+    flows, _ = _assemble_directional_site_energy(
+        manager,
+        {
+            **payload,
+            "last_report_date": 1_700_000_301,
+            "solar_grid": [None, 0, 2000],
+            "battery_grid": [None, 0, 0],
+            "discharge": [None, 1301, 900],
+        },
+    )
+    assert flows["battery_energy_to_grid"].value_kwh == 0.002
+    assert flows["grid_export"].value_kwh == 2.0
+    assert flows["grid_export"].legacy_offset_kwh == 0
+
+
+@pytest.mark.parametrize("legacy_history", [False, True])
+async def test_directional_battery_keeps_known_coverage_after_reload(
+    coordinator_factory, legacy_history
+):
+    manager = coordinator_factory().energy
+    store = AsyncMock()
+    store.async_load.return_value = None
+    start = datetime(2023, 11, 12, tzinfo=timezone.utc).date()
+    source = datetime.fromtimestamp(1_700_000_001, timezone.utc)
+
+    def report(grid):
+        idle = [None if wh is None else 0 for wh in grid]
+        return {
+            "grid_battery": grid,
+            "charge": grid,
+            **dict.fromkeys(
+                ("solar_battery", "battery_grid", "battery_home", "discharge"), idle
+            ),
+        }
+
+    battery = DirectionalBatteryEnergy(
+        manager._coerce_lifetime_bucket, store, enabled=True
+    )
+    await battery.async_load()
+    assert battery.totals(report([None, 1000, 100]), start, source)
+    assert await battery.async_save()
+    saved = store.async_save.await_args.args[0]
+    if legacy_history:
+        saved.pop("first_covered_bucket")
+        saved.pop("closed_signature")
+        saved.pop("recorder_pair_offsets")
+    store.async_load.return_value = saved
+
+    battery = DirectionalBatteryEnergy(
+        manager._coerce_lifetime_bucket, store, enabled=True
+    )
+    await battery.async_load()
+    assert battery.totals(report([1000, 0, 100]), start, source)
+    next_source = source + timedelta(minutes=5)
+    if legacy_history:
+        # Learn the covered suffix from an advancing report with the same
+        # closed total as the legacy record, even with a leading gap.
+        assert battery.totals(report([None, 1000, 100]), start, next_source)
+        next_source += timedelta(minutes=5)
+    assert not battery.totals(report([None, None, 1200]), start, next_source)
+    missing_aggregate = {**report([None, 0, 1200]), "charge": [None, None, 1200]}
+    assert not battery.totals(missing_aggregate, start, next_source)
+    assert battery.totals(report([None, 0, 1200]), start, next_source)[
+        "grid_battery"
+    ] == (1200, 2)
+
+
+async def test_directional_battery_rejects_truncated_legacy_closed_history(
+    coordinator_factory,
+) -> None:
+    store = AsyncMock()
+    start = datetime(2023, 11, 11, tzinfo=timezone.utc).date()
+    source = datetime.fromtimestamp(1_700_000_001, timezone.utc)
+
+    def report(grid):
+        idle = [None if wh is None else 0 for wh in grid]
+        return {
+            "grid_battery": grid,
+            "charge": grid,
+            **dict.fromkeys(
+                ("solar_battery", "battery_grid", "battery_home", "discharge"), idle
+            ),
+        }
+
+    store.async_load.return_value = None
+    coerce = coordinator_factory().energy._coerce_lifetime_bucket
+    battery = DirectionalBatteryEnergy(coerce, store, enabled=True)
+    await battery.async_load()
+    assert battery.totals(report([1000, 2000, 0, 100]), start, source)
+    assert await battery.async_save()
+    store.async_load.return_value = {
+        key: value
+        for key, value in store.async_save.await_args.args[0].items()
+        if key
+        not in {"first_covered_bucket", "closed_signature", "recorder_pair_offsets"}
+    }
+    battery = DirectionalBatteryEnergy(coerce, store, enabled=True)
+    await battery.async_load()
+    next_source = source + timedelta(minutes=5)
+    assert not battery.totals(report([None, None, 0, 3101]), start, next_source)
+    complete = {**report([0, 0, 0, 100]), "charge": [None, 0, 0, 100]}
+    assert battery.totals(complete, start, next_source)["grid_battery"] == (3100, 4)
 
 
 def test_directional_power_rejects_redistribution_between_closed_buckets(
@@ -698,22 +872,350 @@ async def test_directional_battery_unrepresentable_site_day_keeps_aggregate_ener
     assert flows["battery_charge"].value_kwh == 0.1
 
 
-def test_directional_battery_rejects_overflowing_total(coordinator_factory) -> None:
+@pytest.mark.parametrize(
+    ("direct_wh", "directional_wh"),
+    [(1e308, 1e308), (9.05e307, 8.9e307)],
+    ids=["directional-overflow", "corroborating-overflow"],
+)
+def test_directional_battery_rejects_overflowing_total(
+    coordinator_factory, direct_wh, directional_wh
+) -> None:
     manager = coordinator_factory().energy
     battery = DirectionalBatteryEnergy(
         manager._coerce_lifetime_bucket, None, enabled=True
     )
     reported_at = datetime(2023, 11, 14, 10, tzinfo=timezone.utc)
     values = {
-        "charge": [1e308, 1e308],
+        "charge": [direct_wh, direct_wh],
         "discharge": [0, 0],
-        "grid_battery": [1e308, 1e308],
+        "grid_battery": [directional_wh, directional_wh],
         "solar_battery": [0, 0],
         "battery_home": [0, 0],
         "battery_grid": [0, 0],
     }
     assert not battery.totals(
         values, reported_at.date() - timedelta(days=1), reported_at
+    )
+
+
+@pytest.mark.parametrize(
+    ("grid_wh", "legacy"), [(1e308, False), (float(2**52 - 15), True)]
+)
+async def test_directional_battery_keeps_large_finite_total(
+    coordinator_factory, hass, grid_wh, legacy
+) -> None:
+    manager = coordinator_factory().energy
+    store = directional_battery_store(hass, "directional-large-total")
+    battery = DirectionalBatteryEnergy(
+        manager._coerce_lifetime_bucket, store, enabled=True
+    )
+    reported_at = datetime(2023, 11, 14, 10, tzinfo=timezone.utc)
+    if legacy:
+        closed = dict.fromkeys(DIRECTIONAL_BATTERY_ENERGY_FIELDS.values(), 0.0)
+        await store.async_save(
+            {
+                "start": reported_at.date().isoformat(),
+                "timezone": "UTC",
+                "reported_at": reported_at.isoformat(),
+                "size": 1,
+                "closed": closed,
+                "totals": {**closed, "grid_battery": grid_wh},
+            }
+        )
+    await battery.async_load()
+    values = {
+        "charge": [grid_wh],
+        "discharge": [0],
+        "grid_battery": [grid_wh],
+        "solar_battery": [0],
+        "battery_home": [0],
+        "battery_grid": [0],
+    }
+    assert battery.totals(values, reported_at.date(), reported_at)["grid_battery"] == (
+        grid_wh,
+        1,
+    )
+    assert await battery.async_save()
+    restored = DirectionalBatteryEnergy(
+        manager._coerce_lifetime_bucket,
+        directional_battery_store(hass, "directional-large-total"),
+        enabled=True,
+    )
+    await restored.async_load()
+    assert restored.totals(
+        values, reported_at.date(), reported_at + timedelta(minutes=5)
+    )["grid_battery"] == (grid_wh, 1)
+
+
+@pytest.mark.parametrize("advance_grid", [False, True])
+def test_directional_battery_caps_energy_at_large_representable_kwh_states(
+    coordinator_factory, advance_grid
+) -> None:
+    battery = DirectionalBatteryEnergy(
+        coordinator_factory().energy._coerce_lifetime_bucket, None, enabled=True
+    )
+    reported_at = datetime(2023, 11, 14, 10, tzinfo=timezone.utc)
+    start = reported_at.date()
+    grid = 2**54
+
+    def report(grid_wh, solar_wh):
+        return {
+            "charge": [float(grid_wh + solar_wh)],
+            "grid_battery": [grid_wh],
+            "solar_battery": [solar_wh],
+            **dict.fromkeys(("battery_home", "battery_grid", "discharge"), [0]),
+        }
+
+    original = battery.totals(report(grid, 100), start, reported_at)
+    if not advance_grid:
+        result = battery.totals(
+            report(grid, 102), start, reported_at + timedelta(minutes=5)
+        )
+        assert result["solar_battery"] == (101, 1)
+        return
+    assert (
+        battery.totals(report(grid + 4, 99), start, reported_at + timedelta(minutes=5))
+        == original
+    )
+    recovered = battery.totals(
+        report(grid + 12, 99), start, reported_at + timedelta(minutes=10)
+    )
+    initial_state = Fraction(round(original["grid_battery"][0] / 1000, 3))
+    new_state = Fraction(round(recovered["grid_battery"][0] / 1000, 3))
+    assert 0 < (new_state - initial_state) * 1000 <= 11
+
+
+def test_directional_battery_caps_reattribution_at_large_kwh_floats(
+    coordinator_factory,
+) -> None:
+    battery = DirectionalBatteryEnergy(
+        coordinator_factory().energy._coerce_lifetime_bucket, None, enabled=True
+    )
+    reported_at = datetime(2023, 11, 14, 10, tzinfo=timezone.utc)
+    start = reported_at.date()
+    grid = 4503599627370306
+    original = {
+        "charge": [grid + 1],
+        "grid_battery": [grid],
+        "solar_battery": [1],
+        **dict.fromkeys(("battery_home", "battery_grid", "discharge"), [0]),
+    }
+    baseline = battery.totals(original, start, reported_at)
+    reported = battery.totals(
+        {
+            **original,
+            "charge": [grid + 9],
+            "grid_battery": [grid + 9],
+            "solar_battery": [0],
+        },
+        start,
+        reported_at + timedelta(minutes=5),
+    )
+    baseline_state = Fraction(round(baseline["grid_battery"][0] / 1000, 3))
+    new_state = Fraction(round(reported["grid_battery"][0] / 1000, 3))
+    assert 0 < (new_state - baseline_state) * 1000 <= 8
+    assert reported["solar_battery"] == (1, 1)
+
+
+@pytest.mark.parametrize(
+    ("direction_wh", "direct_wh"),
+    [(float_info.max / 2, float_info.max), (9e307, 1.79e308)],
+)
+async def test_directional_battery_reloads_large_finite_published_directions(
+    coordinator_factory, hass, direction_wh, direct_wh
+) -> None:
+    coerce = coordinator_factory().energy._coerce_lifetime_bucket
+    site = "directional-large-pair"
+    battery = DirectionalBatteryEnergy(
+        coerce, directional_battery_store(hass, site), enabled=True
+    )
+    await battery.async_load()
+    reported_at = datetime(2023, 11, 14, 10, tzinfo=timezone.utc)
+    start = reported_at.date()
+    initial = {
+        "charge": [1.7087972093433742e308],
+        "grid_battery": [1.977462448348547e306],
+        "solar_battery": [1.6890225848598887e308],
+        **dict.fromkeys(("battery_home", "battery_grid", "discharge"), [0]),
+    }
+    assert battery.totals(initial, start, reported_at)
+    corrected = {
+        **initial,
+        "charge": [direct_wh],
+        "grid_battery": [direction_wh],
+        "solar_battery": [direction_wh],
+    }
+    current = reported_at + timedelta(minutes=5)
+    published = battery.totals(corrected, start, current)
+    assert published["solar_battery"] == (1.6890225848598887e308, 1)
+    assert await battery.async_save()
+    restored = DirectionalBatteryEnergy(
+        coerce, directional_battery_store(hass, site), enabled=True
+    )
+    await restored.async_load()
+    assert restored.totals(corrected, start, current) == published
+
+
+def test_directional_battery_sums_large_source_pairs_independently_of_grouping(
+    coordinator_factory,
+) -> None:
+    battery = DirectionalBatteryEnergy(
+        coordinator_factory().energy._coerce_lifetime_bucket, None, enabled=True
+    )
+    reported_at = datetime(2023, 11, 14, 10, tzinfo=timezone.utc)
+    start = reported_at.date() - timedelta(days=2)
+    values = {
+        "charge": [1e30, 400, 400],
+        "grid_battery": [1e30, 400, 400],
+        "solar_battery": [0, 0, 0],
+        **dict.fromkeys(("battery_home", "battery_grid", "discharge"), [0, 0, 0]),
+    }
+    published = battery.totals(values, start, reported_at)
+    assert published["solar_battery"] == (0, 3)
+    corrected = {
+        **values,
+        "charge": [1e30, 800, 0],
+        "grid_battery": [1e30, 0, 0],
+        "solar_battery": [0, 800, 0],
+    }
+    assert (
+        battery.totals(corrected, start, reported_at + timedelta(minutes=5))
+        == published
+    )
+
+
+async def test_directional_battery_retains_legacy_rounding_across_reload(
+    coordinator_factory,
+) -> None:
+    store = AsyncMock()
+    start = datetime(2023, 11, 14, tzinfo=timezone.utc)
+    initial = start + timedelta(hours=10)
+    legacy = {
+        "start": start.date().isoformat(),
+        "timezone": "UTC",
+        "reported_at": initial.isoformat(),
+        "size": 1,
+        "closed": dict.fromkeys(DIRECTIONAL_BATTERY_ENERGY_FIELDS.values(), 0),
+        "totals": {
+            "grid_battery": 4.5,
+            "solar_battery": 10.2,
+            "battery_home": 0,
+            "battery_grid": 0,
+        },
+    }
+    decoded = _BatteryHistory.from_dict(legacy)
+    assert decoded is not None
+    assert decoded.as_dict() == legacy
+    store.async_load.return_value = legacy
+    coerce = coordinator_factory().energy._coerce_lifetime_bucket
+    battery = DirectionalBatteryEnergy(coerce, store, enabled=True)
+    await battery.async_load()
+    partial = {
+        "charge": [8],
+        "discharge": [0],
+        "grid_battery": [4],
+        "solar_battery": [4],
+        "battery_home": [0],
+        "battery_grid": [0],
+    }
+    corrected_at = initial + timedelta(minutes=5)
+    assert battery.totals(partial, start.date(), corrected_at)["grid_battery"] == (4, 1)
+    assert await battery.async_save()
+    store.async_load.return_value = store.async_save.await_args.args[0]
+
+    battery = DirectionalBatteryEnergy(coerce, store, enabled=True)
+    await battery.async_load()
+    recovered = {
+        **partial,
+        "charge": [16.7],
+        "grid_battery": [6.7],
+        "solar_battery": [10],
+    }
+    published = battery.totals(
+        recovered, start.date(), corrected_at + timedelta(minutes=5)
+    )
+    assert published["grid_battery"] == (6, 1)
+    assert published["solar_battery"] == (10, 1)
+
+
+async def test_directional_battery_does_not_round_legacy_reattribution_up(
+    coordinator_factory,
+) -> None:
+    store = AsyncMock()
+    reported_at = datetime(2023, 11, 14, 10, tzinfo=timezone.utc)
+    start = reported_at.date() - timedelta(days=1)
+    store.async_load.return_value = {
+        "start": start.isoformat(),
+        "timezone": "UTC",
+        "reported_at": reported_at.isoformat(),
+        "size": 2,
+        "closed": {
+            "grid_battery": 0.1,
+            "solar_battery": 0,
+            "battery_home": 0,
+            "battery_grid": 0,
+        },
+        "totals": {
+            "grid_battery": 0.1 + 4.1,
+            "solar_battery": 1.3,
+            "battery_home": 0,
+            "battery_grid": 0,
+        },
+    }
+    battery = DirectionalBatteryEnergy(
+        coordinator_factory().energy._coerce_lifetime_bucket, store, enabled=True
+    )
+    await battery.async_load()
+    corrected = {
+        "charge": [0.1, 5.4],
+        "grid_battery": [0, 0],
+        "solar_battery": [0.1, 5.4],
+        **dict.fromkeys(("battery_home", "battery_grid", "discharge"), [0, 0]),
+    }
+    result = battery.totals(corrected, start, reported_at + timedelta(minutes=5))
+    assert result["grid_battery"] == (4, 2)
+    assert result["solar_battery"] == (1, 2)
+
+
+@pytest.mark.parametrize(
+    ("charge", "original_grid", "original_solar", "corrected_grid", "corrected_solar"),
+    [
+        ([0.3, 2.2], [0, 0.3], [0.3, 1.9], [0, 0.5], [0.3, 1.7]),
+        ([0.4, 7.1], [0, 0], [0.4, 7.1], [0, 2.2], [0.4, 4.9]),
+    ],
+)
+def test_directional_battery_reattribution_keeps_same_half_wh_budget(
+    coordinator_factory,
+    charge,
+    original_grid,
+    original_solar,
+    corrected_grid,
+    corrected_solar,
+) -> None:
+    battery = DirectionalBatteryEnergy(
+        coordinator_factory().energy._coerce_lifetime_bucket, None, enabled=True
+    )
+    reported_at = datetime(2023, 11, 14, 10, tzinfo=timezone.utc)
+    start = reported_at.date() - timedelta(days=1)
+    original = {
+        "charge": charge,
+        "grid_battery": original_grid,
+        "solar_battery": original_solar,
+        **dict.fromkeys(("battery_home", "battery_grid", "discharge"), [0, 0]),
+    }
+    published = battery.totals(original, start, reported_at)
+    assert published["solar_battery"][0] > 0
+    assert (
+        battery.totals(
+            {
+                **original,
+                "grid_battery": corrected_grid,
+                "solar_battery": corrected_solar,
+            },
+            start,
+            reported_at + timedelta(minutes=5),
+        )
+        == published
     )
 
 
@@ -728,6 +1230,16 @@ def test_directional_battery_rejects_overflowing_total(coordinator_factory) -> N
         {"size": True},
         {"size": 0},
         {"size": 100},
+        {"first_covered_bucket": True},
+        {"first_covered_bucket": -1},
+        {"first_covered_bucket": 3},
+        {"closed_signature": False},
+        {"closed_signature": "short"},
+        {"recorder_pair_offsets": "charge"},
+        {"recorder_pair_offsets": {"charge": 0}},
+        {"recorder_pair_offsets": {"charge": True, "discharge": 0}},
+        {"recorder_pair_offsets": {"charge": "", "discharge": "0"}},
+        {"recorder_pair_offsets": {"charge": "nan", "discharge": "0"}},
         {"timezone": "Invalid/Timezone"},
         {"untrusted_power_pairs": "charge"},
         {"untrusted_power_pairs": ["unknown"]},
@@ -742,6 +1254,32 @@ def test_directional_battery_rejects_overflowing_total(coordinator_factory) -> N
         {"closed": dict.fromkeys(DIRECTIONAL_BATTERY_ENERGY_FIELDS.values(), 10_000)},
         {"totals": dict.fromkeys(DIRECTIONAL_BATTERY_ENERGY_FIELDS.values(), 0)},
         {"totals": dict.fromkeys(DIRECTIONAL_BATTERY_ENERGY_FIELDS.values(), 10**400)},
+        {
+            "totals": dict.fromkeys(
+                DIRECTIONAL_BATTERY_ENERGY_FIELDS.values(), 10**308
+            ),
+            "recorder_pair_offsets": None,
+        },
+        {"totals": [], "raw_totals": {}},
+        {"totals": {"grid_battery": "2952"}, "raw_totals": {"grid_battery": 2952}},
+        {"totals": {"grid_battery": True}, "raw_totals": {"grid_battery": 2952}},
+        {
+            "recorder_pair_offsets": None,
+            "raw_totals": {
+                "grid_battery": 2953,
+                "solar_battery": 1070,
+                "battery_home": 2200,
+                "battery_grid": 0,
+            },
+        },
+        {
+            "raw_totals": {
+                "grid_battery": 2749,
+                "solar_battery": 1070,
+                "battery_home": 2200,
+                "battery_grid": 0,
+            }
+        },
         [],
     ],
 )
@@ -856,6 +1394,8 @@ async def test_directional_battery_power_storage_failure_preserves_energy(
         "outlier_immediate_reload",
         "outlier_repeated_with_power_off",
         "outlier_advanced_with_power_off",
+        "power_off_closed_revision",
+        "first_power_after_closed_revision",
         "malformed_outlier",
         "unreadable_power_spike",
         "unreadable_power_spike_repeated",
@@ -930,6 +1470,23 @@ async def test_directional_power_respects_a_late_cumulative_history(
             0
         ]
     power_store.async_load.return_value = power_store.async_save.await_args.args[0]
+    if opening in ("power_off_closed_revision", "first_power_after_closed_revision"):
+        manager = new_manager(power=False, existing=True)
+        closed_grid_wh = 2650
+        await refresh(650)
+        cumulative = energy_store.async_save.await_args.args[0]
+        assert cumulative["untrusted_power_pairs"] == ["charge", "discharge"]
+        energy_store.async_load.return_value = cumulative
+        if opening == "first_power_after_closed_revision":
+            power_store.async_load.return_value = None
+        else:
+            closed_grid_wh = 2750
+        manager = new_manager()
+        await refresh(600)
+        assert manager.directional_battery_power.interval is None
+        await refresh(620)
+        assert manager.directional_battery_power.interval.watts["grid_battery"] == 240
+        return
     if opening == "late_site_timezone":
         manager = new_manager(energy=False, existing=True)
         await refresh(850)
@@ -1409,6 +1966,159 @@ async def test_directional_battery_refresh_preserves_aggregates_on_write_failure
     store.async_save.side_effect = None
     await manager._async_refresh_site_energy(force=True)
     assert directions <= manager.site_energy.keys()
+
+
+@pytest.mark.parametrize(
+    "outcome", ["superseded", "cancelled", "transient_failure", "restore_failure"]
+)
+async def test_directional_battery_discards_an_interrupted_initial_save(
+    directional_battery_payload, monkeypatch, caplog, outcome
+) -> None:
+    reported_at = datetime.fromtimestamp(1_700_000_001, timezone.utc)
+    monkeypatch.setattr(energy_mod.dt_util, "utcnow", lambda: reported_at)
+    store = AsyncMock()
+    store.async_load.return_value = None
+    client = SimpleNamespace(
+        lifetime_energy=AsyncMock(return_value=directional_battery_payload)
+    )
+    manager = EnergyManager(
+        client_provider=lambda: client,
+        site_id="site",
+        logger=logging.getLogger(__name__),
+        directional_battery_store=store,
+        directional_battery_power_enabled=True,
+    )
+
+    power = manager.directional_battery_power
+    assert power is not None
+    invalidate = Mock(wraps=power.invalidate)
+    monkeypatch.setattr(power, "invalidate", invalidate)
+
+    async def save(record):
+        store.async_load.return_value = record
+        if outcome == "cancelled":
+            raise asyncio.CancelledError
+        manager._invalidate_site_energy_cache()
+
+    restoring, finish_restore = asyncio.Event(), asyncio.Event()
+
+    async def remove():
+        if outcome == "cancelled":
+            restoring.set()
+            await finish_restore.wait()
+        if outcome == "transient_failure" and store.async_remove.await_count == 1:
+            raise OSError
+        if outcome == "restore_failure":
+            raise OSError
+        store.async_load.return_value = None
+
+    store.async_save.side_effect = save
+    store.async_remove.side_effect = remove
+    if outcome == "cancelled":
+        refresh = asyncio.create_task(manager._async_refresh_site_energy(force=True))
+        try:
+            await asyncio.wait_for(restoring.wait(), 1)
+            invalidate.assert_called_once_with()
+            refresh.cancel()
+            await asyncio.sleep(0)
+            assert not refresh.done()
+        finally:
+            finish_restore.set()
+        with pytest.raises(asyncio.CancelledError):
+            await refresh
+    else:
+        await manager._async_refresh_site_energy(force=True)
+
+    await asyncio.wait_for(manager.async_wait_for_directional_battery_save(), 1)
+    retries = outcome in {"transient_failure", "restore_failure"}
+    assert store.async_remove.await_count == (2 if retries else 1)
+    assert not manager.site_energy.keys() & DIRECTIONAL_BATTERY_ENERGY_FIELDS.keys()
+    if outcome == "restore_failure":
+        assert "Unable to restore unpublished directional battery energy history" in (
+            caplog.messages
+        )
+        store.async_save.side_effect = None
+        directional_battery_payload.update(
+            grid_battery=[None, 2750, 102], charge=[None, 3510, 422]
+        )
+        await manager._async_refresh_site_energy(force=True)
+        assert manager.site_energy["battery_energy_from_grid"].value_kwh == 2.852
+    else:
+        assert await store.async_load() is None
+
+
+async def test_directional_battery_does_not_keep_report_that_expires_during_save(
+    directional_battery_payload,
+    monkeypatch,
+) -> None:
+    now = datetime.fromtimestamp(1_700_000_001, timezone.utc)
+    monkeypatch.setattr(energy_mod.dt_util, "utcnow", lambda: now)
+    store = AsyncMock()
+    store.async_load.return_value = None
+    client = SimpleNamespace(
+        lifetime_energy=AsyncMock(return_value=directional_battery_payload)
+    )
+    manager = EnergyManager(
+        client_provider=lambda: client,
+        site_id="site",
+        logger=logging.getLogger(__name__),
+        directional_battery_store=store,
+    )
+    await manager._async_refresh_site_energy(force=True)
+    before = store.async_save.await_args.args[0]
+
+    async def move_clock_during_save(record):
+        nonlocal now
+        if record["totals"]["grid_battery"] == 3250:
+            now += timedelta(seconds=2)
+
+    store.async_save.side_effect = move_clock_during_save
+    source = now + timedelta(minutes=5)
+    now = source + timedelta(minutes=29, seconds=59)
+    directional_battery_payload.update(
+        last_report_date=source.timestamp(),
+        grid_battery=[None, 2750, 500],
+        charge=[None, 3510, 820],
+    )
+    await manager._async_refresh_site_energy(force=True)
+    assert not manager.site_energy.keys() & DIRECTIONAL_BATTERY_ENERGY_FIELDS.keys()
+    assert store.async_save.await_args.args[0] == before
+
+    directional_battery_payload.update(
+        last_report_date=now.timestamp(),
+        grid_battery=[None, 2750, 300],
+        charge=[None, 3510, 620],
+    )
+    await manager._async_refresh_site_energy(force=True)
+    assert manager.site_energy["battery_energy_from_grid"].value_kwh == 3.05
+
+
+async def test_directional_power_only_cancel_does_not_restore_energy_history(
+    directional_battery_payload, monkeypatch
+) -> None:
+    reported_at = datetime.fromtimestamp(1_700_000_001, timezone.utc)
+    monkeypatch.setattr(energy_mod.dt_util, "utcnow", lambda: reported_at)
+    client = SimpleNamespace(
+        lifetime_energy=AsyncMock(return_value=directional_battery_payload)
+    )
+    manager = EnergyManager(
+        client_provider=lambda: client,
+        site_id="site",
+        logger=logging.getLogger(__name__),
+        directional_battery_enabled=False,
+        directional_battery_power_enabled=True,
+    )
+    save = AsyncMock(side_effect=asyncio.CancelledError)
+    restore = AsyncMock()
+    monkeypatch.setattr(manager._directional_battery, "async_save_power", save)
+    monkeypatch.setattr(
+        manager._directional_battery, "async_restore_energy_save", restore
+    )
+    with pytest.raises(asyncio.CancelledError):
+        await manager._async_refresh_site_energy(force=True)
+    save.assert_awaited_once()
+    restore.assert_not_awaited()
+    await asyncio.wait_for(manager.async_wait_for_directional_battery_save(), 1)
 
 
 def test_site_energy_aggregation_with_fallbacks(coordinator_factory) -> None:

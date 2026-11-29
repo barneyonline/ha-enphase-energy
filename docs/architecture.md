@@ -674,13 +674,19 @@ valid `total_increasing` states.
 
 Directional battery energy uses the four reported lifetime Wh arrays as one
 set. Positive directional readings require corroborating charge or discharge
-in the same bucket. The integration saves the closed-bucket sums and the last
-accepted totals before publishing the group. A change to closed energy or a
-decrease in an already counted direction makes the group unavailable until a
-consistent response arrives. The same applies if existing directional entities
-lose the stored baseline, since reinitializing them could add old energy to
-Recorder. The site-scoped baseline survives removal and re-addition because
-Recorder also retains its statistics. The IQ Battery sensors retain Wh precision.
+in the same bucket. The integration saves the covered range, closed-bucket
+sums, raw totals, and any held published totals before publishing the group.
+Advancing, consistent Enphase reports can revise previously counted energy.
+Each direction holds its published total until the corrected raw totals catch
+up. Recorder counts energy above the last published charge or discharge pair
+total, using Enphase's directional sums at whole-Wh precision. Reattributing
+energy within a pair adds no new energy. The group stays unavailable for
+inconsistent reports or loss of the baseline for existing entities.
+After an upgrade from a checkpoint that lacks bucket coverage, a report that
+omits old days and changes their recorded totals requires a complete report
+before the integration can verify the change.
+The site-scoped baseline survives removal and re-addition because Recorder
+also retains its statistics.
 The Device Features option controls whether the platform adds the sensors.
 Home Assistant retains the registry entries and their original enablement settings.
 

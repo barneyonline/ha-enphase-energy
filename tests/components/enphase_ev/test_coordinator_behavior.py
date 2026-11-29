@@ -7829,6 +7829,38 @@ async def test_live_scheduler_option_preserves_concurrent_telemetry(
 
 
 @pytest.mark.asyncio
+async def test_directional_publication_waits_for_initial_coordinator_data(
+    coordinator_factory,
+) -> None:
+    coord = coordinator_factory()
+    coord.data = None
+    revisions = dict(coord._runtime_publication_revisions)
+    coord._publish_directional_battery_energy()
+    assert coord.data is None
+    assert coord._runtime_publication_revisions == revisions
+
+
+@pytest.mark.asyncio
+async def test_directional_energy_activity_rechecks_completed_unload(
+    hass, coordinator_factory, monkeypatch
+) -> None:
+    entry = MockConfigEntry(domain=DOMAIN, data={})
+    entry.add_to_hass(hass)
+    coord = coordinator_factory()
+    coord.config_entry = entry
+    coord.last_update_success = True
+    monkeypatch.setattr(
+        "custom_components.enphase_ev.coordinator.site_battery_device_available",
+        lambda _coord: True,
+    )
+    unload = asyncio.create_task(asyncio.sleep(0, result=True))
+    entry.runtime_data = SimpleNamespace(unload_task=unload)
+    assert not coord._directional_battery_energy_active()
+    await unload
+    assert coord._directional_battery_energy_active()
+
+
+@pytest.mark.asyncio
 async def test_stopped_runtime_rejects_publication_refresh_and_new_tasks(
     coordinator_factory,
 ) -> None:

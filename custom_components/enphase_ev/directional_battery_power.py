@@ -191,11 +191,12 @@ class DirectionalBatteryPower:
     def implausible_cumulative_pairs(
         self,
         cumulative: DirectionalBatteryRecovery,
-        totals: dict[str, tuple[float, int]],
     ) -> frozenset[str]:
         """Check a cumulative floor whose raw power report was unusable."""
         if self._recovery_scope != (cumulative.source, cumulative.bucket_count):
             return frozenset()
+        totals = cumulative.lifetime_totals_wh
+        assert totals is not None
         rejected = set()
         for aggregate, fields in _AGGREGATE_PAIRS.items():
             reference = self._recovery_references.get(aggregate)
@@ -265,7 +266,7 @@ class DirectionalBatteryPower:
         self._observe(
             _Report(source, reported_at, bucket_count, wh),
             received_at,
-            totals,
+            {field: total for field, (total, _count) in totals.items()},
             startup,
             source_signature,
         )
@@ -274,7 +275,7 @@ class DirectionalBatteryPower:
         self,
         report: _Report,
         received_at: datetime,
-        totals: dict[str, tuple[float, int]],
+        totals: Mapping[str, float],
         startup: DirectionalBatteryRecovery | None,
         source_signature: str | None,
     ) -> None:
@@ -347,7 +348,7 @@ class DirectionalBatteryPower:
             or (
                 not result.confirmed_extreme
                 and not site_power_sample_is_plausible(
-                    watts[field], deltas[field] / 1000.0, (totals[field][0] / 1000.0,)
+                    watts[field], deltas[field] / 1000.0, (totals[field] / 1000.0,)
                 )
             )
             for field, result in validation.items()
@@ -396,7 +397,7 @@ class DirectionalBatteryPower:
     def _track_recovery(
         self,
         report: _Report,
-        totals: dict[str, tuple[float, int]],
+        totals: Mapping[str, float],
     ) -> None:
         for aggregate, fields in _AGGREGATE_PAIRS.items():
             reference = self._recovery_references.get(aggregate)
@@ -446,7 +447,7 @@ def _pair_reference(
 def _advance_pair_reference(
     reference: DirectionalBatteryPairReference,
     report: _Report,
-    totals: dict[str, tuple[float, int]],
+    totals: Mapping[str, float],
     aggregate: str,
     fields: tuple[str, str],
     minimum_window_seconds: float,
@@ -490,7 +491,7 @@ def _advance_pair_reference(
 def _confirm_pair_revision(
     reference: DirectionalBatteryPairReference,
     report: _Report,
-    totals: dict[str, tuple[float, int]],
+    totals: Mapping[str, float],
     aggregate: str,
     fields: tuple[str, str],
     confirmed: set[str],
@@ -521,11 +522,11 @@ def _pair_deltas_reconcile(
     deltas: Mapping[str, float], aggregate: str, fields: tuple[str, str]
 ) -> bool:
     direct = deltas[aggregate]
-    paired = sum(deltas[field] for field in fields)
+    left, right = deltas[fields[0]], deltas[fields[1]]
     return (
         direct >= 0
-        and (direct == 0) == (paired == 0)
-        and _pairs_reconcile(direct, paired)
+        and (direct == 0) == (left + right == 0)
+        and _pairs_reconcile(direct, left, right)
     )
 
 
@@ -547,9 +548,9 @@ def _counter_advances_are_plausible(
     deltas: Mapping[str, float],
     elapsed: float,
     fields: tuple[str, str],
-    totals: dict[str, tuple[float, int]],
+    totals: Mapping[str, float],
 ) -> bool:
     return all(
-        energy_advance_is_plausible(max(0.0, deltas[field]), elapsed, totals[field][0])
+        energy_advance_is_plausible(max(0.0, deltas[field]), elapsed, totals[field])
         for field in fields
     )
