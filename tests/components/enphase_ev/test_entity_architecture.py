@@ -136,17 +136,33 @@ async def test_site_energy_recorder_preserves_restored_total(
 
 
 @pytest.mark.parametrize(
-    ("original", "corrected", "recovered"),
+    ("original", "corrected", "recovered", "correction_state", "final_state"),
     [
-        ([5500], [5000], [5600]),
-        ([5500], [100], [5600]),
-        ([None, 5500], [3000, 5500], [None, 5600]),
-        ([3000, 2500], [3100, 2500], [3000, 2600]),
+        ([5500], [5495], [5600], "5.5", "5.6"),
+        ([5500], [100], [5600], "5.5", "5.6"),
+        ([5500], [0], [5600], "5.5", "5.6"),
+        ([3000, 2500], [300, 2500], [300, 5300], "5.5", "5.6"),
+        ([None, 5500], [3000, 5500], [3000, 5600], "8.5", "8.6"),
+        ([3000, 2500], [3100, 2500], [3000, 2600], "5.6", "5.6"),
     ],
-    ids=["shallow-correction", "large-correction", "backfill", "closed-correction"],
+    ids=[
+        "small-correction",
+        "large-correction",
+        "all-zero-correction",
+        "large-downward-closed-correction",
+        "backfill",
+        "upward-closed-correction",
+    ],
 )
-async def test_directional_battery_does_not_record_source_corrections(
-    hass, coordinator_factory, monkeypatch, original, corrected, recovered
+async def test_directional_battery_records_only_increases_above_published_total(
+    hass,
+    coordinator_factory,
+    monkeypatch,
+    original,
+    corrected,
+    recovered,
+    correction_state,
+    final_state,
 ):
     client = SimpleNamespace(lifetime_energy=AsyncMock())
     coord = coordinator_factory(serials=[], client=client)
@@ -184,14 +200,70 @@ async def test_directional_battery_does_not_record_source_corrections(
         )
     assert [state.state for state in history] == [
         "5.5",
-        STATE_UNAVAILABLE,
-        STATE_UNAVAILABLE,
-        "5.6",
+        correction_state,
+        correction_state,
+        final_state,
     ]
     assert _compile_energy_sum(
         hass, monkeypatch, history, start, baseline=5.5
-    ) == pytest.approx(42.1)
+    ) == pytest.approx(42.0 + float(final_state) - 5.5)
     assert "sensor.site_energy" not in hass.data.get(sensor_recorder.SEEN_DIP, set())
+
+
+@pytest.mark.parametrize(
+    ("original", "corrected", "recovered", "expected"),
+    [
+        ((4.5, 10.2), (4.7, 10.0), (6.7, 10.0), (0.004, 0.010)),
+        ((1000.4, 2000.4), (999.9, 2001.1), (1001.9, 2001.1), (1.0, 2.0)),
+    ],
+)
+async def test_directional_battery_records_fractional_reattribution_at_sensor_precision(
+    hass, coordinator_factory, monkeypatch, original, corrected, recovered, expected
+):
+    client = SimpleNamespace(lifetime_energy=AsyncMock())
+    coord = coordinator_factory(serials=[], client=client)
+    coord.last_update_success = True
+    entities = (
+        EnphaseDirectionalBatteryEnergySensor(coord, "battery_energy_from_grid"),
+        EnphaseDirectionalBatteryEnergySensor(coord, "battery_energy_from_solar"),
+    )
+    start = (dt_util.utcnow() - timedelta(minutes=1)).replace(second=0, microsecond=0)
+    histories = ([], [])
+    for index, (grid, solar) in enumerate((original, corrected, corrected, recovered)):
+        timestamp = start + timedelta(seconds=index)
+        client.lifetime_energy.return_value = {
+            "start_date": start.date().isoformat(),
+            "last_report_date": timestamp.timestamp(),
+            "grid_battery": [grid],
+            "solar_battery": [solar],
+            "battery_home": [0],
+            "battery_grid": [0],
+            "charge": [grid + solar],
+            "discharge": [0],
+        }
+        await coord.energy._async_refresh_site_energy(force=True)
+        for entity, history in zip(entities, histories, strict=True):
+            assert entity.available
+            history.append(
+                State(
+                    "sensor.site_energy",
+                    str(entity.native_value),
+                    {
+                        "state_class": entity.state_class,
+                        "device_class": entity.device_class,
+                        "unit_of_measurement": entity.native_unit_of_measurement,
+                        **entity.extra_state_attributes,
+                    },
+                    last_changed=timestamp,
+                )
+            )
+    for history, baseline, advance in zip(histories, expected, (0.002, 0), strict=True):
+        assert [float(state.state) for state in history] == pytest.approx(
+            [baseline, baseline, baseline, baseline + advance]
+        )
+        assert _compile_energy_sum(
+            hass, monkeypatch, history, start, baseline=baseline
+        ) == pytest.approx(42 + advance)
 
 
 async def test_directional_battery_expires_without_another_poll(
