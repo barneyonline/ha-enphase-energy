@@ -6690,6 +6690,11 @@ class EnphaseCoordinator(
         return getattr(self, "_battery_pending_profile", None) is not None
 
     @property
+    def battery_reserve_acknowledgement_supersedes_backend_pending(self) -> bool:
+        """Whether the backend pending flag was observed before the reserve reply."""
+        return self.battery_runtime.reserve_acknowledgement_supersedes_backend_pending
+
+    @property
     def battery_pending_requested_at(self) -> datetime | None:
         return getattr(self, "_battery_pending_requested_at", None)
 
@@ -6718,6 +6723,7 @@ class EnphaseCoordinator(
         return (
             getattr(self, "_battery_pending_reserve", None)
             if getattr(self, "_battery_pending_reserve", None) is not None
+            and self.battery_runtime.pending_reserve_mqtt_outcome is None
             else self.battery_effective_backup_percentage
         )
 

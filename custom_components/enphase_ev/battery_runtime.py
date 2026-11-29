@@ -8,7 +8,7 @@ import logging
 import math
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime, time as dt_time, timedelta
 from datetime import timezone as _tz
@@ -27,8 +27,8 @@ from .api_client.battery_surface import (
     extract_battery_settings_reserve_context,
     normalize_battery_profile_key,
 )
-from .api_client.common import guarded_read_scope
-from .api_client.errors import EnlightenReadSuperseded
+from .api_client.common import BatteryReserveWriteOutcome, guarded_read_scope
+from .api_client.errors import EnlightenReadSuperseded, Unauthorized
 from .battery_profile_mismatch import BatteryProfileMismatch
 from .battery_schedule_editor import (
     BatteryScheduleRecord,
@@ -53,7 +53,12 @@ from .battery_runtime_dry_contact import (
     parse_dry_contact_settings_payload,
 )
 from .ev_battery_preferences import EVBatteryPreferences
-from .control_updates import control_readback, current_control_value, tracked_control
+from .control_updates import (
+    ControlUpdate,
+    control_readback,
+    current_control_value,
+    tracked_control,
+)
 from .const import (
     BATTERY_BACKUP_HISTORY_CACHE_TTL,
     BATTERY_BACKUP_HISTORY_FAILURE_CACHE_TTL,
@@ -132,11 +137,26 @@ class _RepairProfileStage:
     read: tuple[float, int, object] | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class _ReserveDispatchTime:
+    utc: datetime
+    monotonic: float
+
+
+@dataclass(frozen=True, slots=True)
+class _ReserveProfileObservation:
+    reserve: int
+    subtype: str | None
+    observed_mono: float
+
+
 @dataclass(slots=True)
 class _PendingReserveReadback:
     expected_subtype: str | None
     observed_subtype: str | None
     require_explicit_subtype: bool = False
+    mqtt_outcome: BatteryReserveWriteOutcome | None = None
+    last_profile_read: _ReserveProfileObservation | None = None
 
 
 @dataclass(slots=True)
@@ -183,6 +203,10 @@ class BatteryRuntime:
         self.profile_mismatch = BatteryProfileMismatch(self)
         self.storm_guard_stuck_profile = StormGuardStuckProfile(self)
         self._pending_reserve_readback: _PendingReserveReadback | None = None
+        self._reserve_confirmation: asyncio.Task[BatteryReserveWriteOutcome] | None = (
+            None
+        )
+        self._reserve_acknowledgement_supersedes_backend_pending = False
         self._reserve_profile_readback: _ReserveProfileReadback | None = None
         self._reserve_profile_lock: bool | None = None
         self._reserve_profile_rbd_locked = False
@@ -747,6 +771,8 @@ class BatteryRuntime:
         self, *, clear_optimistic: bool = True, clear_backend_pending: bool = True
     ) -> None:
         state = self.battery_state
+        self._cancel_reserve_confirmation()
+        self._reserve_acknowledgement_supersedes_backend_pending = False
         self._pending_reserve_readback = None
         state._battery_pending_profile = None
         state._battery_pending_reserve = None
@@ -761,6 +787,35 @@ class BatteryRuntime:
         if clear_optimistic:
             self.clear_battery_optimistic_profile()
         self._sync_battery_profile_pending_issue()
+
+    @property
+    def pending_reserve_mqtt_outcome(self) -> BatteryReserveWriteOutcome | None:
+        """Return the response-stream outcome for the current reserve request."""
+        pending = self._pending_reserve_readback
+        return pending.mqtt_outcome if pending else None
+
+    @property
+    def reserve_mqtt_confirmation_pending(self) -> bool:
+        """Whether the current reserve write is waiting for its MQTT response."""
+        return (
+            self.pending_reserve_mqtt_outcome
+            is BatteryReserveWriteOutcome.AWAITING_RESPONSE
+        )
+
+    @property
+    def reserve_request_rejected(self) -> bool:
+        """Return whether Enphase explicitly rejected the pending reserve request."""
+        return self.pending_reserve_mqtt_outcome is BatteryReserveWriteOutcome.REJECTED
+
+    @property
+    def reserve_acknowledgement_supersedes_backend_pending(self) -> bool:
+        """Whether the last backend pending sample predates acknowledgement."""
+        return self._reserve_acknowledgement_supersedes_backend_pending
+
+    def _cancel_reserve_confirmation(self) -> None:
+        if self._reserve_confirmation is not None:
+            self._reserve_confirmation.cancel()
+            self._reserve_confirmation = None
 
     def clear_battery_optimistic_profile(self) -> None:
         state = self.battery_state
@@ -838,9 +893,14 @@ class BatteryRuntime:
         ):
             self.clear_battery_optimistic_profile()
 
-    def _profile_authoritative_read_is_fresh(self) -> bool:
-        state = self.battery_state
-        last_seen = getattr(state, "_battery_profile_authoritative_seen_mono", None)
+    def _profile_authoritative_read_is_fresh(
+        self, *, observed_mono: float | None = None
+    ) -> bool:
+        last_seen = observed_mono
+        if last_seen is None:
+            last_seen = getattr(
+                self.battery_state, "_battery_profile_authoritative_seen_mono", None
+            )
         if last_seen is None:
             return False
         try:
@@ -879,9 +939,9 @@ class BatteryRuntime:
         if not self._pending_requires_authoritative_confirmation():
             return True
         state = self.battery_state
-        if (
-            self._pending_reserve_readback is not None
-            and profile_reserve != state._battery_pending_reserve
+        if self._pending_reserve_readback is not None and (
+            self.reserve_mqtt_confirmation_pending
+            or profile_reserve != state._battery_pending_reserve
         ):
             return False
         pending_profile = getattr(state, "_battery_pending_profile", None)
@@ -982,18 +1042,20 @@ class BatteryRuntime:
         require_reserve_readback: bool = False,
         reserve_observed_subtype: str | None = None,
         require_explicit_reserve_subtype: bool = False,
+        mqtt_outcome: BatteryReserveWriteOutcome | None = None,
+        dispatched_at: _ReserveDispatchTime | None = None,
     ) -> None:
         coord = self.coordinator
         state = self.battery_state
-        # A response requested before this accepted write cannot confirm it or
-        # replace newer readback, even after local pending state has cleared.
-        state._battery_profile_read_generation = (
-            getattr(state, "_battery_profile_read_generation", 0) + 1
-        )
-        self.profile_mismatch.invalidate()
+        self._cancel_reserve_confirmation()
+        self._reserve_acknowledgement_supersedes_backend_pending = False
+        self._invalidate_battery_profile_reads()
         self._pending_reserve_readback = (
             _PendingReserveReadback(
-                sub_type, reserve_observed_subtype, require_explicit_reserve_subtype
+                sub_type,
+                reserve_observed_subtype,
+                require_explicit_reserve_subtype,
+                mqtt_outcome,
             )
             if require_reserve_readback
             else None
@@ -1003,15 +1065,29 @@ class BatteryRuntime:
         state._battery_pending_sub_type = self._normalize_pending_sub_type(
             coord, profile, sub_type
         )
-        state._battery_pending_requested_at = dt_util.utcnow()
-        state._battery_pending_requested_mono = time.monotonic()
+        started = dispatched_at or _ReserveDispatchTime(
+            dt_util.utcnow(), time.monotonic()
+        )
+        state._battery_pending_requested_at = started.utc
+        state._battery_pending_requested_mono = started.monotonic
         state._battery_pending_require_exact_settings = bool(require_exact_settings)
         state._battery_pending_authoritative_confirmation_required = True
         state._battery_backend_profile_update_pending = None
         state._battery_backend_not_pending_observed_at = None
-        self.set_battery_optimistic_profile(profile, reserve, sub_type)
+        if mqtt_outcome is None:
+            self.set_battery_optimistic_profile(profile, reserve, sub_type)
+        else:
+            self.clear_battery_optimistic_profile()
         self._sync_battery_profile_pending_issue()
         coord.publish_runtime_state_update("system_profile")
+
+    def _invalidate_battery_profile_reads(self) -> None:
+        # Reads started before this accepted write cannot replace newer readback.
+        state = self.battery_state
+        state._battery_profile_read_generation = (
+            getattr(state, "_battery_profile_read_generation", 0) + 1
+        )
+        self.profile_mismatch.invalidate()
 
     @property
     def profile_readback_fast(self) -> bool:
@@ -1340,6 +1416,9 @@ class BatteryRuntime:
         backend_pending = self._coerce_optional_bool(value)
         if backend_pending is not None:
             state._battery_backend_profile_update_pending = backend_pending
+            if self._reserve_acknowledgement_supersedes_backend_pending:
+                self._reserve_acknowledgement_supersedes_backend_pending = False
+                self.coordinator.publish_runtime_state_update("battery_reserve")
         if backend_pending is None:
             return
         if backend_pending:
@@ -3161,9 +3240,12 @@ class BatteryRuntime:
         profile: str,
         reserve: int,
         require_exact_pending_match: bool = True,
+        update: ControlUpdate | None = None,
     ) -> None:
         coord = self.coordinator
         state = self.battery_state
+        controls = coord.control_updates
+        control_key = ("battery_reserve", None)
         normalized_profile = self.normalize_battery_profile_key(profile)
         if not normalized_profile:
             self._raise_validation(
@@ -3178,6 +3260,14 @@ class BatteryRuntime:
         started_locked = self.ai_reserve_schedule_locked()
         protected = started_locked and require_exact_pending_match
         written_profile: tuple[object, object] | None = None
+        dispatched_at: _ReserveDispatchTime | None = None
+
+        def note_dispatch() -> None:
+            nonlocal dispatched_at
+            dispatched_at = _ReserveDispatchTime(dt_util.utcnow(), time.monotonic())
+            state._battery_profile_last_write_mono = dispatched_at.monotonic
+            state._battery_settings_last_write_mono = dispatched_at.monotonic
+            self._last_reserve_write_mono = dispatched_at.monotonic
 
         def record_written_profile(profile: object, subtype: object) -> None:
             nonlocal written_profile
@@ -3185,87 +3275,188 @@ class BatteryRuntime:
 
         await self.async_assert_battery_profile_write_allowed()
         self.assert_battery_settings_write_allowed()
-        async with state._battery_profile_write_lock:
-            async with state._battery_settings_write_lock:
-                # Snapshot the configured profile at dispatch. Live
-                # telemetry can still be on a different mode.
-                pending_profile = (
-                    state._battery_profile if require_exact_pending_match else None
-                ) or normalized_profile
-                observed_subtype_at_dispatch = None
-                if require_exact_pending_match:
-                    observed_subtype_at_dispatch = (
-                        self._reserve_profile_subtype
-                        if protected
-                        else self._configured_reserve_subtype(pending_profile)
+        async with AsyncExitStack() as stream:
+            async with state._battery_profile_write_lock:
+                async with state._battery_settings_write_lock:
+                    # Snapshot the configured profile at dispatch. Live
+                    # telemetry can still be on a different mode.
+                    pending_profile = (
+                        state._battery_profile if require_exact_pending_match else None
+                    ) or normalized_profile
+                    observed_subtype_at_dispatch = None
+                    if require_exact_pending_match:
+                        observed_subtype_at_dispatch = (
+                            self._reserve_profile_subtype
+                            if protected
+                            else self._configured_reserve_subtype(pending_profile)
+                        )
+                        normalized_sub_type = self._expected_reserve_subtype(
+                            pending_profile, observed_subtype_at_dispatch
+                        )
+                    else:
+                        normalized_sub_type = self.target_operation_mode_sub_type(
+                            pending_profile
+                        )
+                    write_settings = coord.client.set_battery_settings_compat
+                    if require_exact_pending_match:
+                        validate_payload = partial(
+                            self._validate_ai_reserve_payload,
+                            started_locked=started_locked,
+                            expected_subtype=self._reserve_profile_subtype,
+                        )
+                        validate_payload(payload)
+                        write_settings = partial(
+                            write_settings, validate_payload=validate_payload
+                        )
+                    if protected:
+                        write_settings = partial(
+                            write_settings, partial_payload_only=True
+                        )
+                    use_mqtt_confirmation = (
+                        require_exact_pending_match
+                        and not protected
+                        and state._battery_supports_mqtt is True
+                        and controls is not None
                     )
-                    normalized_sub_type = self._expected_reserve_subtype(
-                        pending_profile, observed_subtype_at_dispatch
-                    )
-                else:
-                    normalized_sub_type = self.target_operation_mode_sub_type(
-                        pending_profile
-                    )
-                write_settings = coord.client.set_battery_settings_compat
-                if require_exact_pending_match:
-                    validate_payload = partial(
-                        self._validate_ai_reserve_payload,
-                        started_locked=started_locked,
-                        expected_subtype=self._reserve_profile_subtype,
-                    )
-                    validate_payload(payload)
-                    write_settings = partial(
-                        write_settings, validate_payload=validate_payload
-                    )
-                if protected:
-                    write_settings = partial(write_settings, partial_payload_only=True)
-                state._battery_profile_last_write_mono = time.monotonic()
-                state._battery_settings_last_write_mono = (
-                    state._battery_profile_last_write_mono
-                )
-                self._last_reserve_write_mono = state._battery_settings_last_write_mono
-                self._reserve_write_in_flight = require_exact_pending_match
-                try:
-                    await write_settings(
-                        payload,
-                        merged_payload=not protected,
-                        strip_devices=True,
-                        on_accepted_profile=(
-                            record_written_profile
-                            if require_exact_pending_match
-                            else None
-                        ),
-                    )
-                except aiohttp.ClientResponseError as err:
-                    if err.status == HTTPStatus.FORBIDDEN:
-                        owner = coord.battery_user_is_owner
-                        installer = coord.battery_user_is_installer
-                        if owner is False and installer is False:
-                            self._raise_validation(
-                                "battery_profile_update_not_permitted",
-                                message=(
-                                    "Battery profile updates are not permitted for this "
-                                    "account."
+                    if not use_mqtt_confirmation:
+                        written_at = time.monotonic()
+                        state._battery_profile_last_write_mono = written_at
+                        state._battery_settings_last_write_mono = written_at
+                        self._last_reserve_write_mono = written_at
+                    self._reserve_write_in_flight = require_exact_pending_match
+                    confirmation: (
+                        tuple[
+                            asyncio.Task[BatteryReserveWriteOutcome],
+                            asyncio.CancelledError | None,
+                        ]
+                        | None
+                    ) = None
+                    try:
+                        if use_mqtt_confirmation:
+
+                            def validate_mqtt_payload(
+                                body: Mapping[str, object],
+                            ) -> None:
+                                if update is not None and not controls.is_submitting(
+                                    control_key, update
+                                ):
+                                    self._raise_validation(
+                                        "battery_reserve_unavailable",
+                                        message="Battery reserve is unavailable.",
+                                    )
+                                self._assert_battery_profile_feature_writable(
+                                    "Battery reserve is unavailable.",
+                                    unavailable_key="battery_reserve_unavailable",
+                                )
+                                if (
+                                    state._battery_supports_mqtt is not True
+                                    or not coord.battery_write_access_confirmed
+                                    or not coord.battery_reserve_editable
+                                    or state._battery_profile != pending_profile
+                                    or self.normalize_battery_reserve_for_profile(
+                                        pending_profile,
+                                        normalized_reserve,
+                                        for_reserve_edit=True,
+                                    )
+                                    != normalized_reserve
+                                ):
+                                    self._raise_validation(
+                                        "battery_reserve_unavailable",
+                                        message="Battery reserve is unavailable.",
+                                    )
+                                validate_payload(body)
+
+                            confirmation = await stream.enter_async_context(
+                                self._mqtt_reserve_confirmation(
+                                    profile=pending_profile,
+                                    reserve=normalized_reserve,
+                                    validate_payload=validate_mqtt_payload,
+                                    on_dispatched=note_dispatch,
+                                )
+                            )
+                        else:
+                            await write_settings(
+                                payload,
+                                merged_payload=not protected,
+                                strip_devices=True,
+                                on_accepted_profile=(
+                                    record_written_profile
+                                    if require_exact_pending_match
+                                    else None
                                 ),
                             )
-                        self._raise_validation(
-                            "battery_profile_update_forbidden",
-                            message=(
-                                "Battery profile update was rejected by Enphase "
-                                "(HTTP 403 Forbidden)."
-                            ),
+                    except asyncio.CancelledError:
+                        if (
+                            dispatched_at is not None
+                            and coord.runtime_active
+                            and (
+                                update is None
+                                or controls.is_submitting(control_key, update)
+                            )
+                        ):
+                            controls.invalidate_observations("battery_reserve")
+                            self.set_battery_pending(
+                                profile=pending_profile,
+                                reserve=normalized_reserve,
+                                sub_type=normalized_sub_type,
+                                require_reserve_readback=True,
+                                reserve_observed_subtype=observed_subtype_at_dispatch,
+                                mqtt_outcome=BatteryReserveWriteOutcome.NEEDS_READBACK,
+                                dispatched_at=dispatched_at,
+                            )
+                            if update is not None:
+                                controls.finish(control_key, update)
+                            self._kick_reserve_readback()
+                        raise
+                    except (aiohttp.ClientResponseError, Unauthorized) as err:
+                        status = (
+                            err.status
+                            if isinstance(err, aiohttp.ClientResponseError)
+                            else HTTPStatus.UNAUTHORIZED
                         )
-                    if err.status == HTTPStatus.UNAUTHORIZED:
-                        self._raise_validation(
-                            "battery_profile_update_unauthorized",
-                            message=(
-                                "Battery profile update could not be authenticated. "
-                                "Reauthenticate and try again."
-                            ),
-                        )
-                    raise
-                finally:
-                    self._reserve_write_in_flight = False
+                        if status == HTTPStatus.FORBIDDEN:
+                            owner = coord.battery_user_is_owner
+                            installer = coord.battery_user_is_installer
+                            if owner is False and installer is False:
+                                self._raise_validation(
+                                    "battery_profile_update_not_permitted",
+                                    message=(
+                                        "Battery profile updates are not permitted for this "
+                                        "account."
+                                    ),
+                                )
+                            self._raise_validation(
+                                "battery_profile_update_forbidden",
+                                message=(
+                                    "Battery profile update was rejected by Enphase "
+                                    "(HTTP 403 Forbidden)."
+                                ),
+                            )
+                        if status == HTTPStatus.UNAUTHORIZED:
+                            self._raise_validation(
+                                "battery_profile_update_unauthorized",
+                                message=(
+                                    "Battery profile update could not be authenticated. "
+                                    "Reauthenticate and try again."
+                                ),
+                            )
+                        raise
+                    finally:
+                        self._reserve_write_in_flight = False
+            if confirmation is not None:
+                task, caller_cancellation = confirmation
+                await self._complete_mqtt_reserve_write(
+                    task,
+                    profile=pending_profile,
+                    reserve=normalized_reserve,
+                    readback=_PendingReserveReadback(
+                        normalized_sub_type, observed_subtype_at_dispatch
+                    ),
+                    update=update,
+                    dispatched_at=dispatched_at,
+                    caller_cancellation=caller_cancellation,
+                )
+                return
         if (
             not protected
             and observed_subtype_at_dispatch is not None
@@ -3290,7 +3481,6 @@ class BatteryRuntime:
                 accepted_subtype = self._reserve_observed_subtype(sent_subtype)
                 if accepted_subtype is not None:
                     normalized_sub_type = accepted_subtype
-        controls = getattr(coord, "control_updates", None)
         if controls is not None:
             controls.invalidate_observations("battery_reserve")
         self.parse_battery_settings_payload(
@@ -3310,10 +3500,178 @@ class BatteryRuntime:
             ),
             require_explicit_reserve_subtype=protected,
         )
+        self._kick_reserve_readback()
+        await coord.async_request_refresh()
+
+    @asynccontextmanager
+    async def _mqtt_reserve_confirmation(
+        self,
+        *,
+        profile: str,
+        reserve: int,
+        validate_payload: Callable[[Mapping[str, object]], None],
+        on_dispatched: Callable[[], None],
+    ) -> AsyncIterator[
+        tuple[asyncio.Task[BatteryReserveWriteOutcome], asyncio.CancelledError | None]
+    ]:
+        submitted = asyncio.Event()
+
+        task = asyncio.create_task(
+            self.coordinator.client.set_battery_reserve_confirmed(
+                profile=profile,
+                battery_backup_percentage=reserve,
+                validate_payload=validate_payload,
+                on_submitted=submitted.set,
+                on_dispatched=on_dispatched,
+            )
+        )
+        # Even a task cancelled before its first step must wake the submitter.
+        task.add_done_callback(lambda _task: submitted.set())
+        self.coordinator.track_entry_background_task(task)
+        try:
+            caller_cancellation: asyncio.CancelledError | None = None
+            try:
+                await submitted.wait()
+            except asyncio.CancelledError as err:
+                if self._completed_reserve_outcome(task) is None:
+                    raise
+                caller_cancellation = err
+            if task.done():
+                task.result()
+            yield task, caller_cancellation
+        finally:
+            if not task.done():
+                task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    @staticmethod
+    def _completed_reserve_outcome(
+        task: asyncio.Task[BatteryReserveWriteOutcome],
+    ) -> BatteryReserveWriteOutcome | None:
+        if task.done() and not task.cancelled() and task.exception() is None:
+            return task.result()
+        return None
+
+    async def _complete_mqtt_reserve_write(
+        self,
+        confirmation: asyncio.Task[BatteryReserveWriteOutcome],
+        *,
+        profile: str,
+        reserve: int,
+        readback: _PendingReserveReadback,
+        update: ControlUpdate | None,
+        dispatched_at: _ReserveDispatchTime | None,
+        caller_cancellation: asyncio.CancelledError | None,
+    ) -> None:
+        coord = self.coordinator
+        controls = coord.control_updates
+        key = ("battery_reserve", None)
+        if update is not None and not controls.is_submitting(key, update):
+            if caller_cancellation is not None:
+                raise caller_cancellation
+            return
+
+        def set_pending(outcome: BatteryReserveWriteOutcome) -> None:
+            self.set_battery_pending(
+                profile=profile,
+                reserve=reserve,
+                sub_type=readback.expected_subtype,
+                require_reserve_readback=True,
+                reserve_observed_subtype=readback.observed_subtype,
+                mqtt_outcome=outcome,
+                dispatched_at=dispatched_at,
+            )
+
+        controls.invalidate_observations("battery_reserve")
+        pending: _PendingReserveReadback | None = None
+        if not confirmation.done():
+            set_pending(BatteryReserveWriteOutcome.AWAITING_RESPONSE)
+            pending = self._pending_reserve_readback
+            self._reserve_confirmation = confirmation
+            self._kick_reserve_readback()
+        try:
+            # Preserve the local recovery window when the broker ticket outlives it.
+            started = dispatched_at.monotonic if dispatched_at else time.monotonic()
+            remaining = BATTERY_PROFILE_PENDING_TIMEOUT_S - (time.monotonic() - started)
+            async with asyncio.timeout(max(0, remaining)):
+                outcome = await confirmation
+        except TimeoutError:
+            outcome = BatteryReserveWriteOutcome.NEEDS_READBACK
+        except asyncio.CancelledError as err:
+            current = asyncio.current_task()
+            if current is None or not current.cancelling():
+                return
+            caller_cancellation = err
+            outcome = self._completed_reserve_outcome(confirmation) or (
+                BatteryReserveWriteOutcome.NEEDS_READBACK
+            )
+        finally:
+            if pending is not None and self._reserve_confirmation is confirmation:
+                self._reserve_confirmation = None
+                # Cancellation can win even after the stream task has returned.
+                pending.mqtt_outcome = BatteryReserveWriteOutcome.NEEDS_READBACK
+
+        if (pending is not None and self._pending_reserve_readback is not pending) or (
+            update is not None and not controls.is_submitting(key, update)
+        ):
+            if caller_cancellation is not None:
+                raise caller_cancellation
+            return
+        if outcome is BatteryReserveWriteOutcome.ACKNOWLEDGED:
+            if pending is None:
+                self._invalidate_battery_profile_reads()
+            self.clear_battery_pending(clear_backend_pending=False)
+            self._reserve_acknowledgement_supersedes_backend_pending = (
+                self.battery_state._battery_backend_profile_update_pending is True
+            )
+            if update is not None:
+                controls.finish(key, update, acknowledged=True)
+            else:
+                coord.publish_runtime_state_update("system_profile")
+        else:
+            if pending is None:
+                set_pending(outcome)
+            else:
+                pending.mqtt_outcome = outcome
+                last_read = pending.last_profile_read
+                if (
+                    outcome is BatteryReserveWriteOutcome.NEEDS_READBACK
+                    and last_read is not None
+                    and self._profile_authoritative_read_is_fresh(
+                        observed_mono=last_read.observed_mono
+                    )
+                    and self.effective_profile_matches_pending()
+                    and self._pending_authoritative_confirmation_received(
+                        profile_reserve=last_read.reserve
+                    )
+                ):
+                    self.confirm_battery_pending()
+                    if update is not None:
+                        controls.observe(
+                            *key,
+                            {
+                                "reserve": last_read.reserve,
+                                "profile_ready": True,
+                            },
+                            controls.read_tokens(),
+                        )
+                        controls.finish(key, update)
+                else:
+                    self._sync_battery_profile_pending_issue()
+            if outcome is BatteryReserveWriteOutcome.REJECTED and update is not None:
+                controls.finish(key, update, failed=True)
+        self._kick_reserve_readback()
+        if caller_cancellation is not None:
+            if update is not None:
+                controls.finish(key, update)
+            raise caller_cancellation
+        await coord.async_request_refresh()
+
+    def _kick_reserve_readback(self) -> None:
+        state = self.battery_state
         state._storm_guard_cache_until = None
         state._battery_settings_cache_until = None
-        coord.kick_fast(FAST_TOGGLE_POLL_HOLD_S)
-        await coord.async_request_refresh()
+        self.coordinator.kick_fast(FAST_TOGGLE_POLL_HOLD_S)
 
     async def async_apply_battery_settings(self, payload: dict[str, object]) -> None:
         coord = self.coordinator
@@ -3672,9 +4030,10 @@ class BatteryRuntime:
             reserve = self.profile_transition_reserve(data, profile)
         else:
             reserve = self.battery_reserve_readback(data, from_profile=True)
-        subtype = (
-            self._reserve_observed_subtype(data.get("operationModeSubType")) or None
+        reported_subtype = self._reserve_observed_subtype(
+            data.get("operationModeSubType")
         )
+        subtype = reported_subtype or None
         polling_interval = self._coerce_optional_int(data.get("pollingInterval"))
         supports_mqtt = self._coerce_optional_bool(data.get("supportsMqtt"))
         evse_storm_enabled = self._coerce_optional_bool(data.get("evseStormEnabled"))
@@ -3769,6 +4128,36 @@ class BatteryRuntime:
             state._battery_profile_devices_last_success_mono = time.monotonic()
         if profile_evse_device is not None:
             state._battery_profile_evse_device = profile_evse_device
+        pending = self._pending_reserve_readback
+        if pending is not None and self.reserve_mqtt_confirmation_pending:
+            # A partial response can corroborate prior evidence without refreshing it.
+            expected_profile = state._battery_pending_profile
+            previous = pending.last_profile_read
+            if (
+                not stale_profile_read
+                and profile == expected_profile
+                and reserve is not None
+            ):
+                pending.last_profile_read = _ReserveProfileObservation(
+                    reserve, reported_subtype, time.monotonic()
+                )
+            elif (
+                ("profile" in data and profile != expected_profile)
+                or (
+                    previous is not None
+                    and reported_subtype is not None
+                    and reported_subtype != previous.subtype
+                )
+                or (
+                    "batteryBackupPercentage" in data
+                    and (
+                        previous is None
+                        or self._coerce_optional_int(data["batteryBackupPercentage"])
+                        != previous.reserve
+                    )
+                )
+            ):
+                pending.last_profile_read = None
         # A partial Profile response can leave the optimistic reserve in the cache.
         self.sync_backend_battery_profile_pending(
             data.get("isBatteryChangePending"), profile_reserve=reserve
@@ -5499,6 +5888,11 @@ class BatteryRuntime:
         await self.async_apply_battery_reserve_only(
             profile=profile,
             reserve=normalized,
+            update=(
+                runtime.updates.get(("battery_reserve", None))
+                if runtime and coord.runtime_active
+                else None
+            ),
         )
 
     @tracked_control(

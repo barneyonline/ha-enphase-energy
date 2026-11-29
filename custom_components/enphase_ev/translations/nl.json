@@ -2405,7 +2405,15 @@
         "name": "Standaard laadniveau"
       },
       "battery_reserve": {
-        "name": "Batterijreserve"
+        "name": "Batterijreserve",
+        "state_attributes": {
+          "control_update_status": {
+            "name": "Status van de aanvraag",
+            "state": {
+              "enphase_reported_success": "Enphase heeft gemeld dat de wijziging is geslaagd"
+            }
+          }
+        }
       },
       "battery_shutdown_level": {
         "name": "Uitschakelniveau van batterij"
@@ -2940,12 +2948,20 @@
       "description": "De service voor authenticatie-instellingen van de Enphase-lader voor site {site_id} is niet beschikbaar. Controles voor app-verificatie zijn tijdelijk uitgeschakeld."
     },
     "battery_profile_pending": {
-      "title": "Update van Enphase Energy-batterijprofiel in behandeling",
+      "title": "De wijziging van het batterijprofiel van Enphase Energy vereist aandacht",
       "fix_flow": {
         "step": {
           "init": {
             "title": "Wijziging van batterijprofiel",
             "description": "Een wijziging van het batterijprofiel voor locatie {site_id} staat al langer dan {pending_timeout_minutes} minuten in behandeling. De cloud verwerkt de aanvraag mogelijk nog.\n\nControleer de status of annuleer het wachtende verzoek.",
+            "menu_options": {
+              "check_again": "Opnieuw controleren",
+              "cancel_change": "Wijziging annuleren"
+            }
+          },
+          "rejected": {
+            "title": "Wijziging van batterijprofiel",
+            "description": "Enphase heeft gemeld dat de wijziging van de batterijreserve niet kon worden toegepast. Controleer de status of annuleer het verzoek.",
             "menu_options": {
               "check_again": "Opnieuw controleren",
               "cancel_change": "Wijziging annuleren"

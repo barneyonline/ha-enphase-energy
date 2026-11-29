@@ -3,11 +3,9 @@
 from __future__ import annotations
 
 import asyncio
-import base64
 from contextlib import asynccontextmanager
 import datetime
 import hashlib
-import inspect
 from http.cookies import SimpleCookie
 import json
 import logging
@@ -32,85 +30,18 @@ from custom_components.enphase_ev.const import (
 )
 from custom_components.enphase_ev.request_metrics import request_metrics_scope
 
-
-class _RequestMock(AsyncMock):
-    """Capture resolved request policies like the real transport boundary."""
-
-    async def _execute_mock_call(self, *args, **kwargs):
-        headers = kwargs.get("headers")
-        if callable(headers):
-            headers = headers()
-            if inspect.isawaitable(headers):
-                headers = await headers
-            kwargs["headers"] = headers
-        return await super()._execute_mock_call(*args, **kwargs)
-
+from .api_test_helpers import (
+    login_wall_response as _login_wall_response,
+    RequestMock as _RequestMock,
+    make_cre as _make_cre,
+    FakeResponse as _FakeResponse,
+    FakeSession as _FakeSession,
+    DefaultSession as _DefaultSession,
+    make_client as _make_client,
+    make_token as _make_token,
+)
 
 TEST_EVSE_SERIAL = "EVSE-SERIAL-0001"
-
-
-def _make_cre(status: int, message: str = "error") -> aiohttp.ClientResponseError:
-    req_info = SimpleNamespace(real_url="https://example.test/path")
-    return aiohttp.ClientResponseError(
-        request_info=req_info, history=(), status=status, message=message
-    )
-
-
-class _FakeResponse:
-    def __init__(self, *, status: int, json_body: object, text_body: str = "") -> None:
-        self.status = status
-        self._json_body = json_body
-        self._text_body = text_body
-        self.request_info = SimpleNamespace(real_url="https://example.test/path")
-        self.url = URL("https://example.test/path")
-        self.history: tuple = ()
-        self.reason = "reason"
-        self.headers: dict[str, str] = {}
-        self.cookies: dict[str, object] = {}
-
-    async def __aenter__(self) -> "_FakeResponse":
-        return self
-
-    async def __aexit__(self, exc_type, exc, tb) -> bool:
-        return False
-
-    async def json(self):
-        if isinstance(self._json_body, Exception):
-            raise self._json_body
-        return self._json_body
-
-    async def text(self) -> str:
-        if isinstance(self._text_body, Exception):
-            raise self._text_body
-        return self._text_body
-
-
-class _FakeSession:
-    """Session that returns pre-seeded responses."""
-
-    def __init__(self, responses: list[_FakeResponse]):
-        self._responses = list(responses)
-        self.calls: list[tuple[str, str, dict]] = []
-        self.cookie_jar = aiohttp.CookieJar()
-
-    def request(self, method: str, url: str, **kwargs):
-        if not self._responses:
-            raise AssertionError("No response prepared")
-        resp = self._responses.pop(0)
-        self.calls.append((method, url, kwargs))
-        return resp
-
-
-class _DefaultSession:
-    """Session stub that safely absorbs unexpected request calls."""
-
-    def __init__(self) -> None:
-        self.calls: list[tuple[str, str, dict]] = []
-        self.cookie_jar = SimpleNamespace(filter_cookies=lambda _url: {})
-
-    def request(self, method: str, url: str, **kwargs):
-        self.calls.append((method, url, kwargs))
-        return _FakeResponse(status=200, json_body={}, text_body="")
 
 
 class _BadCookie:
@@ -139,19 +70,6 @@ class _FakeUrlLibResponse:
 
     def read(self) -> bytes:
         return self._body
-
-
-def _make_client(
-    session: _FakeSession | MagicMock | None = None,
-) -> api.EnphaseEVClient:
-    session = session or _DefaultSession()
-    return api.EnphaseEVClient(session, "SITE", "EAUTH", "COOKIE")
-
-
-def _make_token(payload: dict) -> str:
-    payload_b64 = base64.urlsafe_b64encode(json.dumps(payload).encode()).decode()
-    payload_b64 = payload_b64.rstrip("=")
-    return f"header.{payload_b64}.sig"
 
 
 def test_request_count_reset_and_snapshot() -> None:
@@ -10466,14 +10384,6 @@ async def test_session_history_wraps_unavailable(monkeypatch, status) -> None:
     monkeypatch.setattr(client, "_json", _RequestMock(side_effect=err))
     with pytest.raises(api.SessionHistoryUnavailable):
         await client.session_history("SN", start_date="01-01-2024")
-
-
-def _login_wall_response() -> _FakeResponse:
-    return _FakeResponse(
-        status=200,
-        json_body=ValueError("invalid-json"),
-        text_body="<html><form action='/login/login'><input type='password'></form></html>",
-    )
 
 
 @pytest.mark.asyncio

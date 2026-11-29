@@ -1358,7 +1358,9 @@ async def test_battery_reserve_confirmation_uses_the_normalized_request(
     runtime.async_apply_battery_reserve_only = AsyncMock()
     await runtime.async_set_battery_reserve(0)
     runtime.async_apply_battery_reserve_only.assert_awaited_once_with(
-        profile="self-consumption", reserve=10
+        profile="self-consumption",
+        reserve=10,
+        update=coord.control_updates.updates[("battery_reserve", None)],
     )
     assert (
         coord.control_updates.updates[("battery_reserve", None)].requested["reserve"]
@@ -2284,3 +2286,22 @@ async def test_update_schedule_service_tracks_settings_commit_failure(
         "charge_from_grid", None, {"enabled": True}, {}, group="battery_settings"
     )
     assert retry.status == "pending"
+
+
+def test_explicit_acknowledgement_resolves_only_the_submitted_control(tracker):
+    coord, runtime, _timers = tracker
+    key = ("example", None)
+    replaced = runtime.begin("example", None, {"enabled": True}, {"enabled": False})
+    runtime.cancel_group("example")
+    runtime.finish(key, replaced, failed=True)
+    assert replaced.status == "cancelled"
+
+    update = runtime.begin("example", None, {"enabled": True}, {"enabled": False})
+    runtime.finish(key, replaced, acknowledged=True)
+    assert update.status == "pending"
+    runtime.finish(key, update, acknowledged=True)
+
+    assert update.status == "confirmed"
+    assert update.observed is None
+    assert runtime.pending("example") is False
+    assert current_control_value(coord, "example", "enabled", True) is True

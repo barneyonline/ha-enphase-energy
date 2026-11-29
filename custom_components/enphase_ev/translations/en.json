@@ -2399,7 +2399,15 @@
     },
     "number": {
       "battery_reserve": {
-        "name": "Battery Reserve"
+        "name": "Battery Reserve",
+        "state_attributes": {
+          "control_update_status": {
+            "name": "Request status",
+            "state": {
+              "enphase_reported_success": "Enphase reported success"
+            }
+          }
+        }
       },
       "battery_shutdown_level": {
         "name": "Battery Shutdown Level"
@@ -2940,12 +2948,20 @@
       "description": "The Enphase charger authentication settings service for site {site_id} is unavailable. App authentication controls are temporarily disabled."
     },
     "battery_profile_pending": {
-      "title": "Enphase Energy battery profile update pending",
+      "title": "Enphase Energy battery profile change needs attention",
       "fix_flow": {
         "step": {
           "init": {
             "title": "Battery profile change",
             "description": "A battery profile change for site {site_id} has been pending for more than {pending_timeout_minutes} minutes. The cloud may still be processing the request.\n\nCheck its status or cancel the pending request.",
+            "menu_options": {
+              "check_again": "Check again",
+              "cancel_change": "Cancel change"
+            }
+          },
+          "rejected": {
+            "title": "Battery profile change",
+            "description": "Enphase reported that it could not apply the battery reserve change. Check its status or cancel the request.",
             "menu_options": {
               "check_again": "Check again",
               "cancel_change": "Cancel change"

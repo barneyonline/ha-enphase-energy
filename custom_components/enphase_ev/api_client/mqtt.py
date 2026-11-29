@@ -9,7 +9,8 @@ from __future__ import annotations
 import asyncio
 import json
 import uuid
-from typing import Any, Callable, Iterable, cast
+from contextlib import AsyncExitStack, asynccontextmanager
+from typing import Any, AsyncIterator, Awaitable, Callable, Iterable, cast
 from urllib.parse import urlencode
 
 import aiohttp
@@ -24,6 +25,14 @@ _LIVE_STATUS_GRID_RELAY_ENUM = {
     4: "OPER_RELAY_OFFGRID_READY_FOR_RESYNC_CMD",
     5: "OPER_RELAY_WAITING_TO_INITIALIZE_ON_GRID",
 }
+
+
+def _unique_mqtt_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    """Reject ambiguous JSON objects on the command response stream."""
+    payload = dict(pairs)
+    if len(payload) != len(pairs):
+        raise ValueError("Duplicate MQTT response field")
+    return payload
 
 
 class MqttStreamSurface:
@@ -71,30 +80,179 @@ class MqttStreamSurface:
         *,
         timeout_s: float,
     ) -> bytes:
-        ws_url = f"wss://{endpoint}/mqtt"
-        client_id = f"ha-enphase-ev-{uuid.uuid4().hex[:20]}"
         deadline = asyncio.get_running_loop().time() + timeout_s
-        ws_connect = cast(Callable[..., Any], self._s.ws_connect)
-        async with ws_connect(
-            ws_url,
-            protocols=("mqtt",),
-            headers={"Origin": BASE_URL},
-            timeout=self._mqtt_remaining_timeout(deadline),
-        ) as ws:
-            await ws.send_bytes(self._mqtt_connect_packet(client_id, username))
-            _, connack_payload = await self._wait_for_mqtt_packet(
-                ws, {0x20}, deadline=deadline
-            )
-            self._validate_mqtt_connack(connack_payload)
-            await ws.send_bytes(self._mqtt_subscribe_packet(topic))
-            _, suback_payload = await self._wait_for_mqtt_packet(
-                ws, {0x90}, deadline=deadline
-            )
-            self._validate_mqtt_suback(suback_payload)
+        client_id = f"ha-enphase-ev-{uuid.uuid4().hex[:20]}"
+        async with self._mqtt_subscription(
+            endpoint,
+            topic,
+            username,
+            client_id=client_id,
+            origin=BASE_URL,
+            deadline=deadline,
+        ) as (ws, buffer):
             packet_type, payload = await self._wait_for_mqtt_packet(
-                ws, {0x30}, deadline=deadline
+                ws, {0x30}, deadline=deadline, buffer=buffer
             )
             return self._mqtt_publish_payload(packet_type, payload)
+
+    @asynccontextmanager
+    async def _mqtt_subscription(
+        self,
+        endpoint: str,
+        topic: str,
+        username: str,
+        *,
+        client_id: str,
+        origin: str,
+        deadline: float,
+        close_timeout: float | None = None,
+    ) -> AsyncIterator[tuple[aiohttp.ClientWebSocketResponse, bytearray]]:
+        buffer = bytearray()
+        ws_connect = cast(Callable[..., Any], self._s.ws_connect)
+        async with AsyncExitStack() as connection:
+            async with asyncio.timeout_at(deadline):
+                ws = await connection.enter_async_context(
+                    ws_connect(
+                        f"wss://{endpoint}/mqtt",
+                        protocols=("mqtt",),
+                        headers={"Origin": origin},
+                        timeout=(
+                            self._mqtt_remaining_timeout(deadline)
+                            if close_timeout is None
+                            else aiohttp.ClientWSTimeout(ws_close=close_timeout)
+                        ),
+                    )
+                )
+                await ws.send_bytes(self._mqtt_connect_packet(client_id, username))
+                packet_type, connack_payload = await self._wait_for_mqtt_packet(
+                    ws, {0x20}, deadline=deadline, buffer=buffer
+                )
+                self._validate_mqtt_connack(connack_payload, packet_type=packet_type)
+                await ws.send_bytes(self._mqtt_subscribe_packet(topic))
+                packet_type, suback_payload = await self._wait_for_mqtt_packet(
+                    ws, {0x90}, deadline=deadline, buffer=buffer
+                )
+                self._validate_mqtt_suback(suback_payload, packet_type=packet_type)
+            yield ws, buffer
+
+    async def _await_mqtt_write_result(
+        self,
+        endpoint: str,
+        topic: str,
+        username: str,
+        *,
+        after_subscribe: Callable[[], Awaitable[None]],
+        match: Callable[[dict[str, object]], bool],
+        timeout_s: float,
+        origin: str,
+    ) -> dict[str, object] | None:
+        loop = asyncio.get_running_loop()
+        client_id = f"ha-enphase-ev-bp-{uuid.uuid4().hex[:16]}"
+        async with self._mqtt_subscription(
+            endpoint,
+            topic,
+            username,
+            client_id=client_id,
+            origin=origin,
+            deadline=loop.time() + 10,
+            close_timeout=0,
+        ) as (ws, buffer):
+            # Anything bundled with SUBACK arrived before the write.
+            for _packet in self._mqtt_packets(buffer):
+                pass
+            deadline = loop.time() + timeout_s
+            write = asyncio.ensure_future(after_subscribe())
+            receive = asyncio.create_task(
+                self._consume_mqtt_write_result(
+                    ws,
+                    topic=topic,
+                    match=match,
+                    deadline=deadline,
+                    keepalive_s=15,
+                    buffer=buffer,
+                )
+            )
+            try:
+                done, _ = await asyncio.wait(
+                    (write, receive), return_when=asyncio.FIRST_COMPLETED
+                )
+                if write in done:
+                    write.result()
+                if receive in done:
+                    try:
+                        result = receive.result()
+                    except (aiohttp.ClientError, OSError):
+                        # A socket loss must not interrupt a write still being sent.
+                        await write
+                        raise
+                    if result is not None:
+                        return result
+                await write
+                return await receive
+            finally:
+                for task in (write, receive):
+                    task.cancel()
+                await asyncio.gather(write, receive, return_exceptions=True)
+
+    async def _consume_mqtt_write_result(
+        self,
+        ws: aiohttp.ClientWebSocketResponse,
+        *,
+        topic: str,
+        match: Callable[[dict[str, object]], bool],
+        deadline: float,
+        keepalive_s: float,
+        buffer: bytearray,
+    ) -> dict[str, object] | None:
+        topic_field = self._mqtt_string(topic)
+        incomplete_before_write = bool(buffer)
+        loop = asyncio.get_running_loop()
+        next_ping = loop.time() + keepalive_s
+        while True:
+            now = loop.time()
+            if now >= deadline:
+                return None
+            if now >= next_ping:
+                await ws.send_bytes(self._mqtt_pingreq_packet())
+                next_ping = loop.time() + keepalive_s
+            for packet_type, payload in self._mqtt_packets(buffer):
+                if incomplete_before_write:
+                    incomplete_before_write = False
+                    continue
+                if packet_type & 0xF0 != 0x30:
+                    continue
+                if packet_type & 0x0E:
+                    raise aiohttp.ClientConnectionError(
+                        "MQTT response subscription requires QoS 0 without DUP"
+                    )
+                if packet_type & 1 or not payload.startswith(topic_field):
+                    continue
+                try:
+                    decoded = json.loads(
+                        self._mqtt_publish_payload(packet_type, payload).decode(),
+                        object_pairs_hook=_unique_mqtt_object,
+                    )
+                except (ValueError, RecursionError):
+                    continue
+                if isinstance(decoded, dict) and match(decoded):
+                    return decoded
+            try:
+                msg = await ws.receive(timeout=min(deadline, next_ping) - now)
+            except asyncio.TimeoutError:
+                next_ping = loop.time()
+                continue
+            if msg.type == aiohttp.WSMsgType.BINARY:
+                buffer.extend(msg.data)
+            elif msg.type in (
+                aiohttp.WSMsgType.CLOSED,
+                aiohttp.WSMsgType.CLOSE,
+                aiohttp.WSMsgType.ERROR,
+            ):
+                raise aiohttp.ClientConnectionError("MQTT WebSocket closed")
+
+    @staticmethod
+    def _mqtt_pingreq_packet() -> bytes:
+        return b"\xc0\x00"
 
     @staticmethod
     def _mqtt_remaining_timeout(deadline: float) -> float:
@@ -141,7 +299,7 @@ class MqttStreamSurface:
         return cls._mqtt_packet(0x82, payload)
 
     @staticmethod
-    def _validate_mqtt_connack(payload: bytes) -> None:
+    def _validate_mqtt_connack(payload: bytes, *, packet_type: int = 0x20) -> None:
         if len(payload) < 2:
             raise aiohttp.ClientConnectionError("MQTT CONNACK payload was incomplete")
         return_code = payload[1]
@@ -149,38 +307,44 @@ class MqttStreamSurface:
             raise aiohttp.ClientConnectionError(
                 f"MQTT CONNECT was rejected with return code {return_code}"
             )
+        if packet_type != 0x20 or payload != b"\x00\x00":
+            raise aiohttp.ClientConnectionError(
+                "Invalid MQTT CONNACK for clean session"
+            )
 
     @staticmethod
-    def _validate_mqtt_suback(payload: bytes) -> None:
+    def _validate_mqtt_suback(payload: bytes, *, packet_type: int = 0x90) -> None:
         if len(payload) < 3:
             raise aiohttp.ClientConnectionError("MQTT SUBACK payload was incomplete")
-        granted_qos = payload[2:]
-        if not granted_qos or any(qos == 0x80 for qos in granted_qos):
+        if payload == b"\x00\x01\x80":
             raise aiohttp.ClientConnectionError("MQTT subscription was rejected")
+        if packet_type != 0x90 or payload != b"\x00\x01\x00":
+            raise aiohttp.ClientConnectionError(
+                "Invalid MQTT SUBACK for QoS 0 subscription"
+            )
 
     @classmethod
-    def _mqtt_packets(cls, data: bytes) -> Iterable[tuple[int, bytes]]:
-        offset = 0
-        data_len = len(data)
-        while offset + 2 <= data_len:
-            packet_type = data[offset]
-            offset += 1
-            multiplier = 1
+    def _mqtt_packets(cls, data: bytes | bytearray) -> Iterable[tuple[int, bytes]]:
+        """Consume complete packets, retaining partial data across WebSocket messages."""
+        buffer = data if isinstance(data, bytearray) else bytearray(data)
+        while len(buffer) >= 2:
+            packet_type = buffer[0]
             remaining = 0
-            while offset < data_len:
-                digit = data[offset]
-                offset += 1
-                remaining += (digit & 127) * multiplier
-                if (digit & 128) == 0:
+            for offset, digit in enumerate(buffer[1:5], start=1):
+                remaining |= (digit & 0x7F) << (7 * (offset - 1))
+                if not digit & 0x80:
                     break
-                multiplier *= 128
             else:
+                if len(buffer) >= 5:
+                    raise aiohttp.ClientConnectionError("Invalid MQTT remaining length")
                 return
-            end = offset + remaining
-            if end > data_len:
+            start = offset + 1
+            end = start + remaining
+            if end > len(buffer):
                 return
-            yield packet_type, data[offset:end]
-            offset = end
+            payload = bytes(buffer[start:end])
+            del buffer[:end]
+            yield packet_type, payload
 
     @classmethod
     async def _wait_for_mqtt_packet(
@@ -189,13 +353,17 @@ class MqttStreamSurface:
         packet_prefixes: set[int],
         *,
         deadline: float,
+        buffer: bytearray | None = None,
     ) -> tuple[int, bytes]:
+        if buffer is None:
+            buffer = bytearray()
         while True:
+            for packet_type, payload in cls._mqtt_packets(buffer):
+                if packet_type & 0xF0 in packet_prefixes:
+                    return packet_type, payload
             msg = await ws.receive(timeout=cls._mqtt_remaining_timeout(deadline))
             if msg.type == aiohttp.WSMsgType.BINARY:
-                for packet_type, payload in cls._mqtt_packets(msg.data):
-                    if packet_type & 0xF0 in packet_prefixes:
-                        return packet_type, payload
+                buffer.extend(msg.data)
             elif msg.type in (
                 aiohttp.WSMsgType.CLOSED,
                 aiohttp.WSMsgType.CLOSE,

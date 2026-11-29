@@ -473,8 +473,7 @@ async def _async_setup_entry_impl(
     reused_runtime = isinstance(preserved_snapshot, ReloadSnapshot)
     import aiohttp
 
-    from .api_client.common import guarded_read_trace
-    from .api_client.export_limit_surface import export_limit_write_trace
+    from .api_client.common import guarded_read_trace, guarded_write_trace
 
     shared_session = async_get_clientsession(hass)
     with ExitStack() as sessions:
@@ -482,14 +481,14 @@ async def _async_setup_entry_impl(
             hass,
             auto_cleanup=True,
             cookie_jar=shared_session.cookie_jar,
-            trace_configs=[guarded_read_trace()],
+            trace_configs=[guarded_read_trace(), guarded_write_trace()],
         )
         sessions.callback(guarded_session.detach)
         cookie_header_session = async_create_clientsession(
             hass,
             auto_cleanup=True,
             cookie_jar=aiohttp.DummyCookieJar(),
-            trace_configs=[export_limit_write_trace()],
+            trace_configs=[guarded_write_trace()],
         )
         sessions.callback(cookie_header_session.detach)
         coord = EnphaseCoordinator(

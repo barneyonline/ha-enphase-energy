@@ -21,10 +21,12 @@ from ..const import (
     BATTERY_PROFILE_DEFAULT_RESERVE,
     ENTREZ_URL,
 )
+from ..log_redaction import redact_text
 from ..runtime_helpers import coerce_optional_int
 from ..scalar_helpers import coerce_optional_bool
 from .errors import (
     EnphaseLoginWallUnauthorized,
+    Unauthorized,
 )
 
 if TYPE_CHECKING:
@@ -39,6 +41,7 @@ from .common import (
     _BATTERY_CONFIG_VARIANT_SESSION_COOKIE,
     _LOGGER,
     _XSRF_COOKIE_NAMES,
+    BatteryReserveWriteOutcome,
     JsonDict,
     _authorization_bearer_token,
     _BatteryConfigWriteAttempt,
@@ -1178,6 +1181,8 @@ async def _battery_config_request(
                     headers=headers,
                     params=params,
                     debug_auth_source=variant,
+                    sensitive_response=family == "mqtt_signed_url",
+                    allow_reauth=family != "mqtt_signed_url",
                 )
             except EnphaseLoginWallUnauthorized:
                 if index == len(variants) - 1:
@@ -1185,7 +1190,7 @@ async def _battery_config_request(
                 _LOGGER.debug(
                     "Retrying BatteryConfig request for %s with %s variant "
                     "after login wall (cached_variant=%s)",
-                    _request_label(method, url),
+                    redact_text(_request_label(method, url), site_ids=(self._site,)),
                     variants[index + 1],
                     self._battery_config_cached_variant(family),
                 )
@@ -1199,7 +1204,7 @@ async def _battery_config_request(
                     "Retrying BatteryConfig %s for %s with %s variant "
                     "(cached_variant=%s)",
                     "write" if bootstrap_xsrf else "request",
-                    _request_label(method, url),
+                    redact_text(_request_label(method, url), site_ids=(self._site,)),
                     variants[index + 1],
                     self._battery_config_cached_variant(family),
                 )
@@ -1227,6 +1232,8 @@ async def _battery_config_write_request(
     supports_mqtt: bool | None = None,
     strip_devices: bool = False,
     partial_payload_only: bool = False,
+    allow_replay: bool = True,
+    on_dispatch: Callable[[], None] | None = None,
     on_accepted_profile: Callable[[object, object], None] | None = None,
     validate_payload: Callable[[Mapping[str, object]], None] | None = None,
 ) -> JsonDict:
@@ -1289,7 +1296,7 @@ async def _battery_config_write_request(
                                 else attempt.auth_mode
                             ),
                         )
-                    if validate_payload is not None:
+                    if validate_payload is not None and on_dispatch is None:
                         assert isinstance(attempt_json_body, dict)
                         validate_payload(attempt_json_body)
                     result = self._battery_config_attempt_headers(
@@ -1299,6 +1306,13 @@ async def _battery_config_write_request(
                     if attempt_json_body is not None:
                         result.setdefault("Content-Type", "application/json")
                     return result
+
+                def authorize_dispatch() -> None:
+                    if validate_payload is not None:
+                        assert isinstance(attempt_json_body, dict)
+                        validate_payload(attempt_json_body)
+                    assert on_dispatch is not None
+                    on_dispatch()
 
                 result = await self._json(
                     method,
@@ -1310,6 +1324,8 @@ async def _battery_config_write_request(
                         attempt.auth_mode == _BATTERY_CONFIG_VARIANT_COOKIE_EAUTH
                     ),
                     debug_auth_source=attempt.auth_mode,
+                    allow_replay=allow_replay,
+                    on_dispatch=authorize_dispatch if on_dispatch is not None else None,
                     debug_battery_attempt_id=attempt.attempt_id,
                     debug_battery_attempt_changes=(
                         self._battery_config_attempt_change_summary(
@@ -1320,7 +1336,7 @@ async def _battery_config_write_request(
                     ),
                 )
             except aiohttp.ClientResponseError as err:
-                if err.status == HTTPStatus.UNAUTHORIZED:
+                if not allow_replay or err.status == HTTPStatus.UNAUTHORIZED:
                     raise
                 last_error = err
                 retry_profile_without_devices = (
@@ -1344,7 +1360,9 @@ async def _battery_config_write_request(
                         "Retrying BatteryConfig profile write for %s after "
                         "HTTP 400 with devices (next_attempt=%s, "
                         "next_devices=%s)",
-                        _request_label(method, url),
+                        redact_text(
+                            _request_label(method, url), site_ids=(self._site,)
+                        ),
                         next_attempt.attempt_id,
                         "kept" if next_has_devices else "stripped",
                     )
@@ -1356,7 +1374,7 @@ async def _battery_config_write_request(
                 _LOGGER.debug(
                     "Retrying BatteryConfig write for %s with attempt %s "
                     "(cached_attempt=%s, changes=%s)",
-                    _request_label(method, url),
+                    redact_text(_request_label(method, url), site_ids=(self._site,)),
                     attempts[index + 1].attempt_id,
                     self._battery_config_cached_write_attempt(
                         family,
@@ -1498,7 +1516,10 @@ async def _acquire_xsrf_token(
                         "BatteryConfig GET bootstrap returned %s for %s; "
                         "falling back to POST isValid",
                         r.status,
-                        _request_label("GET", site_settings_url),
+                        redact_text(
+                            _request_label("GET", site_settings_url),
+                            site_ids=(self._site,),
+                        ),
                     )
 
         # Legacy fallback: POST /schedules/isValid and parse Set-Cookie.
@@ -1556,7 +1577,10 @@ async def _acquire_xsrf_token(
                     _LOGGER.debug(
                         "BatteryConfig siteSettings XSRF bootstrap returned %s for %s",
                         r.status,
-                        _request_label("GET", site_settings_url),
+                        redact_text(
+                            _request_label("GET", site_settings_url),
+                            site_ids=(self._site,),
+                        ),
                     )
                     return None
 
@@ -1579,7 +1603,9 @@ async def _acquire_xsrf_token(
                         "BatteryConfig bootstrap returned %s for %s; "
                         "keeping existing XSRF token",
                         r.status,
-                        _request_label("POST", isvalid_url),
+                        redact_text(
+                            _request_label("POST", isvalid_url), site_ids=(self._site,)
+                        ),
                     )
                     return None
 
@@ -1595,8 +1621,8 @@ async def _acquire_xsrf_token(
 
                 _LOGGER.warning("isValid endpoint did not return BP-XSRF-Token cookie")
                 return None
-    except Exception:  # noqa: BLE001 - XSRF acquisition is best-effort
-        _LOGGER.warning("Failed to acquire XSRF token", exc_info=True)
+    except Exception as err:  # noqa: BLE001 - XSRF acquisition is best-effort
+        _LOGGER.warning("Failed to acquire XSRF token (%s)", type(err).__name__)
         return None
 
 
@@ -1834,10 +1860,13 @@ async def set_battery_profile(
     battery_backup_percentage: int,
     operation_mode_sub_type: str | None = None,
     devices: list[dict[str, Any]] | None = None,
+    on_reserve_dispatch: Callable[[], None] | None = None,
+    validate_payload: Callable[[Mapping[str, object]], None] | None = None,
 ) -> JsonDict:
     """Update the site battery profile and reserve percentage."""
     url = f"{BASE_URL}/service/batteryConfig/api/v1/profile/{self._site}"
-    params = self._battery_config_params(include_source=True)
+    reserve_only = on_reserve_dispatch is not None
+    params = self._battery_config_params(include_source=not reserve_only)
     payload: dict[str, Any] = {
         "profile": str(profile),
         "batteryBackupPercentage": int(battery_backup_percentage),
@@ -1854,7 +1883,157 @@ async def set_battery_profile(
         endpoint_family="profile",
         write_intent="profile_update",
         supports_mqtt=self._battery_config_supports_mqtt,
+        partial_payload_only=reserve_only,
+        allow_replay=not reserve_only,
+        on_dispatch=on_reserve_dispatch,
+        validate_payload=validate_payload,
     )
+
+
+async def battery_mqtt_signed_url(self: EnphaseEVClient) -> JsonDict:
+    """Return signed AWS IoT connection details for battery profile writes."""
+
+    url = f"{BASE_URL}/service/batteryConfig/api/v1/mqttSignedUrl/{self._site}"
+    params = self._battery_config_params()
+    return await self._battery_config_request(
+        "GET",
+        url,
+        params=params,
+        endpoint_family="mqtt_signed_url",
+    )
+
+
+def _valid_mqtt_text(value: str) -> bool:
+    """Check the MQTT 3.1.1 UTF-8 string constraints relevant to the ticket."""
+    return "\0" not in value and len(value.encode()) <= 65535
+
+
+async def set_battery_reserve_confirmed(
+    self: EnphaseEVClient,
+    *,
+    profile: str,
+    battery_backup_percentage: int,
+    validate_payload: Callable[[Mapping[str, object]], None],
+    on_submitted: Callable[[], None] | None = None,
+    on_dispatched: Callable[[], None] | None = None,
+) -> BatteryReserveWriteOutcome:
+    """Dispatch one reserve write and wait for its response if MQTT is available."""
+
+    write_started = False
+    sent_at_ms: int | None = None
+    write_error: aiohttp.ClientError | OSError | None = None
+
+    def note_dispatch() -> None:
+        nonlocal sent_at_ms
+        sent_at_ms = time.time_ns() // 1_000_000
+        if on_dispatched is not None:
+            on_dispatched()
+
+    async def put() -> None:
+        nonlocal write_started, write_error
+        write_started = True
+        try:
+            await self.set_battery_profile(
+                profile=profile,
+                battery_backup_percentage=battery_backup_percentage,
+                on_reserve_dispatch=note_dispatch,
+                validate_payload=validate_payload,
+            )
+        except (aiohttp.ClientError, OSError) as err:
+            if sent_at_ms is None or (
+                isinstance(err, aiohttp.ClientResponseError)
+                and err.status < HTTPStatus.INTERNAL_SERVER_ERROR
+            ):
+                write_error = err
+                raise
+            # A lost response or gateway error does not establish the write outcome.
+            _LOGGER.debug(
+                "Battery reserve write response unavailable (%s)", type(err).__name__
+            )
+        if on_submitted is not None:
+            on_submitted()
+
+    try:
+        signed = await self.battery_mqtt_signed_url()
+    except (aiohttp.ClientError, OSError, Unauthorized) as err:
+        _LOGGER.debug(
+            "Battery reserve MQTT ticket unavailable (%s)", type(err).__name__
+        )
+        signed = {}
+    if not isinstance(signed, dict):
+        signed = {}
+
+    endpoint = self._coerce_text(signed.get("aws_iot_endpoint"))
+    topic = self._coerce_text(signed.get("topic"))
+    duration = signed.get("stream_duration")
+    try:
+        username = self._site_livestream_mqtt_username(signed)
+        valid_topic = topic is not None and _valid_mqtt_text(topic)
+    except UnicodeError:
+        username = None
+        valid_topic = False
+    if not (
+        endpoint
+        and topic
+        and valid_topic
+        and topic.startswith("v1/server/response-stream/")
+        and "+" not in topic
+        and "#" not in topic
+        and username
+        and _valid_mqtt_text(username)
+        and type(duration) is int
+        and 0 < duration <= 2**31 - 1
+    ):
+        await put()
+        return BatteryReserveWriteOutcome.NEEDS_READBACK
+
+    expected_profile = normalize_battery_profile_key(profile)
+
+    def match(payload: dict[str, object]) -> bool:
+        reserve = payload.get("batteryBackupPercentage")
+        status = payload.get("status")
+        timestamp = payload.get("ts")
+        return (
+            payload.get("messageType") == "profile_change_response"
+            and payload.get("type") == "profile"
+            and payload.get("requestType") == "mqtt"
+            and expected_profile is not None
+            and normalize_battery_profile_key(payload.get("profile"))
+            == expected_profile
+            and type(reserve) is int
+            and reserve == battery_backup_percentage
+            and type(status) is int
+            and status in (0, 1)
+            and type(timestamp) is int
+            and sent_at_ms is not None
+            and sent_at_ms <= timestamp <= time.time_ns() // 1_000_000 + 60_000
+        )
+
+    try:
+        matched = await self._await_mqtt_write_result(
+            endpoint,
+            topic,
+            username,
+            after_subscribe=put,
+            match=match,
+            timeout_s=duration,
+            origin="https://battery-profile-ui.enphaseenergy.com",
+        )
+    except (aiohttp.ClientError, OSError) as err:
+        if write_error is not None:
+            raise write_error
+        if not write_started:
+            await put()
+        _LOGGER.debug(
+            "Battery reserve MQTT stream unavailable (%s)", type(err).__name__
+        )
+        return BatteryReserveWriteOutcome.NEEDS_READBACK
+
+    if matched is None:
+        return BatteryReserveWriteOutcome.NEEDS_READBACK
+    if matched["status"] == 1:
+        return BatteryReserveWriteOutcome.ACKNOWLEDGED
+    return BatteryReserveWriteOutcome.REJECTED
 
 
 async def cancel_battery_profile_update(self: EnphaseEVClient) -> JsonDict:

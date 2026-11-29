@@ -36,6 +36,7 @@ if TYPE_CHECKING:
     from ..api import EnphaseEVClient
 
 from .common import (
+    authorize_write_headers,
     _LOGGER,
     _cookie_names_from_header,
     _enlighten_reauth_read_scope,
@@ -205,8 +206,13 @@ async def _json(
         None,
     )
     redaction_identifiers = kwargs.pop("redaction_identifiers", None)
+    sensitive_response = bool(kwargs.pop("sensitive_response", False))
+    allow_replay = bool(kwargs.pop("allow_replay", True))
+    on_dispatch = kwargs.pop("on_dispatch", None)
     allow_reauth = (
-        bool(kwargs.pop("allow_reauth", True)) and guarded_read_allows_reauth()
+        bool(kwargs.pop("allow_reauth", True))
+        and allow_replay
+        and guarded_read_allows_reauth()
     )
     allow_empty_success = bool(kwargs.pop("allow_empty_success", False))
     vpp_token_fallback = bool(kwargs.pop("vpp_token_fallback", False))
@@ -237,17 +243,39 @@ async def _json(
         async with _json_request_deadline(self._timeout) as phase:
             async with _timed_enlighten_read_request_guard(method, url):
                 async with self._request_session(
-                    cookie_header_only=use_cookie_header_only
+                    cookie_header_only=use_cookie_header_only,
+                    **({"guarded_write": True} if on_dispatch is not None else {}),
                 ) as request_session:
                     check_enlighten_read_admission()
                     request_kwargs = kwargs
+                    if on_dispatch is not None:
+                        if isinstance(
+                            request_session, aiohttp.ClientSession
+                        ) and not any(
+                            authorize_write_headers in trace.on_request_headers_sent
+                            for trace in request_session.trace_configs
+                        ):
+                            raise RuntimeError(
+                                "Guarded reserve write requires the request trace"
+                            )
+                        request_kwargs = {**kwargs, "trace_request_ctx": on_dispatch}
+                    if not allow_replay:
+                        request_kwargs = {
+                            **request_kwargs,
+                            "middlewares": (
+                                *_request_middlewares(
+                                    request_session, request_kwargs.get("middlewares")
+                                ),
+                                _single_attempt_middleware(),
+                            ),
+                        }
                     if has_guarded_read_scope():
                         request_kwargs = {
-                            **kwargs,
+                            **request_kwargs,
                             "middlewares": (
                                 _guard_enlighten_read_response,
                                 *_request_middlewares(
-                                    request_session, kwargs.get("middlewares")
+                                    request_session, request_kwargs.get("middlewares")
                                 ),
                                 _guard_enlighten_read_attempt,
                             ),
@@ -330,6 +358,9 @@ async def _json(
                                 self._mark_payload_healthy(endpoint or None)
                             return {}
                         if r.status >= 400:
+                            if on_dispatch is not None and r.status < 500:
+                                # A guarded write's rejection is definitive at the headers.
+                                raise make_response_error(r, None)
                             body_text: str | None = None
                             try:
                                 body_text = await _timed_response_text(r)
@@ -338,7 +369,9 @@ async def _json(
                             ):  # noqa: BLE001 - fall back to generic message
                                 body_text = None
                             check_enlighten_read_current()
-                            response_error = make_response_error(r, body_text)
+                            response_error = make_response_error(
+                                r, None if sensitive_response else body_text
+                            )
                             message = response_error.message
                             family = _request_failure_debug_family(
                                 method,
@@ -409,7 +442,11 @@ async def _json(
                                     ),
                                     self._redact_headers(base_headers),
                                     redact_text(
-                                        body_text or message,
+                                        (
+                                            message
+                                            if sensitive_response
+                                            else body_text or message
+                                        ),
                                         site_ids=(self._site,),
                                         max_length=256,
                                     ),
@@ -495,7 +532,7 @@ async def _json(
                                     request_label=safe_request_label,
                                     status=status or None,
                                     content_type=content_type or None,
-                                    payload=body_text,
+                                    payload=None if sensitive_response else body_text,
                                 ) from err
                             if allow_empty_success and not body_text.strip():
                                 if mark_payload_success:
@@ -512,7 +549,7 @@ async def _json(
                                 content_type=content_type or None,
                                 failure_kind=failure_kind,
                                 decode_error=err.__class__.__name__,
-                                payload=body_text,
+                                payload=None if sensitive_response else body_text,
                                 log_warning=log_invalid_payload,
                             ) from err
                         check_enlighten_read_current()
