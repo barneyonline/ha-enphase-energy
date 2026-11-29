@@ -2,18 +2,18 @@
 
 All notable changes to this project will be documented in this file.
 
-## Unreleased
+## v5.7.0 - 2026-11-29
+
+### ✨ New features
+
+- Add four opt-in IQ Battery power sensors for the Home Assistant 2026.12 Energy Dashboard. They estimate power from the grid and solar into the battery, and from the battery to the home and grid using Enphase cloud data. Turn them on under **Features → Device Features → Enable Directional Battery Power**. The sensors appear after the integration verifies a measurement window and support **Use 15-minute Power Average**. (#1031, #1032)
 
 ### 🐛 Bug fixes
 
-- Restore Battery Reserve editing on supported AI Optimisation sites when Enphase locks the discharge schedule and explicitly exposes the reserve control.
-- Keep all four directional Battery Energy sensors available when Enphase corrects a verified lifetime report. An affected sensor holds its last published total until the corrected counter catches up, preserving Home Assistant energy statistics.
-- Keep the last verified readings on the four directional Battery Power sensors while an Enphase correction resets their measurement window. The readings retain their original timestamps and expire at the usual freshness deadline.
-- Update battery reserve request status from Enphase’s profile-change response stream on supported sites. Reserve values still follow normal polling, and an explicit failure opens Repairs immediately. Locked AI Optimisation edits and sites without MQTT retain the existing write and readback behavior. (#1025)
-
-### 🔧 Improvements
-
-- Add four opt-in directional IQ Battery power sensors for the Home Assistant 2026.12 Energy Dashboard. The sensors first register after the integration verifies a power window.
+- Restore Battery Reserve editing on supported AI Optimisation sites when Enphase locks the discharge schedule and explicitly exposes the reserve control. (#1035)
+- Keep all four directional Battery Energy sensors available when Enphase corrects a verified lifetime report. An affected sensor holds its last published total until the corrected counter catches up, preserving Home Assistant energy statistics. (#1034)
+- Keep the last verified readings on the four directional Battery Power sensors while an Enphase correction resets their measurement window. The readings retain their original timestamps and expire at the usual freshness deadline. (#1034)
+- Update Battery Reserve request status from Enphase’s MQTT profile-change response stream on supported sites. Reserve values still follow normal polling, and an explicit failure opens Repairs immediately. Locked AI Optimisation edits and sites without MQTT retain the existing write and readback behavior. (#1025, #1033)
 
 ## v5.6.0 - 2026-11-28
 
