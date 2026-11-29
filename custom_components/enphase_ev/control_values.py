@@ -451,7 +451,12 @@ def _profile_feedback(
     if family == "battery_settings" and not runtime.settings_profile_readback_allowed:
         return {}
     ready = not bool(coord.battery_profile_pending)
-    profile = runtime.normalize_battery_profile_key(data.get("profile"))
+    raw_profile = data.get("profile")
+    profile = runtime.battery_profile_feedback_key(
+        raw_profile, settings=family == "battery_settings"
+    )
+    if raw_profile is not None and profile is None:
+        return {}
     is_profile_companion = control in {
         "system_profile",
         "savings_use_battery_after_peak",
