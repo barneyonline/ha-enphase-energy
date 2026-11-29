@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 import logging
 import re
-from typing import Any, TypeVar, cast
+from typing import Any, NamedTuple, TypeVar, cast
 
 from homeassistant.components.switch import SwitchEntity
 from homeassistant.const import STATE_ON
@@ -24,7 +24,6 @@ from .battery_schedule_editor import (
     battery_scheduler_enabled,
 )
 from .control_updates import current_control_value
-from .ev_battery_preferences import preferences_for
 from .const import DOMAIN
 from .entity import (
     battery_write_access_explicitly_denied as _battery_write_access_explicitly_denied,
@@ -46,6 +45,7 @@ from .runtime_helpers import (
 )
 from .runtime_data import EnphaseConfigEntry, get_runtime_data
 from .service_validation import raise_translated_service_validation
+from .state_models import AIGridControl
 
 PARALLEL_UPDATES = 0
 _LOGGER = logging.getLogger(__name__)
@@ -191,6 +191,34 @@ def _power_match_retained(coord: EnphaseCoordinator) -> bool:
     )
 
 
+def _grid_switch_available(
+    coord: EnphaseCoordinator, family: AIGridControl, manual_available: bool
+) -> bool:
+    if not _type_available(coord, "encharge"):
+        return False
+    if getattr(coord, "battery_ai_optimisation_active", False) is True:
+        return coord.battery_ai_managed_grid_control_state(family) is not None
+    return manual_available and not _battery_write_access_explicitly_denied(coord)
+
+
+def _add_grid_switch_read_only(
+    coord: EnphaseCoordinator, attrs: dict[str, object]
+) -> dict[str, object]:
+    if coord.battery_ai_optimisation_blocks_writes:
+        attrs["read_only"] = True
+    return attrs
+
+
+def _grid_schedule_switch_attributes(
+    coord: EnphaseCoordinator, control: AIGridControl, attrs: dict[str, object]
+) -> dict[str, object]:
+    if coord.battery_ai_optimisation_active:
+        attrs = battery_schedule_extra_state_attributes(
+            coord, schedule_enabled=coord.battery_ai_managed_grid_control_state(control)
+        )
+    return _add_grid_switch_read_only(coord, attrs)
+
+
 def _retained_site_switch_keys(
     coord: EnphaseCoordinator, entry: EnphaseConfigEntry | None = None
 ) -> set[str]:
@@ -208,19 +236,11 @@ def _retained_site_switch_keys(
     ) and not _battery_write_access_explicitly_denied(coord):
         if getattr(coord, "savings_use_battery_switch_available", None) is not False:
             retained.add("savings_use_battery_after_peak")
-        if _charge_from_grid_retained(coord):
-            retained.add("charge_from_grid")
         if _power_match_retained(coord):
             retained.add("power_match")
-        if _charge_from_grid_schedule_retained(coord):
-            retained.add("charge_from_grid_schedule")
-        if getattr(coord, "discharge_to_grid_schedule_available", None) is not False:
-            retained.add("discharge_to_grid_schedule")
-        if (
-            getattr(coord, "restrict_battery_discharge_schedule_supported", None)
-            is not False
-        ):
-            retained.add("restrict_battery_discharge_schedule")
+    for key, spec in _GRID_SWITCHES.items():
+        if _grid_switch_available(coord, spec.control, spec.retain_manual(coord)):
+            retained.add(key)
     if (
         battery_scheduler_enabled(entry)
         and _site_has_battery(coord)
@@ -283,6 +303,23 @@ async def async_setup_entry(
         inventory_ready = bool(getattr(coord, "_devices_inventory_ready", False))
         site_entities: list[SwitchEntity] = []
         retain_site_entity_keys = _retained_site_switch_keys(coord, entry)
+        if (
+            (
+                getattr(coord, "battery_profile", None) is None
+                or getattr(coord, "battery_ai_optimisation_blocks_writes", False)
+                is True
+            )
+            and _site_has_battery(coord)
+            and _type_available(coord, "encharge")
+        ):
+            for key in _GRID_SWITCHES:
+                if (
+                    ent_reg.async_get_entity_id(
+                        "switch", DOMAIN, f"{DOMAIN}_site_{coord.site_id}_{key}"
+                    )
+                    is not None
+                ):
+                    retain_site_entity_keys.add(key)
         power_match_unique_id = f"{DOMAIN}_site_{coord.site_id}_power_match"
         registered_power_match_entity_id = ent_reg.async_get_entity_id(
             "switch", DOMAIN, power_match_unique_id
@@ -310,35 +347,15 @@ async def async_setup_entry(
                 site_entities.append(SavingsUseBatteryAfterPeakSwitch(coord))
                 site_entity_keys.add("savings_use_battery_after_peak")
             if (
-                "charge_from_grid" in retain_site_entity_keys
-                and "charge_from_grid" not in site_entity_keys
-            ):
-                site_entities.append(ChargeFromGridSwitch(coord))
-                site_entity_keys.add("charge_from_grid")
-            if (
                 "power_match" in retain_site_entity_keys
                 and "power_match" not in site_entity_keys
             ):
                 site_entities.append(PowerMatchSwitch(coord))
                 site_entity_keys.add("power_match")
-            if (
-                "charge_from_grid_schedule" in retain_site_entity_keys
-                and "charge_from_grid_schedule" not in site_entity_keys
-            ):
-                site_entities.append(ChargeFromGridScheduleSwitch(coord))
-                site_entity_keys.add("charge_from_grid_schedule")
-            if (
-                "discharge_to_grid_schedule" in retain_site_entity_keys
-                and "discharge_to_grid_schedule" not in site_entity_keys
-            ):
-                site_entities.append(DischargeToGridScheduleSwitch(coord))
-                site_entity_keys.add("discharge_to_grid_schedule")
-            if (
-                "restrict_battery_discharge_schedule" in retain_site_entity_keys
-                and "restrict_battery_discharge_schedule" not in site_entity_keys
-            ):
-                site_entities.append(RestrictBatteryDischargeScheduleSwitch(coord))
-                site_entity_keys.add("restrict_battery_discharge_schedule")
+            for key, spec in _GRID_SWITCHES.items():
+                if key in retain_site_entity_keys and key not in site_entity_keys:
+                    site_entities.append(spec.factory(coord))
+                    site_entity_keys.add(key)
         if _site_has_battery(coord) and _type_available(coord, "encharge"):
             for day_key, _ in DAY_ORDER:
                 edit_key = f"battery_schedule_edit_{day_key}"
@@ -362,11 +379,8 @@ async def async_setup_entry(
                 {
                     "storm_guard",
                     "savings_use_battery_after_peak",
-                    "charge_from_grid",
                     "power_match",
-                    "charge_from_grid_schedule",
-                    "discharge_to_grid_schedule",
-                    "restrict_battery_discharge_schedule",
+                    *_GRID_SWITCHES,
                     *(f"battery_schedule_edit_{day_key}" for day_key, _ in DAY_ORDER),
                 }
             )
@@ -374,11 +388,8 @@ async def async_setup_entry(
             site_entity_keys.difference_update(
                 {
                     "savings_use_battery_after_peak",
-                    "charge_from_grid",
                     "power_match",
-                    "charge_from_grid_schedule",
-                    "discharge_to_grid_schedule",
-                    "restrict_battery_discharge_schedule",
+                    *_GRID_SWITCHES,
                     *(f"battery_schedule_edit_{day_key}" for day_key, _ in DAY_ORDER),
                 }
             )
@@ -397,11 +408,8 @@ async def async_setup_entry(
             in {
                 f"{DOMAIN}_site_{coord.site_id}_storm_guard",
                 f"{DOMAIN}_site_{coord.site_id}_savings_use_battery_after_peak",
-                f"{DOMAIN}_site_{coord.site_id}_charge_from_grid",
                 f"{DOMAIN}_site_{coord.site_id}_power_match",
-                f"{DOMAIN}_site_{coord.site_id}_charge_from_grid_schedule",
-                f"{DOMAIN}_site_{coord.site_id}_discharge_to_grid_schedule",
-                f"{DOMAIN}_site_{coord.site_id}_restrict_battery_discharge_schedule",
+                *(f"{DOMAIN}_site_{coord.site_id}_{key}" for key in _GRID_SWITCHES),
                 *(
                     f"{DOMAIN}_site_{coord.site_id}_battery_schedule_edit_{day_key}"
                     for day_key, _ in DAY_ORDER
@@ -437,6 +445,9 @@ async def async_setup_entry(
         retain_app_auth: set[str] = set()
         if isinstance(data_source, dict):
             if site_has_battery:
+                site_preferences_discovered = (
+                    getattr(coord, "battery_ev_preferences_discovered", False) is True
+                )
                 for sn in coord.iter_serials():
                     if not sn:
                         continue
@@ -450,17 +461,13 @@ async def async_setup_entry(
                         is not None
                     ):
                         retain_green_battery.add(sn)
-                    preferences = preferences_for(coord)
-                    if data.get("green_battery_supported") is True or (
-                        preferences is not None and preferences.seen
-                    ):
+                    supported = (
+                        data.get("green_battery_supported") is True
+                        or site_preferences_discovered
+                    )
+                    if supported:
                         retain_green_battery.add(sn)
-                    if sn in known_green_battery:
-                        continue
-                    preferences = preferences_for(coord)
-                    if data.get("green_battery_supported") is True or (
-                        preferences is not None and preferences.seen
-                    ):
+                    if supported and sn not in known_green_battery:
                         entities.append(GreenBatterySwitch(coord, sn))
                         known_green_battery.add(sn)
             for sn in coord.iter_serials():
@@ -669,16 +676,18 @@ class ChargeFromGridSwitch(CoordinatorEntity, SwitchEntity):  # type: ignore[mis
 
     @property
     def available(self) -> bool:
-        if not super().available:
-            return False
-        return (
-            _type_available(self._coord, "encharge")
-            and not _battery_write_access_explicitly_denied(self._coord)
-            and self._coord.charge_from_grid_control_available
+        return bool(
+            super().available
+            and _grid_switch_available(
+                self._coord, "cfg", self._coord.charge_from_grid_control_available
+            )
         )
 
     @property
     def is_on(self) -> bool:
+        managed = self._coord.battery_ai_managed_grid_control_state("cfg")
+        if managed is not None:
+            return managed
         return bool(
             current_control_value(
                 self._coord,
@@ -690,7 +699,9 @@ class ChargeFromGridSwitch(CoordinatorEntity, SwitchEntity):  # type: ignore[mis
 
     @property
     def extra_state_attributes(self) -> dict[str, object]:
-        return battery_schedule_extra_state_attributes(self._coord)
+        return _add_grid_switch_read_only(
+            self._coord, battery_schedule_extra_state_attributes(self._coord)
+        )
 
     async def async_turn_on(self, **kwargs: Any) -> None:
         await self._coord.async_set_charge_from_grid(True)
@@ -778,16 +789,20 @@ class ChargeFromGridScheduleSwitch(CoordinatorEntity, SwitchEntity):  # type: ig
 
     @property
     def available(self) -> bool:
-        if not super().available:
-            return False
-        return (
-            _type_available(self._coord, "encharge")
-            and not _battery_write_access_explicitly_denied(self._coord)
-            and self._coord.charge_from_grid_force_schedule_available
+        return bool(
+            super().available
+            and _grid_switch_available(
+                self._coord,
+                "cfg_schedule",
+                self._coord.charge_from_grid_force_schedule_available,
+            )
         )
 
     @property
     def is_on(self) -> bool:
+        managed = self._coord.battery_ai_managed_grid_control_state("cfg_schedule")
+        if managed is not None:
+            return managed
         return bool(
             current_control_value(
                 self._coord,
@@ -799,14 +814,18 @@ class ChargeFromGridScheduleSwitch(CoordinatorEntity, SwitchEntity):  # type: ig
 
     @property
     def extra_state_attributes(self) -> dict[str, object]:
-        return battery_schedule_extra_state_attributes(
+        return _grid_schedule_switch_attributes(
             self._coord,
-            start_time=self._coord.battery_charge_from_grid_start_time,
-            end_time=self._coord.battery_charge_from_grid_end_time,
-            schedule_status=self._coord.battery_cfg_schedule_status,
-            schedule_pending=self._coord.battery_cfg_schedule_pending,
-            schedule_enabled=self._coord.battery_charge_from_grid_schedule_enabled,
-            schedule_limit=self._coord.battery_cfg_schedule_limit,
+            "cfg_schedule",
+            battery_schedule_extra_state_attributes(
+                self._coord,
+                start_time=self._coord.battery_charge_from_grid_start_time,
+                end_time=self._coord.battery_charge_from_grid_end_time,
+                schedule_status=self._coord.battery_cfg_schedule_status,
+                schedule_pending=self._coord.battery_cfg_schedule_pending,
+                schedule_enabled=self._coord.battery_charge_from_grid_schedule_enabled,
+                schedule_limit=self._coord.battery_cfg_schedule_limit,
+            ),
         )
 
     async def async_turn_on(self, **kwargs: Any) -> None:
@@ -834,6 +853,7 @@ class _BaseBatteryScheduleSwitch(CoordinatorEntity, SwitchEntity):  # type: igno
         coord: EnphaseCoordinator,
         *,
         unique_suffix: str,
+        schedule_family: AIGridControl,
         availability_attr: str,
         enabled_attr: str,
         setter_name: str,
@@ -841,6 +861,7 @@ class _BaseBatteryScheduleSwitch(CoordinatorEntity, SwitchEntity):  # type: igno
     ) -> None:
         super().__init__(coord)
         self._coord = coord
+        self._schedule_family = schedule_family
         self._availability_attr = availability_attr
         self._enabled_attr = enabled_attr
         self._setter_name = setter_name
@@ -853,25 +874,26 @@ class _BaseBatteryScheduleSwitch(CoordinatorEntity, SwitchEntity):  # type: igno
 
     @property
     def available(self) -> bool:
-        if not super().available:
-            return False
-        return (
-            _type_available(self._coord, "encharge")
-            and not _battery_write_access_explicitly_denied(self._coord)
-            and bool(getattr(self._coord, self._availability_attr, False))
+        return bool(
+            super().available
+            and _grid_switch_available(
+                self._coord,
+                self._schedule_family,
+                bool(getattr(self._coord, self._availability_attr, False)),
+            )
         )
 
     @property
     def is_on(self) -> bool:
-        control = (
-            "dtg_schedule"
-            if "discharge_to_grid" in self._enabled_attr
-            else "rbd_schedule"
+        managed = self._coord.battery_ai_managed_grid_control_state(
+            self._schedule_family
         )
+        if managed is not None:
+            return managed
         return bool(
             current_control_value(
                 self._coord,
-                control,
+                f"{self._schedule_family}_schedule",
                 "enabled",
                 getattr(self._coord, self._enabled_attr, None),
             )
@@ -882,9 +904,13 @@ class _BaseBatteryScheduleSwitch(CoordinatorEntity, SwitchEntity):  # type: igno
 
     @property
     def extra_state_attributes(self) -> dict[str, object]:
-        return battery_schedule_extra_state_attributes(
+        return _grid_schedule_switch_attributes(
             self._coord,
-            **self._extra_schedule_state_attributes(),  # type: ignore[arg-type]
+            self._schedule_family,
+            battery_schedule_extra_state_attributes(
+                self._coord,
+                **self._extra_schedule_state_attributes(),  # type: ignore[arg-type]
+            ),
         )
 
     async def async_turn_on(self, **kwargs: Any) -> None:
@@ -911,6 +937,7 @@ class DischargeToGridScheduleSwitch(_BaseBatteryScheduleSwitch):
         super().__init__(
             coord,
             unique_suffix="discharge_to_grid_schedule",
+            schedule_family="dtg",
             availability_attr="discharge_to_grid_schedule_available",
             enabled_attr="battery_discharge_to_grid_schedule_enabled",
             setter_name="async_set_discharge_to_grid_schedule_enabled",
@@ -935,6 +962,7 @@ class RestrictBatteryDischargeScheduleSwitch(_BaseBatteryScheduleSwitch):
         super().__init__(
             coord,
             unique_suffix="restrict_battery_discharge_schedule",
+            schedule_family="rbd",
             availability_attr="restrict_battery_discharge_schedule_supported",
             enabled_attr="battery_restrict_battery_discharge_schedule_enabled",
             setter_name="async_set_restrict_battery_discharge_schedule_enabled",
@@ -950,6 +978,38 @@ class RestrictBatteryDischargeScheduleSwitch(_BaseBatteryScheduleSwitch):
             "schedule_enabled": self._coord.battery_restrict_battery_discharge_schedule_enabled,
             "schedule_limit": self._coord.battery_rbd_schedule_limit,
         }
+
+
+class _GridSwitchSpec(NamedTuple):
+    control: AIGridControl
+    factory: Callable[[EnphaseCoordinator], SwitchEntity]
+    retain_manual: Callable[[EnphaseCoordinator], bool]
+
+
+_GRID_SWITCHES = {
+    "charge_from_grid": _GridSwitchSpec(
+        "cfg", ChargeFromGridSwitch, _charge_from_grid_retained
+    ),
+    "charge_from_grid_schedule": _GridSwitchSpec(
+        "cfg_schedule",
+        ChargeFromGridScheduleSwitch,
+        _charge_from_grid_schedule_retained,
+    ),
+    "discharge_to_grid_schedule": _GridSwitchSpec(
+        "dtg",
+        DischargeToGridScheduleSwitch,
+        lambda coord: getattr(coord, "discharge_to_grid_schedule_available", None)
+        is not False,
+    ),
+    "restrict_battery_discharge_schedule": _GridSwitchSpec(
+        "rbd",
+        RestrictBatteryDischargeScheduleSwitch,
+        lambda coord: getattr(
+            coord, "restrict_battery_discharge_schedule_supported", None
+        )
+        is not False,
+    ),
+}
 
 
 class ChargingSwitch(EnphaseBaseEntity, RestoreEntity, SwitchEntity):  # type: ignore[misc]
@@ -1051,9 +1111,11 @@ class GreenBatterySwitch(EnphaseBaseEntity, SwitchEntity):  # type: ignore[misc]
     def available(self) -> bool:
         if not super().available:
             return False
-        preferences = preferences_for(self._coord)
-        if preferences is not None and preferences.seen:
-            return preferences.available
+        if (
+            self._coord.battery_ev_preferences_discovered
+            or self._coord.battery_ai_optimisation_active
+        ):
+            return self._coord.battery_ev_preferences_available
         if not self._coord.scheduler_available:
             return False
         if self.data.get("green_battery_supported") is not True:
@@ -1062,9 +1124,11 @@ class GreenBatterySwitch(EnphaseBaseEntity, SwitchEntity):  # type: ignore[misc]
 
     @property
     def is_on(self) -> bool:
-        preferences = preferences_for(self._coord)
-        if preferences is not None and preferences.seen:
-            return bool(preferences.value and preferences.value.enabled)
+        if (
+            self._coord.battery_ev_preferences_discovered
+            or self._coord.battery_ai_optimisation_active
+        ):
+            return self._coord.battery_ev_charge_enabled
         return bool(
             current_control_value(
                 self._coord,
@@ -1074,6 +1138,12 @@ class GreenBatterySwitch(EnphaseBaseEntity, SwitchEntity):  # type: ignore[misc]
                 self._sn,
             )
         )
+
+    @property
+    def extra_state_attributes(self) -> dict[str, bool]:
+        if self._coord.battery_ai_optimisation_blocks_writes:
+            return {"read_only": True}
+        return {}
 
     async def async_turn_on(self, **kwargs: Any) -> None:
         await self._coord.evse_runtime.async_set_green_battery_setting(

@@ -6,11 +6,13 @@ from dataclasses import dataclass, field
 from typing import Mapping, cast
 
 from .auth_refresh_state import AuthRefreshSnapshot
+from .ev_battery_preferences import EVBatteryPreferenceSnapshot
 from .evse_state import EvseControlSnapshot
 from .feature_snapshot import FeatureSnapshot
 from .current_power_runtime import CurrentPowerSample
 from .evse_feature_flags_runtime import EvseFeatureFlagsSnapshot
 from .snapshot_helpers import freeze_snapshot_mapping
+from .state_models import AIOptimisationSettings
 from .vpp_runtime import VppSnapshot
 
 type ChargerPayload = Mapping[str, object]
@@ -52,6 +54,12 @@ class IntegrationSnapshot:
     current_power: CurrentPowerSample = field(compare=False)
     vpp: VppSnapshot = field(default_factory=VppSnapshot)
     evse: EvseControlSnapshot = field(default_factory=EvseControlSnapshot)
+    ev_battery_preference: EVBatteryPreferenceSnapshot = field(
+        default_factory=EVBatteryPreferenceSnapshot
+    )
+    ai_optimisation_settings: AIOptimisationSettings = field(
+        default_factory=AIOptimisationSettings
+    )
     auth: AuthRefreshSnapshot = field(default_factory=AuthRefreshSnapshot)
     health: tuple[object, ...] = ()
     locked_ai_reserve_edit_range: tuple[int, int] | None = None

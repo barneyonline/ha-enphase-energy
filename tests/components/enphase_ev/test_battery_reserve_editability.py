@@ -14,7 +14,10 @@ from yarl import URL
 
 from custom_components.enphase_ev import battery_runtime
 from custom_components.enphase_ev.const import BATTERY_SETTINGS_CACHE_TTL
-from custom_components.enphase_ev.number import BatteryReserveNumber
+from custom_components.enphase_ev.number import (
+    BatteryReserveNumber,
+    EVBatteryLimitNumber,
+)
 from custom_components.enphase_ev.switch import RestrictBatteryDischargeScheduleSwitch
 
 
@@ -77,10 +80,18 @@ async def test_ai_reserve_is_editable_with_locked_discharge_schedule(ai_reserve)
     assert coord.battery_show_battery_backup_percentage is True
     assert number.native_value == 20
     assert number.available
-    assert not RestrictBatteryDischargeScheduleSwitch(coord).available
+    discharge = RestrictBatteryDischargeScheduleSwitch(coord)
+    assert discharge.available
+    assert discharge.is_on is False
+    assert discharge.extra_state_attributes["read_only"] is True
+    runtime = coord.battery_runtime
+    runtime.ev_preferences.observe_site_capabilities(
+        {"isUseBatteryForEVSESupported": True}
+    )
+    ev_limit = EVBatteryLimitNumber(coord)
+    assert ev_limit.native_value == 20
     assert not coord.restrict_battery_discharge_schedule_available
 
-    runtime = coord.battery_runtime
     for setter, args, kwargs in (
         (coord.async_set_restrict_battery_discharge_schedule_enabled, (True,), {}),
         (
@@ -114,10 +125,12 @@ async def test_ai_reserve_is_editable_with_locked_discharge_schedule(ai_reserve)
     read.return_value = {"data": target}
     assert await runtime.async_refresh_battery_settings(force=True)
     assert number.native_value == 20
+    assert ev_limit.native_value == 20
     assert coord.battery_profile_pending
 
     assert await runtime.async_refresh_storm_guard_profile(force=True)
     assert number.native_value == 21
+    assert ev_limit.native_value == 21
     assert number.extra_state_attributes["control_update_status"] == "confirmed"
     assert not coord.battery_profile_pending
     assert coord.battery_profile == profile["profile"]
@@ -451,6 +464,13 @@ async def test_locked_ai_reserve_rejects_busy_settings_from_direct_read(ai_reser
     write.assert_not_awaited()
 
 
+def _set_manual_profile_for_ev_preflight(runtime, profile):
+    manual = {"data": {**profile, "profile": "self-consumption"}}
+    runtime.parse_battery_profile_payload(manual)
+    runtime.apply_battery_settings_readback(manual)
+    assert not runtime.ai_optimisation_blocks_writes
+
+
 async def test_delayed_ev_preflight_cannot_override_newer_site_role_denial(ai_reserve):
     coord, number, profile, read, write = ai_reserve
     runtime = coord.battery_runtime
@@ -468,10 +488,12 @@ async def test_delayed_ev_preflight_cannot_override_newer_site_role_denial(ai_re
             }
         }
 
+    _set_manual_profile_for_ev_preflight(runtime, profile)
     read.side_effect = old_settings
     update = asyncio.create_task(runtime.ev_preferences.async_update(enabled=True))
     try:
-        await started.wait()
+        await asyncio.wait_for(started.wait(), timeout=5)
+        runtime.parse_battery_profile_payload({"data": profile})
         coord.client.battery_site_settings.return_value["data"]["userDetails"] = {
             "isOwner": False,
             "isInstaller": False,
@@ -504,10 +526,12 @@ async def test_delayed_ev_preflight_cannot_override_site_regional_cfg_denial(
         await release.wait()
         return {"data": {**profile, "cfgControl": {"show": True}}}
 
+    _set_manual_profile_for_ev_preflight(runtime, profile)
     read.side_effect = old_settings
     update = asyncio.create_task(runtime.ev_preferences.async_update(enabled=True))
     try:
-        await started.wait()
+        await asyncio.wait_for(started.wait(), timeout=5)
+        runtime.parse_battery_profile_payload({"data": profile})
         site["cfgControl"] = {"show": False}
         await runtime.async_refresh_battery_site_settings(force=True)
     finally:
@@ -1098,8 +1122,14 @@ async def test_ev_battery_settings_cannot_replace_site_reserve_capability(
         ),
     )
 
-    await runtime.ev_preferences.async_update(enabled=True)
+    _set_manual_profile_for_ev_preflight(runtime, profile)
+    with pytest.raises(ServiceValidationError):
+        await runtime.ev_preferences.async_update(enabled=True)
+    assert runtime.ai_optimisation_blocks_writes
+    coord.client.set_ev_battery_preference.assert_not_awaited()
 
+    read.return_value = {"data": profile}
+    assert await runtime.async_refresh_storm_guard_profile(force=True)
     assert number.available is site_capability
 
 

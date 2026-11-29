@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## Unreleased
+
+### 🐛 Bug fixes
+
+- Show the effective EV charging reserve and battery charge and discharge switch states during AI Optimisation. Block edits to these settings before sending them to Enphase.
+
 ## v5.7.0 - 2026-11-29
 
 ### ✨ New features

@@ -1810,9 +1810,11 @@ class EvseRuntime:
 
     async def async_set_green_battery_setting(self, sn: str, *, enabled: bool) -> None:
         preferences = preferences_for(self.coordinator)
-        if preferences is not None and preferences.seen:
-            await preferences.async_update(enabled=enabled)
-            return
+        if preferences is not None:
+            if preferences.seen:
+                await preferences.async_update(enabled=enabled)
+                return
+            self.coordinator.assert_ai_managed_battery_settings_writable()
         await self._async_set_legacy_green_battery_setting(sn, enabled=enabled)
 
     @tracked_control("green_battery", arguments=("enabled",), serial_argument="sn")

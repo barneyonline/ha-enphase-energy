@@ -153,6 +153,7 @@ See the [Wiki](https://github.com/barneyonline/ha-enphase-energy/wiki) for insta
 - EV charging controls, actual charging status, and session history
 - Charging and schedule sync actions can target an area or group and exclude individual charger devices.
 - Battery profiles, reserve settings, schedules, and supported PowerMatch controls
+  - In AI Optimisation, **Minimum battery for EV charging** shows the Battery Reserve. The affected battery charging and discharging entities report their effective state with a `read_only` attribute. Home Assistant still renders its standard controls. The integration rejects changes to these settings, including battery schedule actions that would write to the same controls.
 - Array monitoring and optional per-microinverter energy and power sensors
 - Heat-pump status, SG-Ready mode, and energy monitoring
 - Gateway and charger firmware information with release-note links

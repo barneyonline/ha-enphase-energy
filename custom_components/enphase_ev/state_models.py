@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field, fields
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
 from .const import BATTERY_PROFILE_DEFAULT_RESERVE
 from .auth_refresh_state import AuthRefreshState
@@ -12,6 +12,7 @@ type PayloadMap = dict[str, object]
 type PayloadRecords = list[PayloadMap]
 type PayloadMapByKey = dict[str, PayloadMap]
 type CacheSource = tuple[object, ...]
+type AIGridControl = Literal["cfg", "cfg_schedule", "dtg", "rbd"]
 
 
 @dataclass(slots=True)
@@ -63,6 +64,17 @@ class BatteryControlCapability:
     schedule_supported: bool | None = None
     force_schedule_supported: bool | None = None
     force_schedule_opted: bool | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class AIOptimisationSettings:
+    reserve: int | None = None
+    cfg: bool | None = None
+    cfg_schedule: bool | None = None
+    dtg: bool | None = None
+    rbd: bool | None = None
+    settings_profile: str | None = None
+    retained_live_profile: bool = False
 
 
 @dataclass(slots=True)
