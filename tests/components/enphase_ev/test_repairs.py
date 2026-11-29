@@ -230,6 +230,7 @@ async def test_reserve_repair_waits_for_explicit_profile_reserve(
         merged_payload=True,
         strip_devices=True,
         on_accepted_profile=ANY,
+        validate_payload=ANY,
     )
 
 
@@ -925,6 +926,7 @@ async def test_invalid_settings_limit_during_access_check_does_not_block_confirm
         merged_payload=True,
         strip_devices=True,
         on_accepted_profile=ANY,
+        validate_payload=ANY,
     )
 
 
@@ -2077,6 +2079,7 @@ async def test_reserve_readback_matches_configured_profile_when_live_differs(
         merged_payload=True,
         strip_devices=True,
         on_accepted_profile=ANY,
+        validate_payload=ANY,
     )
 
 

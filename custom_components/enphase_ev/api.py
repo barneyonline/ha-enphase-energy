@@ -14,7 +14,7 @@ import json
 import re
 from contextlib import asynccontextmanager
 from datetime import date, datetime
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Mapping
 from typing import Any, Awaitable, Callable, Iterable, cast
 
 import aiohttp
@@ -389,6 +389,16 @@ class EnphaseEVClient(MqttStreamSurface):
         self._battery_config_supports_mqtt: bool | None = None
 
         self._battery_config_write_bases: dict[str, dict[str, Any]] = {}
+        self._battery_settings_read_sequence = 0
+        self._latest_battery_settings_write_base_read = 0
+        self._battery_settings_reserve_field_reads: dict[str, int] = {}
+        self.battery_settings_reserve_profile: str | None = None
+        self.battery_settings_reserve_context: dict[str, object] = {}
+        self.battery_settings_reserve_field_mono: dict[str, float] = {}
+        self.battery_settings_site_reserve_bounds: dict[str, object] = {}
+        self.battery_settings_reserve_context_is_usable = False
+        self.battery_settings_reserve_context_read_mono = 0.0
+        self.battery_settings_role_evidence: dict[str, tuple[float, bool]] = {}
         self._cookie = cookie or ""
         self._eauth = eauth or None
         self.credential_revision = 0
@@ -1192,6 +1202,7 @@ class EnphaseEVClient(MqttStreamSurface):
         strip_devices: bool = False,
         partial_payload_only: bool = False,
         on_accepted_profile: Callable[[object, object], None] | None = None,
+        validate_payload: Callable[[Mapping[str, object]], None] | None = None,
     ) -> JsonDict:
         "Issue a BatteryConfig write using endpoint-specific compatibility attempts."
 
@@ -1208,6 +1219,7 @@ class EnphaseEVClient(MqttStreamSurface):
             strip_devices=strip_devices,
             partial_payload_only=partial_payload_only,
             on_accepted_profile=on_accepted_profile,
+            validate_payload=validate_payload,
         )
 
     @staticmethod
@@ -1943,6 +1955,7 @@ class EnphaseEVClient(MqttStreamSurface):
         strip_devices: bool = False,
         partial_payload_only: bool = False,
         on_accepted_profile: Callable[[object, object], None] | None = None,
+        validate_payload: Callable[[Mapping[str, object]], None] | None = None,
     ) -> JsonDict:
         "Update battery settings using an explicit compatibility payload shape."
 
@@ -1955,6 +1968,7 @@ class EnphaseEVClient(MqttStreamSurface):
             strip_devices=strip_devices,
             partial_payload_only=partial_payload_only,
             on_accepted_profile=on_accepted_profile,
+            validate_payload=validate_payload,
         )
 
     async def set_battery_profile(

@@ -158,6 +158,7 @@ See the [Wiki](https://github.com/barneyonline/ha-enphase-energy/wiki) for insta
 - Gateway and charger firmware information with release-note links
 - Editable tariffs, optional installer Grid Profile controls, and OTP-confirmed Grid Mode changes
 - Storm Alert controls and guided battery profile recovery through Repairs
+- On supported AI Optimisation sites, authorized users can edit Battery Reserve while Enphase locks the restricted discharge schedule, provided Enphase exposes the reserve control.
 - A reserve edit keeps the last valid reading visible if Enphase's battery profile omits the reserve or returns an unusable value. If the change remains unconfirmed after ten minutes, use **Check again** in Repairs.
 - If a battery profile appears stuck after opting out of Storm Guard, open the warning in **Settings → System → Repairs** and choose **Check again** to refresh the profile and battery status from Enphase.
 - System events, alarms, and calendars, plus optional VPP/ELRP monitoring
