@@ -1170,6 +1170,43 @@ def test_battery_profile_strings_localized_for_non_english_locales() -> None:
         ), f"{name} missing {{pending_timeout_minutes}} placeholder"
 
 
+def test_battery_control_request_status_translations() -> None:
+    """Keep both controls' request status consistent across locales."""
+    integration_dir = (
+        pathlib.Path(__file__)
+        .resolve()
+        .parents[3]
+        .joinpath("custom_components", "enphase_ev")
+    )
+    for catalog in [
+        integration_dir / "strings.json",
+        *(integration_dir / "translations").glob("*.json"),
+    ]:
+        entities = json.loads(catalog.read_text(encoding="utf-8"))["entity"]
+        reserve = entities["number"]["battery_reserve"]["state_attributes"][
+            "control_update_status"
+        ]
+        profile = entities["select"]["system_profile"]["state_attributes"][
+            "control_update_status"
+        ]
+        schedule = entities["switch"]["restrict_battery_discharge_schedule"][
+            "state_attributes"
+        ]["control_update_status"]
+        assert profile == schedule, catalog.name
+        assert profile["name"] == reserve["name"], catalog.name
+        states = profile["state"]
+        assert set(states) == {
+            "idle",
+            "pending",
+            "confirmed",
+            "unconfirmed",
+            "failed",
+            "cancelled",
+        }, catalog.name
+        assert list(states) == sorted(states), catalog.name
+        assert all(label.strip() for label in states.values()), catalog.name
+
+
 def test_shared_label_translations_exist_for_all_locales() -> None:
     """Ensure label catalogs backing translated runtime options exist everywhere."""
 

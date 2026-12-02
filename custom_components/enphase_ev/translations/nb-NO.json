@@ -2690,7 +2690,20 @@
         "name": "Plan for utlading til nettet"
       },
       "restrict_battery_discharge_schedule": {
-        "name": "Plan for begrensning av batteriutlading"
+        "name": "Plan for begrensning av batteriutlading",
+        "state_attributes": {
+          "control_update_status": {
+            "name": "Status for forespørselen",
+            "state": {
+              "cancelled": "Avbrutt",
+              "confirmed": "Konfigurasjon bekreftet",
+              "failed": "Mislyktes",
+              "idle": "Inaktiv",
+              "pending": "Venter",
+              "unconfirmed": "Ubekreftet"
+            }
+          }
+        }
       },
       "evse_schedule_edit_mon": {
         "name": "Tidsplan mandag"
@@ -2761,7 +2774,20 @@
         "name": "Lademodus"
       },
       "system_profile": {
-        "name": "Systemprofil"
+        "name": "Systemprofil",
+        "state_attributes": {
+          "control_update_status": {
+            "name": "Status for forespørselen",
+            "state": {
+              "cancelled": "Avbrutt",
+              "confirmed": "Konfigurasjon bekreftet",
+              "failed": "Mislyktes",
+              "idle": "Inaktiv",
+              "pending": "Venter",
+              "unconfirmed": "Ubekreftet"
+            }
+          }
+        }
       },
       "evse_schedule_selected": {
         "name": "Tidsplan"

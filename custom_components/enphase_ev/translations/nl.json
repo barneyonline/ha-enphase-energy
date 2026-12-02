@@ -2690,7 +2690,20 @@
         "name": "Schema voor ontladen naar het net"
       },
       "restrict_battery_discharge_schedule": {
-        "name": "Schema voor beperkte batterijontlading"
+        "name": "Schema voor beperkte batterijontlading",
+        "state_attributes": {
+          "control_update_status": {
+            "name": "Status van de aanvraag",
+            "state": {
+              "cancelled": "Geannuleerd",
+              "confirmed": "Configuratie bevestigd",
+              "failed": "Mislukt",
+              "idle": "Inactief",
+              "pending": "In behandeling",
+              "unconfirmed": "Onbevestigd"
+            }
+          }
+        }
       },
       "evse_schedule_edit_mon": {
         "name": "Schema maandag"
@@ -2761,7 +2774,20 @@
         "name": "Laadmodus"
       },
       "system_profile": {
-        "name": "Systeemprofiel"
+        "name": "Systeemprofiel",
+        "state_attributes": {
+          "control_update_status": {
+            "name": "Status van de aanvraag",
+            "state": {
+              "cancelled": "Geannuleerd",
+              "confirmed": "Configuratie bevestigd",
+              "failed": "Mislukt",
+              "idle": "Inactief",
+              "pending": "In behandeling",
+              "unconfirmed": "Onbevestigd"
+            }
+          }
+        }
       },
       "evse_schedule_selected": {
         "name": "Schema"

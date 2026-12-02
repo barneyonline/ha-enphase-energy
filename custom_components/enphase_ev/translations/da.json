@@ -2690,7 +2690,20 @@
         "name": "Tidsplan for afladning til nettet"
       },
       "restrict_battery_discharge_schedule": {
-        "name": "Tidsplan for begrænset batteriafladning"
+        "name": "Tidsplan for begrænset batteriafladning",
+        "state_attributes": {
+          "control_update_status": {
+            "name": "Anmodningsstatus",
+            "state": {
+              "cancelled": "Annulleret",
+              "confirmed": "Konfiguration bekræftet",
+              "failed": "Mislykkedes",
+              "idle": "Inaktiv",
+              "pending": "Afventer",
+              "unconfirmed": "Ubekræftet"
+            }
+          }
+        }
       },
       "evse_schedule_edit_mon": {
         "name": "Tidsplan mandag"
@@ -2761,7 +2774,20 @@
         "name": "Opladningstilstand"
       },
       "system_profile": {
-        "name": "Systemprofil"
+        "name": "Systemprofil",
+        "state_attributes": {
+          "control_update_status": {
+            "name": "Anmodningsstatus",
+            "state": {
+              "cancelled": "Annulleret",
+              "confirmed": "Konfiguration bekræftet",
+              "failed": "Mislykkedes",
+              "idle": "Inaktiv",
+              "pending": "Afventer",
+              "unconfirmed": "Ubekræftet"
+            }
+          }
+        }
       },
       "evse_schedule_selected": {
         "name": "Tidsplan"

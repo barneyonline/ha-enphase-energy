@@ -13,6 +13,7 @@ from custom_components.enphase_ev.control_updates import (
     ControlUpdates,
     ControlUpdate,
     control_readback,
+    control_request_status,
     current_control_value,
     tracked_control,
 )
@@ -90,6 +91,16 @@ def test_requested_values_without_existing_command_do_not_create_pending_command
     runtime.set_requested("example", {"enabled": True})
     assert runtime.updates == {}
     assert runtime.status() == "idle"
+
+
+def test_request_status_uses_only_the_controls_own_request(tracker):
+    coord, runtime, _timers = tracker
+    reserve = runtime.begin("battery_reserve", None, {"reserve": 20}, {})
+    runtime.hold_related("system_profile", None, reserve, {})
+    runtime.finish(("battery_reserve", None), reserve, acknowledged=True)
+
+    assert control_request_status(coord, "system_profile") == "idle"
+    assert control_request_status(SimpleNamespace(), "system_profile") == "idle"
 
 
 def test_cancelling_one_control_group_preserves_other_devices(tracker):
@@ -192,6 +203,7 @@ async def test_endpoint_success_cache_and_failure_are_distinguished(tracker):
     coord.battery_runtime = SimpleNamespace(
         battery_profile_feedback_key=lambda value, *, settings: value,
         settings_profile_readback_allowed=True,
+        system_profile_waits_for_profile_readback=False,
     )
     coord.battery_profile_pending = False
     health = SimpleNamespace(request_count=0, consecutive_failures=0)
@@ -1684,6 +1696,13 @@ async def test_profile_confirmation_keeps_unread_companion_values(
     coord._battery_user_is_owner = True
     coord.client.set_battery_profile = AsyncMock(return_value={"message": "success"})
     coord.async_request_refresh = AsyncMock()
+    coord.battery_runtime.parse_battery_status_payload(
+        {
+            "included_count": 1,
+            "excluded_count": 0,
+            "storages": [{"id": "one", "battery_mode": "Self-Consumption"}],
+        }
+    )
     await coord.battery_runtime.async_set_system_profile("backup_only")
     coord.client.battery_status = AsyncMock(
         return_value={"storages": [{"id": "one", "battery_mode": "Full Backup"}]}

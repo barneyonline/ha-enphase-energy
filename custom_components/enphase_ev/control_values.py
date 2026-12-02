@@ -762,12 +762,40 @@ def observe_control_family(
             family,
             previous_configured_profile=previous_configured_profile,
         )
-        if values:
-            updates.observe(control, None, values, tokens)
-            if (
-                control == "system_profile"
-                and submitted_profile is not None
-                and tokens.get(profile_key) is reserve_update.read_token
-                and isinstance(values.get("configured_profile"), str)
+        if not values:
+            continue
+        request_values = None
+        if control == "system_profile":
+            battery = coord.battery_runtime
+            if battery.system_profile_waits_for_profile_readback and not (
+                family == "battery_status"
+                and values.get("profile_ready") is True
+                and battery.live_system_profile_is_explicit
             ):
-                coord.battery_runtime.reserve_companion_profile_at_submission = None
+                configured = values.get("configured_profile")
+                update = updates.updates[profile_key]
+                if (
+                    family == "storm_guard"
+                    and values.get("profile_ready") is True
+                    and isinstance(configured, str)
+                    and tokens.get(profile_key) is update.read_token
+                    and configured == update.requested.get("profile_key")
+                ):
+                    request_values = {**values, "profile_key": configured}
+                else:
+                    # Other observations can still update displayed state. An
+                    # ambiguous echo of the requested mode cannot advance it.
+                    request_values = {}
+                    if values.get("profile_key") in (
+                        None,
+                        update.requested.get("profile_key"),
+                    ):
+                        values.pop("profile_key", None)
+        updates.observe(control, None, values, tokens, request_values=request_values)
+        if (
+            control == "system_profile"
+            and submitted_profile is not None
+            and tokens.get(profile_key) is reserve_update.read_token
+            and isinstance(values.get("configured_profile"), str)
+        ):
+            coord.battery_runtime.reserve_companion_profile_at_submission = None

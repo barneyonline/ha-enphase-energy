@@ -2326,6 +2326,30 @@ def test_restrict_battery_discharge_schedule_switch_exposes_schedule_attributes(
     assert attrs["schedule_status"] == "active"
     assert attrs["schedule_pending"] is False
     assert attrs["schedule_enabled"] is False
+    assert attrs["control_update_status"] == "idle"
+
+
+@pytest.mark.asyncio
+async def test_restrict_discharge_request_status_is_independent_of_schedule_state(
+    coordinator_factory,
+) -> None:
+    coord = coordinator_factory()
+    coord._battery_rbd_schedule_enabled = False
+    entity = RestrictBatteryDischargeScheduleSwitch(coord)
+    runtime = coord.control_updates
+    key = ("rbd_schedule", None)
+
+    request = runtime.begin(*key, {"enabled": True}, {"enabled": False})
+    runtime.finish(key, request)
+
+    assert entity.extra_state_attributes["control_update_status"] == "pending"
+    assert entity.is_on is False
+    assert entity.extra_state_attributes["schedule_pending"] is False
+
+    coord._battery_rbd_schedule_enabled = True
+    runtime.observe(*key, {"enabled": True}, runtime.read_tokens())
+    assert entity.extra_state_attributes["control_update_status"] == "confirmed"
+    assert entity.is_on is True
 
 
 def test_base_battery_schedule_switch_extra_state_attributes_empty(
