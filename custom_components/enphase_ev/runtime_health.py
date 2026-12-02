@@ -8,7 +8,19 @@ coordinator methods itself.
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import Any, Protocol, cast
+from typing import TYPE_CHECKING, Any, Protocol, cast
+
+if TYPE_CHECKING:
+    from .coordinator import EnphaseCoordinator
+
+
+def request_session_reauthentication(
+    coordinator: EnphaseCoordinator, *, is_active: Callable[[], bool]
+) -> None:
+    """Surface exhausted Enlighten session recovery without failing other families."""
+    entry = getattr(coordinator, "config_entry", None)
+    if entry is not None and is_active():
+        entry.async_start_reauth(coordinator.hass)
 
 
 class RuntimeHealthHost(Protocol):
@@ -17,6 +29,8 @@ class RuntimeHealthHost(Protocol):
     def endpoint_family_should_run(
         self, family: str, *, force: bool = False
     ) -> bool: ...
+
+    def endpoint_family_can_refresh_readback(self, family: str) -> bool: ...
 
     def note_endpoint_family_success(
         self, family: str, *, success_ttl_s: float | None = None
@@ -46,6 +60,13 @@ class RuntimeHealthServices(_LegacyRuntimeServices):
 
     def endpoint_family_should_run(self, family: str, *, force: bool = False) -> bool:
         return bool(self._resolve("endpoint_family_should_run")(family, force=force))
+
+    def endpoint_family_can_refresh_readback(self, family: str) -> bool:
+        """Skip successful-read caching while respecting an active cooldown."""
+        admission = getattr(self._host, "endpoint_family_can_refresh_readback", None)
+        if callable(admission):
+            return bool(admission(family))
+        return self.endpoint_family_should_run(family)
 
     def note_endpoint_family_success(
         self, family: str, *, success_ttl_s: float | None = None

@@ -37,6 +37,11 @@ aggregate snapshot for equality. A manager with state not otherwise represented
 in the aggregate calls `publish_runtime_state_update(source)`; managers do not
 call Home Assistant listeners directly.
 
+Export Limit uses scoped subscriptions for the sensor and selector because its
+installer snapshot, write availability, and readback timestamps arrive on an
+independent poll. These subscriptions update the affected entities without a
+site-wide coordinator revision for each poll.
+
 Coordinator-owned one-time preparation runs in `_async_setup`. Config-entry
 setup calls public bootstrap, warmup, cancellation, timing, and milestone APIs;
 it does not manipulate coordinator lifecycle flags.

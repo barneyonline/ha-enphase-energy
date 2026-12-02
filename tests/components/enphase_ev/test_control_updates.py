@@ -510,7 +510,9 @@ def test_progress_sensors_isolate_chargers_from_gateway(coordinator_factory):
     coord.export_limit_runtime.request_status = "unconfirmed"
     assert gateway.native_value == "unconfirmed"
     assert "export_limit" in gateway.extra_state_attributes["updates"]
-    coord.grid_profile_runtime.pending_profile_id = "profile"
+    coord.grid_profile_runtime._set_pending_profile(
+        "profile", "gateway", explicit=False
+    )
     assert gateway.native_value == "pending"
     assert (
         gateway.extra_state_attributes["updates"]["grid_profile"][
@@ -581,15 +583,35 @@ async def test_saved_schedule_uses_get_feedback_and_ignores_malformed_reads(
     )
 
 
+def _set_grid_profile_gateway_inventory(coord, *serials: str) -> None:
+    coord.inventory_runtime._set_type_device_buckets(
+        {
+            "envoy": {
+                "type_key": "envoy",
+                "type_label": "IQ Gateway",
+                "count": len(serials),
+                "devices": [
+                    {"name": "IQ Gateway", "serial_number": serial}
+                    for serial in serials
+                ],
+            }
+        },
+        ["envoy"],
+    )
+
+
 @pytest.mark.asyncio
-async def test_grid_profile_request_target_and_fresh_confirmation(coordinator_factory):
+async def test_grid_profile_request_target_and_fresh_confirmation(
+    grid_profile_coordinator_factory,
+):
     from tests.components.enphase_ev.test_grid_profile_runtime import (
         _FakeGridProfileClient,
     )
     from custom_components.enphase_ev.grid_profile_runtime import GridProfileRuntime
 
     client = _FakeGridProfileClient()
-    coord = coordinator_factory(serials=[], client=client)
+    coord = grid_profile_coordinator_factory(serials=[], client=client)
+    _set_grid_profile_gateway_inventory(coord, "122532006376")
     runtime = GridProfileRuntime(coord)
     coord.grid_profile_runtime = runtime
     runtime._start_pending_refresh = Mock()
@@ -604,6 +626,49 @@ async def test_grid_profile_request_target_and_fresh_confirmation(coordinator_fa
     with pytest.raises(ServiceValidationError):
         await runtime.async_apply_grid_profile("agf:common", region_code="VIC")
     client.activation_record["envoys"][0]["grid_profile_id"] = "agf:export"
+    await runtime.async_refresh_device_status(force=True)
+    assert update.status == "confirmed"
+
+
+@pytest.mark.asyncio
+async def test_grid_profile_acceptance_survives_cancelled_readback(
+    grid_profile_coordinator_factory,
+):
+    from tests.components.enphase_ev.test_grid_profile_runtime import (
+        _FakeGridProfileClient,
+    )
+    from custom_components.enphase_ev.grid_profile_runtime import GridProfileRuntime
+
+    client = _FakeGridProfileClient()
+    coord = grid_profile_coordinator_factory(serials=[], client=client)
+    _set_grid_profile_gateway_inventory(coord, "122532006376")
+    runtime = GridProfileRuntime(coord)
+    coord.grid_profile_runtime = runtime
+    runtime._start_pending_refresh = Mock()
+    await runtime.async_refresh(force=True)
+    status = AsyncMock(side_effect=asyncio.CancelledError)
+    client.async_get_activation_device_list = status
+
+    with pytest.raises(asyncio.CancelledError):
+        await runtime.async_apply_grid_profile("agf:common")
+
+    update = coord.control_updates.updates["grid_profile", None]
+    assert update.status == "pending"
+    status.side_effect = None
+    status.return_value = {
+        "devices": [
+            {
+                "serial_num": "122532006376",
+                "selected_profile_id": "agf:common",
+                "requested_profile_id": None,
+            }
+        ]
+    }
+    _set_grid_profile_gateway_inventory(coord, "122532006376", "replacement-gateway")
+    await runtime.async_refresh_device_status(force=True)
+    assert update.status == "pending"
+
+    _set_grid_profile_gateway_inventory(coord, "122532006376")
     await runtime.async_refresh_device_status(force=True)
     assert update.status == "confirmed"
 
@@ -1954,9 +2019,228 @@ async def test_disabled_empty_schedule_confirms_after_gateway_acknowledgement(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("response", [None, [], {}, [{"serial_num": "122532006376"}]])
+@pytest.mark.parametrize(
+    "response",
+    [
+        None,
+        [],
+        {},
+        [{"serial_num": "122532006376"}],
+        pytest.param(
+            [{"grid_profile_id": "agf:common", "requested_profile_id": None}],
+            id="anonymous-selected-profile",
+        ),
+        pytest.param(
+            [
+                {
+                    "serial_num": "replacement-gateway",
+                    "grid_profile_id": "agf:common",
+                    "requested_profile_id": None,
+                },
+            ],
+            id="replacement-gateway",
+        ),
+        pytest.param(
+            [
+                {
+                    "envoyCombiner": {
+                        "IQ Gateway": ["122532006376", "replacement-gateway"]
+                    },
+                    "envoyGridProfile": {
+                        "selected_profile_id": "agf:common",
+                        "requested_profile_id": None,
+                    },
+                },
+            ],
+            id="ambiguous-combiner",
+        ),
+        pytest.param(
+            [
+                {
+                    "serial_num": "122532006376",
+                    "serialNumber": "other-gateway",
+                    "grid_profile_id": "agf:common",
+                    "requested_profile_id": None,
+                }
+            ],
+            id="conflicting-serial-aliases",
+        ),
+        pytest.param(
+            [
+                {
+                    "serial_num": "122532006376",
+                    "selected_profile_id": "agf:common",
+                    "selectedProfileId": "agf:old",
+                    "requested_profile_id": None,
+                }
+            ],
+            id="conflicting-selected-profile-aliases",
+        ),
+        pytest.param(
+            [
+                {
+                    "envoyCombiner": {"IQ Gateway": ["122532006376"]},
+                    "envoy_combiner": {"IQ Gateway": ["other"]},
+                    "grid_profile_id": "agf:common",
+                    "requested_profile_id": None,
+                }
+            ],
+            id="conflicting-combiner-containers",
+        ),
+        pytest.param(
+            [
+                {
+                    "serial_num": "122532006376",
+                    "grid_profile": {
+                        "selected_profile_id": "agf:common",
+                        "requested_profile_id": None,
+                    },
+                    "envoyGridProfile": {"requested_profile_id": "agf:old"},
+                }
+            ],
+            id="conflicting-profile-containers",
+        ),
+        pytest.param(
+            {
+                "devices": [
+                    {
+                        "serial_num": "122532006376",
+                        "grid_profile_id": "agf:common",
+                        "requested_profile_id": None,
+                    }
+                ],
+                "envoys": [
+                    {
+                        "serial_num": "122532006376",
+                        "grid_profile_id": "agf:old",
+                        "requested_profile_id": None,
+                    }
+                ],
+            },
+            id="conflicting-response-envelopes",
+        ),
+        pytest.param(
+            [
+                {
+                    "serial_num": "122532006376",
+                    "grid_profile_id": "agf:common",
+                    "requested_profile_id": None,
+                },
+                {
+                    "envoyCombiner": {"IQ Gateway": ["122532006376", "other"]},
+                    "grid_profile_id": "agf:old",
+                },
+            ],
+            id="matching-row-with-ambiguous-sibling",
+        ),
+        pytest.param(
+            [
+                {
+                    "serial_num": "122532006376",
+                    "grid_profile_id": "agf:common",
+                    "requested_profile_id": None,
+                    "isRetired": True,
+                }
+            ],
+            id="retired-gateway",
+        ),
+        pytest.param(
+            [
+                {
+                    "serial_num": "122532006376",
+                    "grid_profile_id": "agf:common",
+                    "requested_profile_id": None,
+                },
+                {
+                    "serial_num": "122532006376",
+                    "grid_profile_id": "agf:old",
+                    "requested_profile_id": None,
+                },
+            ],
+            id="conflicting-target-records",
+        ),
+        pytest.param(
+            [{"serial_num": "122532006376", "grid_profile_id": "agf:common"}],
+            id="missing-requested-profile-field",
+        ),
+        pytest.param(
+            [
+                {
+                    "serial_num": "122532006376",
+                    "gridProfileId": "agf:common",
+                    "requestedProfileId": "agf:common",
+                },
+            ],
+            id="active-requested-profile",
+        ),
+        pytest.param(
+            [
+                {
+                    "serial_num": "122532006376",
+                    "grid_profile_id": "agf:common",
+                    "requested_profile_id": None,
+                    "requested_grid_profile_name": "Still pending",
+                },
+            ],
+            id="active-requested-profile-name",
+        ),
+        pytest.param(
+            [
+                {
+                    "serial_num": "122532006376",
+                    "grid_profile_id": "agf:common",
+                    "requested_profile_id": None,
+                    "requestedProfileId": "",
+                },
+            ],
+            id="contradictory-requested-profile-aliases",
+        ),
+        pytest.param(
+            [
+                {
+                    "serial_num": "122532006376",
+                    "selected_profile_id": "common",
+                    "requested_profile_id": None,
+                },
+            ],
+            id="selected-profile-missing-prefix",
+        ),
+        pytest.param(
+            [
+                {
+                    "serial_num": "122532006376",
+                    "selected_profile_id": " agf:common ",
+                    "requested_profile_id": None,
+                }
+            ],
+            id="selected-profile-is-not-an-exact-match",
+        ),
+        pytest.param(
+            [
+                {
+                    "serial_num": "122532006376",
+                    "selected_profile_id": "agf:common",
+                    "selectedProfileId": " agf:common ",
+                    "requested_profile_id": None,
+                }
+            ],
+            id="conflicting-raw-selected-profile-aliases",
+        ),
+        pytest.param(
+            [
+                {
+                    "serial_num": "122532006376",
+                    "selected_profile_id": None,
+                    "grid_profile_id": "agf:common",
+                    "requested_profile_id": None,
+                }
+            ],
+            id="write-id-without-explicit-selected-id",
+        ),
+    ],
+)
 async def test_grid_profile_confirmation_requires_explicit_target_feedback(
-    coordinator_factory, response
+    grid_profile_coordinator_factory, response
 ):
     from tests.components.enphase_ev.test_grid_profile_runtime import (
         _FakeGridProfileClient,
@@ -1964,7 +2248,8 @@ async def test_grid_profile_confirmation_requires_explicit_target_feedback(
     from custom_components.enphase_ev.grid_profile_runtime import GridProfileRuntime
 
     client = _FakeGridProfileClient()
-    coord = coordinator_factory(serials=[], client=client)
+    coord = grid_profile_coordinator_factory(serials=[], client=client)
+    _set_grid_profile_gateway_inventory(coord, "122532006376")
     runtime = GridProfileRuntime(coord)
     coord.grid_profile_runtime = runtime
     runtime._start_pending_refresh = Mock()
@@ -1976,11 +2261,20 @@ async def test_grid_profile_confirmation_requires_explicit_target_feedback(
     update = coord.control_updates.updates[("grid_profile", None)]
     assert update.status == "pending"
     assert update.observed is None
+    assert runtime.pending_profile_id == "agf:common"
+    assert runtime.pending_gateway_serial == "122532006376"
     client.async_get_activation_device_list.return_value = [
-        {"serial_num": "122532006376", "grid_profile_id": "agf:common"},
+        {
+            "serial_num": "122532006376",
+            "selected_profile_id": "agf:common",
+            "requestedProfileId": None,
+            "isRetired": False,
+        },
         {"serial_num": "other-gateway", "grid_profile_id": "agf:other"},
     ]
-    await runtime.async_refresh_device_status(force=True)
+    await runtime.async_refresh(force=True, load_profiles=False)
+    assert runtime.pending_profile_id is None
+    assert runtime.pending_gateway_serial is None
     assert update.status == "confirmed"
     assert update.observed == {
         "profile_id": "agf:common",

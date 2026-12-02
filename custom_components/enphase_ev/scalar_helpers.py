@@ -35,6 +35,13 @@ def coerce_optional_bool(value: object) -> bool | None:
     return coerce_snapshot_bool(value)
 
 
+def coerce_binary_bool(value: object) -> bool | None:
+    """Parse an explicit flag whose numeric representation is limited to 0 or 1."""
+    if isinstance(value, (int, float)) and value not in (0, 1):
+        return None
+    return coerce_optional_bool(value)
+
+
 def sum_optional_values(values: object) -> float | None:
     """Sum valid finite samples, preserving missing versus a measured zero."""
 

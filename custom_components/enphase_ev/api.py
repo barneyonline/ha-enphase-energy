@@ -15,6 +15,7 @@ import re
 from contextlib import asynccontextmanager
 from datetime import date, datetime
 from collections.abc import AsyncIterator, Mapping
+from hashlib import sha256
 from typing import Any, Awaitable, Callable, Iterable, cast
 
 import aiohttp
@@ -80,6 +81,7 @@ from .api_client import vpp_surface as api_vpp_surface
 from .api_models import (
     AuthTokens as AuthTokens,
     ChargerInfo as ChargerInfo,
+    GridProfileApplyAcknowledgement,
     SiteInfo as SiteInfo,
     TextResponse as TextResponse,
 )
@@ -409,6 +411,7 @@ class EnphaseEVClient(MqttStreamSurface):
         self.activation_auth_revision = 0
         self._activation_referer: str | None = None
         self._activation_settings_grid_profiles: list[tuple[str, str]] = []
+        self._activation_read_retry_until: dict[str, float] = {}
         self._hems_site_supported: bool | None = None
         self._system_dashboard_summary_payload: dict[str, object] | None = None
         self._reauth_cb: Callable[[], Awaitable[bool]] | None = reauth_callback
@@ -491,6 +494,16 @@ class EnphaseEVClient(MqttStreamSurface):
         "Update headers when auth credentials change."
 
         return api_header_surface.update_credentials(self, eauth=eauth, cookie=cookie)
+
+    def share_activation_retry_deadlines(self, deadlines: dict[str, float]) -> None:
+        """Keep provider deadlines with the entry when this client is replaced."""
+        for family, deadline in self._activation_read_retry_until.items():
+            deadlines[family] = max(deadline, deadlines.get(family, 0.0))
+        self._activation_read_retry_until = deadlines
+
+    def credential_digest(self) -> bytes:
+        """Compare credential identity across clients without sharing secret values."""
+        return sha256(json.dumps((self._cookie, self._eauth)).encode()).digest()
 
     def _bearer(self) -> str | None:
         "Extract Authorization bearer token from cookies if present."
@@ -837,12 +850,13 @@ class EnphaseEVClient(MqttStreamSurface):
         url: str,
         *,
         headers: dict[str, str | None] | Callable[[], dict[str, str | None]],
+        retry_family: str,
         **kwargs: Any,
     ) -> JsonDict:
         "Return Activation object JSON."
 
         return await api_activation_surface._activation_json(
-            self, method, url, headers=headers, **kwargs
+            self, method, url, headers=headers, retry_family=retry_family, **kwargs
         )
 
     def _battery_config_cookie_eauth_headers(
@@ -1860,6 +1874,10 @@ class EnphaseEVClient(MqttStreamSurface):
     async def async_get_export_limit_settings(self) -> object:
         return await export_limit_surface.read_settings(self)
 
+    async def async_get_export_limit_summary(self) -> object:
+        """Return the site-level portal PEL summary for diagnostics."""
+        return await export_limit_surface.read_summary(self)
+
     async def async_get_export_limit_form(self) -> list[tuple[str, str]]:
         return await export_limit_surface.read_form(self)
 
@@ -1901,7 +1919,8 @@ class EnphaseEVClient(MqttStreamSurface):
         part_num: str | None,
         ensemble_envoy: bool,
         profile_id: str,
-    ) -> JsonDict:
+        before_write: Callable[[], None] | None = None,
+    ) -> JsonDict | GridProfileApplyAcknowledgement:
         "Apply a cloud Activation grid profile to a Gateway."
 
         return await api_activation_surface.async_apply_grid_profile(
@@ -1910,6 +1929,7 @@ class EnphaseEVClient(MqttStreamSurface):
             part_num=part_num,
             ensemble_envoy=ensemble_envoy,
             profile_id=profile_id,
+            before_write=before_write,
         )
 
     async def battery_profile_details(

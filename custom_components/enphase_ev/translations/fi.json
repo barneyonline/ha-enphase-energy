@@ -459,13 +459,13 @@
       "message": "Laiteohjelmistopäivitykset ovat vain tiedoksi."
     },
     "grid_profile_installer_required": {
-      "message": "Verkkoprofiilin hallinta edellyttää Enphase Activationin asentajaoikeuksia."
+      "message": "Enphase eväsi luvan muuttaa verkkoprofiilia."
     },
     "grid_profile_profile_invalid": {
       "message": "Valittu verkkoprofiili ei ole saatavilla tämän kohteen maassa ja alueella."
     },
     "grid_profile_gateway_required": {
-      "message": "Verkkoprofiilin käyttöönotto edellyttää Cloud Activation Gateway -tietuetta."
+      "message": "Verkkoprofiilin muuttaminen edellyttää varmennettua yhdyskäytävää ja tunnettua järjestelmäkokoonpanoa."
     },
     "grid_profile_apply_failed": {
       "message": "Verkkoprofiilin käyttöönotto epäonnistui."
@@ -476,6 +476,9 @@
     "grid_profile_region_invalid": {
       "message": "Valittu verkkoprofiilin alue ei ole käytettävissä."
     },
+    "grid_profile_session_expired": {
+      "message": "Enlighten-istunto on vanhentunut tai hylätty. Avaa Tunnistautuminen, tunnistaudu uudelleen ja yritä sitten uudelleen."
+    },
     "grid_profile_unavailable": {
       "message": "Verkkoprofiilin hallinta ei ole käytettävissä."
     },
@@ -483,7 +486,7 @@
       "message": "Ota asentajan verkkoprofiilin hallinta käyttöön integraation asetuksissa ennen tämän toiminnon käyttämistä."
     },
     "export_limit_unavailable": {
-      "message": "Syöttöraja ei ole käytettävissä. Tarvitaan asentajan käyttöoikeus ja tuettu yhden yhdyskäytävän kokoonpano."
+      "message": "Syöttöraja ei ole käytettävissä."
     },
     "export_limit_invalid": {
       "message": "Anna kokonaisluku watteina väliltä 0–100000."
@@ -723,8 +726,8 @@
         },
         "menu_option_descriptions": {
           "grid_toggle": "Määritä verkkotilan manuaaliset ohjaimet.",
-          "grid_profile": "Selaa ja ota käyttöön asentajille tarkoitettuja Activation-verkkoprofiileja.",
-          "export_limit": "Määritä järjestelmän verkkosyötön rajat."
+          "grid_profile": "Selaa ja ota käyttöön verkkoprofiileja.",
+          "export_limit": "Aseta järjestelmän verkkoon syötön rajat tai poista ne käytöstä."
         }
       },
       "grid_toggle": {
@@ -762,7 +765,7 @@
       },
       "grid_profile_applied": {
         "title": "Verkkoprofiilin päivitys hyväksytty",
-        "description": "Enphase hyväksyi verkkoprofiilin päivityksen profiilille **{selected_profile}**.\n\nPyydetty profiilin tunnus: **{requested_profile_id}**\n\nPilvitila: **{cloud_apply_status}**\n\nUuden profiilin näkyminen nykyisenä voi kestää enintään **5 minuuttia**, kun pilvi ja Gateway viimeistelevät käsittelyn. Grid Profile -anturi päivittyy, kun Activation-tietue ilmoittaa uuden nykyisen profiilin."
+        "description": "Enphase hyväksyi verkkoprofiilin päivityksen profiilille **{selected_profile}**.\n\nPyydetty profiilin tunnus: **{requested_profile_id}**\n\nPilvitila: **{cloud_apply_status}**\n\nPäivitys odottaa, kunnes yhdyskäytävän tila vahvistaa uuden profiilin. Verkkoprofiilin anturi päivittyy vahvistuksen jälkeen."
       },
       "grid_toggle_otp": {
         "title": "Vahvista verkkotilan muutos",
@@ -815,9 +818,9 @@
               "export_limit_controls_enabled": "Ota syöttörajan ohjaus käyttöön"
             },
             "data_description": {
-              "grid_profile_controls_enabled": "Hakee vain asentajalle tarkoitetut verkkoprofiilin metatiedot ja ottaa profiilitoiminnot käyttöön. Oletuksena poissa käytöstä. Edellyttää asentajan käyttöoikeuksia. Oletus: Pois käytöstä.",
+              "grid_profile_controls_enabled": "Selaa ja ota käyttöön verkkoprofiileja. Oletus: Pois käytöstä.",
               "microinverter_power_enabled": "Ottaa käyttöön kaikki mikroinvertterikohtaiset tehoanturit, kun asentajan telemetria on saatavilla. Edellyttää asentajan käyttöoikeuksia. Oletus: Pois käytöstä.",
-              "export_limit_controls_enabled": "Määritä järjestelmän verkkosyötön rajat. Edellyttää asentajan käyttöoikeuksia. Oletus: Pois käytöstä."
+              "export_limit_controls_enabled": "Määritä järjestelmän verkkosyötön rajat. Oletus: Pois käytöstä."
             }
           }
         },
@@ -850,8 +853,8 @@
           "microinverter_lifetime_energy_enabled": "Ottaa käyttöön kaikki mikroinvertterikohtaiset elinkaarienergia-anturit. Oletus: Pois käytöstä.",
           "microinverter_power_enabled": "Ottaa käyttöön kaikki mikroinvertterikohtaiset tehoanturit, kun asentajan telemetria on saatavilla. Edellyttää asentajan käyttöoikeuksia. Oletus: Pois käytöstä.",
           "vpp_events_enabled": "Noutaa VPP/ELRP-aikataulut Enphaselta ja luo tapahtumaentiteetit vain ohjelmaan liitetyille kohteille. Oletuksena pois käytöstä. Oletus: Pois käytöstä.",
-          "grid_profile_controls_enabled": "Hakee vain asentajalle tarkoitetut verkkoprofiilin metatiedot ja ottaa profiilitoiminnot käyttöön. Oletuksena poissa käytöstä. Edellyttää asentajan käyttöoikeuksia. Oletus: Pois käytöstä.",
-          "export_limit_controls_enabled": "Määritä järjestelmän verkkosyötön rajat. Edellyttää asentajan käyttöoikeuksia. Oletus: Pois käytöstä."
+          "grid_profile_controls_enabled": "Selaa ja ota käyttöön verkkoprofiileja. Oletus: Pois käytöstä.",
+          "export_limit_controls_enabled": "Määritä järjestelmän verkkosyötön rajat. Oletus: Pois käytöstä."
         }
       },
       "export_limit": {
@@ -892,7 +895,7 @@
       },
       "export_limit_readonly": {
         "title": "Syöttöraja",
-        "description": "Syöttöraja ei ole käytettävissä. Tarvitaan asentajan käyttöoikeus ja tuettu yhden yhdyskäytävän kokoonpano.\n\nNykyinen asetus: **{current}**"
+        "description": "Syöttörajaa ei voi muuttaa.\n\nNykyinen asetus: **{current}**"
       },
       "export_limit_defaults": {
         "title": "Oletusasetukset",
@@ -905,6 +908,7 @@
       }
     },
     "error": {
+      "control_change_pending": "Ohjausmuutos odottaa vahvistusta. Päivitä sen tila ennen uuden muutoksen lähettämistä.",
       "serials_required": "Valitse tai syötä vähintään yksi laturi.",
       "backup_required": "On erittäin suositeltavaa luoda täydellinen varmuuskopio ennen jatkamista.",
       "confirm_required": "Vahvista ennen jatkamista, että valitut lähde-entiteettien tunnukset määritetään uudelleen.",
@@ -913,12 +917,12 @@
       "envoy_entry_loaded": "Envoy-integraatiota ei voitu poistaa tilapäisesti käytöstä siirtoa varten.",
       "incompatible_energy_total": "Valitut entiteetit eivät ole yhteensopivia kumulatiivisia energiasummia.",
       "grid_profile_unavailable": "Verkkoprofiilin hallinta ei ole käytettävissä.",
-      "grid_profile_installer_required": "Verkkoprofiilin hallinta edellyttää asentajan käyttöoikeutta Enphase Activationiin.",
+      "grid_profile_installer_required": "Enphase eväsi luvan muuttaa verkkoprofiilia.",
       "grid_profile_no_regions": "Tämän kohteen maalle ei ole käytettävissä verkkoprofiilin alueita.",
       "grid_profile_no_profiles": "Mikään verkkoprofiili ei vastaa valittuja suodattimia.",
       "grid_profile_region_invalid": "Valittu verkkoprofiilin alue ei ole käytettävissä.",
       "grid_profile_profile_invalid": "Valittu verkkoprofiili ei ole käytettävissä tämän kohteen maalle ja alueelle.",
-      "grid_profile_gateway_required": "Verkkoprofiilin käyttöönotto edellyttää pilven Activation Gateway -tietuetta.",
+      "grid_profile_gateway_required": "Verkkoprofiilin muuttaminen edellyttää varmennettua yhdyskäytävää ja tunnettua järjestelmäkokoonpanoa.",
       "grid_profile_apply_failed": "Verkkoprofiilin käyttöönotto epäonnistui.",
       "grid_mode_invalid": "Valitse On Grid tai Off Grid.",
       "grid_mode_already_active": "Kohde on jo valitussa verkkotilassa.",
@@ -929,8 +933,9 @@
       "grid_otp_invalid_format": "Kertakoodin tulee sisältää täsmälleen neljä numeroa.",
       "grid_otp_invalid": "Kertakäyttöinen koodi on virheellinen tai vanhentunut.",
       "grid_envoy_serial_missing": "Tämän kohteen yhdyskäytävää ei voitu määrittää.",
-      "export_limit_unavailable": "Syöttöraja ei ole käytettävissä. Tarvitaan asentajan käyttöoikeus ja tuettu yhden yhdyskäytävän kokoonpano.",
+      "export_limit_unavailable": "Syöttöraja ei ole käytettävissä.",
       "export_limit_invalid": "Anna kokonaisluku watteina väliltä 0–100000.",
+      "grid_profile_selection_changed": "Asetukset muuttuivat. Tarkista päivitetyt asetukset ja vahvista uudelleen.",
       "export_limit_changed": "Asetukset muuttuivat. Tarkista päivitetyt asetukset ja vahvista uudelleen.",
       "export_limit_mismatch": "Enphasen asentajan lomake ei vastaa yhdyskäytävän asetuksia. Päivitä asetukset ja yritä uudelleen.",
       "export_limit_pending": "Odotetaan asetusten vahvistusta. Päivitä tila ennen uutta muutosta.",
@@ -945,7 +950,7 @@
       "migration_no_targets": "Yhtään yhteensopivaa Enphase Energy -anturia ei ole saatavilla siirtoon.",
       "migration_partial_failure": "Siirto pysähtyi osittaisen valmistumisen jälkeen.\n\nValmiit yhdistelmät:\n{completed_mappings}\n\nVirhe käsiteltäessä `{failed_entity_id}`: {failure_reason}\n\nPalauta varmuuskopiosta, jos tulos ei ole hyväksyttävä.",
       "grid_profile_unavailable": "Verkkoprofiilin hallinta ei ole käytettävissä.",
-      "grid_profile_installer_required": "Verkkoprofiilin hallinta edellyttää asentajan käyttöoikeutta Enphase Activationiin.",
+      "grid_profile_installer_required": "Enphase eväsi luvan muuttaa verkkoprofiilia.",
       "grid_profile_no_regions": "Tämän kohteen maalle ei ole käytettävissä verkkoprofiilin alueita.",
       "grid_mode_unavailable": "Verkkotilan ohjaus ei ole saatavilla tälle kohteelle.",
       "grid_mode_blocked": "Verkkotilan ohjaus on tällä hetkellä estetty: {reasons}.",

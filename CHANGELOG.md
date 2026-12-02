@@ -7,6 +7,11 @@ All notable changes to this project will be documented in this file.
 ### 🐛 Bug fixes
 
 - Show the effective EV charging reserve and battery charge and discharge switch states during AI Optimisation. Block edits to these settings before sending them to Enphase.
+- Keep Current Grid Profile readable from verified Enlighten Settings during an Activation outage. Grid Profile discovery uses the current Enlighten reference and catalog routes.
+- Read Export Limit directly from the verified active gateway. Check Enlighten's editable form before submitting a change, so an unavailable legacy Activation check does not block the control.
+- Let the Enphase Grid Profile write endpoint decide access for confirmed changes with verified gateway metadata when legacy installer status is inconclusive.
+- Honor Enphase's Retry-After deadline. If Enphase asks the integration to wait after an Export Limit write was sent, keep the request unconfirmed and defer readback.
+- Send a Grid Profile request once and keep it pending until Enphase confirms the exact profile on the same gateway.
 
 ## v5.7.0 - 2026-11-29
 

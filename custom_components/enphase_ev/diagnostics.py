@@ -674,6 +674,14 @@ async def async_get_config_entry_diagnostics(
         "firmware_catalog": firmware_catalog or None,
     }
 
+    export_limit_runtime = getattr(coord, "export_limit_runtime", None)
+    export_limit_diagnostics = getattr(export_limit_runtime, "diagnostics", None)
+    if callable(export_limit_diagnostics):
+        try:
+            diag["coordinator"]["export_limit"] = export_limit_diagnostics()
+        except DIAGNOSTIC_CAPTURE_ERRORS:
+            pass
+
     weather_coordinator = runtime_data.weather_coordinator
     if weather_coordinator is None:
         diag["coordinator"]["weather"] = {

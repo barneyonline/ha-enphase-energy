@@ -10,6 +10,7 @@ from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
+import aiohttp
 import pytest
 from homeassistant.components.sensor import SensorStateClass
 from homeassistant.const import UnitOfEnergy
@@ -90,14 +91,13 @@ async def test_async_setup_entry_registers_entities(
             "charging_level": 32,
         }
     )
-    coord.grid_profile_runtime = SimpleNamespace(
-        installer_access_confirmed=True,
-        installer_access_ever_confirmed=True,
-        support_state="installer_access_confirmed",
-        current_profile_display=MagicMock(return_value="Australia A Region (1.3.12)"),
-        current_profile_attributes=MagicMock(
-            return_value={"profile_id": "agf:current"}
-        ),
+    coord.grid_profile_runtime.support_state = "installer_access_confirmed"
+    coord.grid_profile_runtime.installer_access_ever_confirmed = True
+    coord.grid_profile_runtime.current_profile_display = MagicMock(
+        return_value="Australia A Region (1.3.12)"
+    )
+    coord.grid_profile_runtime.current_profile_attributes = MagicMock(
+        return_value={"profile_id": "agf:current"}
     )
     coord.export_limit_runtime = SimpleNamespace(
         enabled=True,
@@ -131,7 +131,6 @@ async def test_async_setup_entry_registers_entities(
     assert grid_profile.available
     assert grid_profile.native_value == "Australia A Region (1.3.12)"
     assert grid_profile.extra_state_attributes == {"profile_id": "agf:current"}
-    coord.grid_profile_runtime.installer_access_confirmed = False
     coord.grid_profile_runtime.support_state = "read_only_available"
     assert grid_profile.available
 
@@ -400,9 +399,86 @@ async def test_inverter_power_entity_is_added_after_delayed_telemetry(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("support_state", ["unknown", "activation_unavailable"])
-async def test_async_setup_preserves_grid_profile_registry_during_startup_probe(
-    hass, config_entry, coordinator_factory, support_state
+async def test_grid_profile_sensor_discovers_settings_fallback_on_runtime_update(
+    hass, config_entry, coordinator_factory, monkeypatch
+) -> None:
+    from custom_components.enphase_ev.sensor import async_setup_entry
+
+    coord = coordinator_factory(serials=[RANDOM_SERIAL])
+    hass.config_entries.async_update_entry(
+        config_entry, options={OPT_GRID_PROFILE_CONTROLS_ENABLED: True}
+    )
+    coord.config_entry = config_entry
+    config_entry.runtime_data = EnphaseRuntimeData(coordinator=coord)
+    gateway_serial = coord.inventory_view.primary_gateway_serial()
+    assert gateway_serial is not None
+    settings_html = f"""
+        <div><h4>Gateway - {gateway_serial}</h4>
+        Grid Profile: Australia A Region <button>Change</button></div>
+        <iframe src="/app/activation_ui/?token=header.payload.signature&amp;siteid={coord.site_id}"></iframe>
+    """
+    monkeypatch.setattr(coord.client, "_text", AsyncMock(return_value=settings_html))
+    activation_error = aiohttp.ClientResponseError(
+        SimpleNamespace(real_url="https://example.invalid/activation"), (), status=503
+    )
+    for method in (
+        "async_get_activation_reference_data",
+        "async_get_activation_record",
+        "async_get_activation_device_list",
+    ):
+        monkeypatch.setattr(
+            coord.client, method, AsyncMock(side_effect=activation_error)
+        )
+    added: list[Any] = []
+
+    await async_setup_entry(
+        hass,
+        config_entry,
+        lambda entities, update_before_add=False: added.extend(entities),
+    )
+
+    coord.publish_runtime_state_update("grid_profile")
+    assert not any(
+        isinstance(entity, sensor_mod.EnphaseCurrentGridProfileSensor)
+        for entity in added
+    )
+    initial_count = len(added)
+
+    await coord.async_refresh_grid_profile_metadata()
+
+    (grid_profile,) = added[initial_count:]
+    assert isinstance(grid_profile, sensor_mod.EnphaseCurrentGridProfileSensor)
+    assert grid_profile.available
+    assert grid_profile.native_value == "Australia A Region"
+    assert grid_profile.extra_state_attributes["source"] == "enlighten_settings"
+    assert (
+        grid_profile.extra_state_attributes["support_state"] == "activation_unavailable"
+    )
+    assert not coord.grid_profile_runtime.installer_access_confirmed
+
+    coord.publish_runtime_state_update("grid_profile")
+    assert len(added) == initial_count + 1
+
+    hass.config_entries.async_update_entry(
+        config_entry, options={OPT_GRID_PROFILE_CONTROLS_ENABLED: False}
+    )
+    coord.publish_runtime_state_update("grid_profile")
+    assert not grid_profile.available
+    assert len(added) == initial_count + 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("support_state", "preserve"),
+    [
+        ("unknown", True),
+        ("activation_unavailable", True),
+        ("session_expired", True),
+        ("installer_access_denied", False),
+    ],
+)
+async def test_async_setup_reconciles_grid_profile_registry_during_startup_probe(
+    hass, config_entry, coordinator_factory, support_state, preserve
 ) -> None:
     from homeassistant.helpers import entity_registry as er
 
@@ -410,11 +486,11 @@ async def test_async_setup_preserves_grid_profile_registry_during_startup_probe(
     from custom_components.enphase_ev.sensor import async_setup_entry
 
     coord = coordinator_factory(serials=[RANDOM_SERIAL])
-    coord.grid_profile_runtime = SimpleNamespace(
-        installer_access_confirmed=False,
-        installer_access_ever_confirmed=False,
-        support_state=support_state,
+    hass.config_entries.async_update_entry(
+        config_entry, options={OPT_GRID_PROFILE_CONTROLS_ENABLED: True}
     )
+    coord.config_entry = config_entry
+    coord.grid_profile_runtime.support_state = support_state
     config_entry.runtime_data = EnphaseRuntimeData(coordinator=coord)
     ent_reg = er.async_get(hass)
     unique_id = f"{DOMAIN}_site_{coord.site_id}_current_grid_profile"
@@ -433,9 +509,12 @@ async def test_async_setup_preserves_grid_profile_registry_during_startup_probe(
         lambda entities, update_before_add=False: added.extend(entities),
     )
 
-    preserved = ent_reg.async_get(entity_id)
-    assert preserved is not None
-    assert preserved.name == "Custom Grid Profile"
+    registry_entry = ent_reg.async_get(entity_id)
+    if preserve:
+        assert registry_entry is not None
+        assert registry_entry.name == "Custom Grid Profile"
+    else:
+        assert registry_entry is None
     assert not any(
         entity.unique_id.endswith("_current_grid_profile") for entity in added
     )

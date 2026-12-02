@@ -459,13 +459,13 @@
       "message": "Aparātprogrammatūras atjauninājumi ir tikai informatīvi."
     },
     "grid_profile_installer_required": {
-      "message": "Tīkla profila vadībai nepieciešama Enphase Activation uzstādītāja piekļuve."
+      "message": "Enphase neatļāva mainīt tīkla profilu."
     },
     "grid_profile_profile_invalid": {
       "message": "Atlasītais tīkla profils nav pieejams šīs vietas valstij un reģionam."
     },
     "grid_profile_gateway_required": {
-      "message": "Lai lietotu tīkla profilu, ir nepieciešams Cloud Activation Gateway ieraksts."
+      "message": "Lai mainītu tīkla profilu, ir nepieciešama pārbaudīta vārteja un zināma sistēmas konfigurācija."
     },
     "grid_profile_apply_failed": {
       "message": "Tīkla profila lietošana neizdevās."
@@ -476,6 +476,9 @@
     "grid_profile_region_invalid": {
       "message": "Atlasītais tīkla profila reģions nav pieejams."
     },
+    "grid_profile_session_expired": {
+      "message": "Enlighten sesija ir beigusies vai noraidīta. Atveriet Autentifikācija, autentificējieties atkārtoti un mēģiniet vēlreiz."
+    },
     "grid_profile_unavailable": {
       "message": "Tīkla profila vadība nav pieejama."
     },
@@ -483,7 +486,7 @@
       "message": "Pirms šīs darbības izmantošanas integrācijas opcijās iespējojiet uzstādītāja tīkla profila vadīklas."
     },
     "export_limit_unavailable": {
-      "message": "Eksporta ierobežojums nav pieejams. Nepieciešama uzstādītāja piekļuve un atbalstīta konfigurācija ar vienu vārteju."
+      "message": "Eksporta ierobežojums nav pieejams."
     },
     "export_limit_invalid": {
       "message": "Ievadiet veselus vatus no 0 līdz 100000."
@@ -723,8 +726,8 @@
         },
         "menu_option_descriptions": {
           "grid_toggle": "Konfigurēt manuālo tīkla režīma vadību.",
-          "grid_profile": "Pārlūkot un lietot tikai uzstādītājiem paredzētus Activation tīkla profilus.",
-          "export_limit": "Konfigurējiet sistēmas eksporta ierobežojumus."
+          "grid_profile": "Pārlūkojiet un piemērojiet tīkla profilus.",
+          "export_limit": "Iestatīt vai atspējot sistēmas elektroenerģijas nodošanas tīklā ierobežojumus."
         }
       },
       "grid_toggle": {
@@ -762,7 +765,7 @@
       },
       "grid_profile_applied": {
         "title": "Tīkla profila atjauninājums pieņemts",
-        "description": "Enphase pieņēma tīkla profila atjauninājumu profilam **{selected_profile}**.\n\nPieprasītā profila ID: **{requested_profile_id}**\n\nMākoņa statuss: **{cloud_apply_status}**\n\nVar paiet līdz **5 minūtēm**, līdz jaunais profils tiek rādīts kā pašreizējais, kamēr mākonis un Gateway pabeidz apstrādi. Grid Profile sensors tiks atjaunināts, kad Activation ieraksts ziņos par jauno pašreizējo profilu."
+        "description": "Enphase pieņēma tīkla profila atjauninājumu profilam **{selected_profile}**.\n\nPieprasītā profila ID: **{requested_profile_id}**\n\nMākoņa statuss: **{cloud_apply_status}**\n\nAtjauninājums gaida, līdz vārtejas statuss apstiprina jauno profilu. Tīkla profila sensors tiek atjaunināts pēc apstiprinājuma."
       },
       "grid_toggle_otp": {
         "title": "Apstipriniet tīkla režīma maiņu",
@@ -815,9 +818,9 @@
               "export_limit_controls_enabled": "Iespējot eksporta ierobežojuma vadību"
             },
             "data_description": {
-              "grid_profile_controls_enabled": "Iegūst tikai uzstādītājam pieejamos tīkla profila metadatus un iespējo profila darbības. Pēc noklusējuma atspējots. Nepieciešama uzstādītāja piekļuve. Noklusējums: Izslēgts.",
+              "grid_profile_controls_enabled": "Pārlūkojiet un piemērojiet tīkla profilus. Noklusējums: Izslēgts.",
               "microinverter_power_enabled": "Iespējo visus katra mikroinvertora jaudas sensorus, kad ir pieejama uzstādītāja telemetrija. Nepieciešama uzstādītāja piekļuve. Noklusējums: Izslēgts.",
-              "export_limit_controls_enabled": "Konfigurējiet sistēmas eksporta ierobežojumus. Nepieciešama uzstādītāja piekļuve. Noklusējums: Izslēgts."
+              "export_limit_controls_enabled": "Konfigurējiet sistēmas eksporta ierobežojumus. Noklusējums: Izslēgts."
             }
           }
         },
@@ -850,8 +853,8 @@
           "microinverter_lifetime_energy_enabled": "Iespējo visus katra mikroinvertora kopējās enerģijas sensorus. Noklusējums: Izslēgts.",
           "microinverter_power_enabled": "Iespējo visus katra mikroinvertora jaudas sensorus, kad ir pieejama uzstādītāja telemetrija. Nepieciešama uzstādītāja piekļuve. Noklusējums: Izslēgts.",
           "vpp_events_enabled": "Iegūst VPP/ELRP grafikus no Enphase un izveido notikumu entītijas tikai reģistrētām vietām. Pēc noklusējuma izslēgts. Noklusējums: Izslēgts.",
-          "grid_profile_controls_enabled": "Iegūst tikai uzstādītājam pieejamos tīkla profila metadatus un iespējo profila darbības. Pēc noklusējuma atspējots. Nepieciešama uzstādītāja piekļuve. Noklusējums: Izslēgts.",
-          "export_limit_controls_enabled": "Konfigurējiet sistēmas eksporta ierobežojumus. Nepieciešama uzstādītāja piekļuve. Noklusējums: Izslēgts."
+          "grid_profile_controls_enabled": "Pārlūkojiet un piemērojiet tīkla profilus. Noklusējums: Izslēgts.",
+          "export_limit_controls_enabled": "Konfigurējiet sistēmas eksporta ierobežojumus. Noklusējums: Izslēgts."
         }
       },
       "export_limit": {
@@ -892,7 +895,7 @@
       },
       "export_limit_readonly": {
         "title": "Eksporta ierobežojums",
-        "description": "Eksporta ierobežojums nav pieejams. Nepieciešama uzstādītāja piekļuve un atbalstīta konfigurācija ar vienu vārteju.\n\nPašreizējais iestatījums: **{current}**"
+        "description": "Eksporta ierobežojumu nevar mainīt.\n\nPašreizējais iestatījums: **{current}**"
       },
       "export_limit_defaults": {
         "title": "Noklusējuma iestatījumi",
@@ -905,6 +908,7 @@
       }
     },
     "error": {
+      "control_change_pending": "Vadības izmaiņa gaida apstiprinājumu. Pirms citas izmaiņas iesniegšanas atsvaidziniet tās statusu.",
       "serials_required": "Izvēlieties vai ievadiet vismaz vienu lādētāju.",
       "backup_required": "Pirms turpināšanas ļoti ieteicams izveidot pilnu dublējumu.",
       "confirm_required": "Apstipriniet, ka atlasītie avota entītiju ID tiks pārdalīti, pirms turpināt.",
@@ -913,12 +917,12 @@
       "envoy_entry_loaded": "Envoy integrāciju migrācijai nevarēja īslaicīgi izlādēt.",
       "incompatible_energy_total": "Atlasītās entītijas nav saderīgi kumulatīvie enerģijas kopsummu sensori.",
       "grid_profile_unavailable": "Tīkla profila vadība nav pieejama.",
-      "grid_profile_installer_required": "Tīkla profila vadībai nepieciešama uzstādītāja piekļuve Enphase Activation.",
+      "grid_profile_installer_required": "Enphase neatļāva mainīt tīkla profilu.",
       "grid_profile_no_regions": "Šīs vietas valstij nav pieejami tīkla profila reģioni.",
       "grid_profile_no_profiles": "Neviens tīkla profils neatbilst atlasītajiem filtriem.",
       "grid_profile_region_invalid": "Atlasītais tīkla profila reģions nav pieejams.",
       "grid_profile_profile_invalid": "Atlasītais tīkla profils nav pieejams šīs vietas valstij un reģionam.",
-      "grid_profile_gateway_required": "Tīkla profila lietošanai nepieciešams mākoņa Activation Gateway ieraksts.",
+      "grid_profile_gateway_required": "Lai mainītu tīkla profilu, ir nepieciešama pārbaudīta vārteja un zināma sistēmas konfigurācija.",
       "grid_profile_apply_failed": "Tīkla profila lietošana neizdevās.",
       "grid_mode_invalid": "Atlasiet On Grid vai Off Grid.",
       "grid_mode_already_active": "Vieta jau atrodas atlasītajā tīkla režīmā.",
@@ -929,8 +933,9 @@
       "grid_otp_invalid_format": "Vienreizējam kodam jābūt precīzi četriem cipariem.",
       "grid_otp_invalid": "Vienreizējais kods nav derīgs vai beidzies derīguma termiņš.",
       "grid_envoy_serial_missing": "Šīs vietas vārteju nevarēja noteikt.",
-      "export_limit_unavailable": "Eksporta ierobežojums nav pieejams. Nepieciešama uzstādītāja piekļuve un atbalstīta konfigurācija ar vienu vārteju.",
+      "export_limit_unavailable": "Eksporta ierobežojums nav pieejams.",
       "export_limit_invalid": "Ievadiet veselus vatus no 0 līdz 100000.",
+      "grid_profile_selection_changed": "Konfigurācija ir mainījusies. Pārskatiet atjauninātos iestatījumus un apstipriniet vēlreiz.",
       "export_limit_changed": "Konfigurācija ir mainījusies. Pārskatiet atjauninātos iestatījumus un apstipriniet vēlreiz.",
       "export_limit_mismatch": "Enphase uzstādītāja veidlapa neatbilst vārtejas iestatījumiem. Atsvaidziniet iestatījumus un mēģiniet vēlreiz.",
       "export_limit_pending": "Gaida konfigurācijas apstiprinājumu. Pirms citas izmaiņas atjauniniet statusu.",
@@ -945,7 +950,7 @@
       "migration_no_targets": "Migrācijai nav pieejami saderīgi Enphase Energy sensori.",
       "migration_partial_failure": "Migrācija apstājās pēc daļējas pabeigšanas.\n\nPabeigtās sasaistes:\n{completed_mappings}\n\nKļūda, apstrādājot `{failed_entity_id}`: {failure_reason}\n\nJa rezultāts nav pieņemams, atjaunojiet no dublējuma.",
       "grid_profile_unavailable": "Tīkla profila vadība nav pieejama.",
-      "grid_profile_installer_required": "Tīkla profila vadībai nepieciešama uzstādītāja piekļuve Enphase Activation.",
+      "grid_profile_installer_required": "Enphase neatļāva mainīt tīkla profilu.",
       "grid_profile_no_regions": "Šīs vietas valstij nav pieejami tīkla profila reģioni.",
       "grid_mode_unavailable": "Tīkla režīma vadība šai vietai nav pieejama.",
       "grid_mode_blocked": "Tīkla režīma vadība pašlaik ir bloķēta: {reasons}.",
