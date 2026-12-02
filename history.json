@@ -1,32 +1,8 @@
 {
   "current_status": "Fully Operational",
-  "generated_at": "2026-12-01T16:26:09.173879Z",
+  "generated_at": "2026-12-02T14:01:22.655268Z",
   "retention_days": 30,
   "samples": [
-    {
-      "checked_at": "2026-11-01T20:11:21.207997Z",
-      "checks_failed": 0,
-      "failed_check_names": [],
-      "status": "Fully Operational"
-    },
-    {
-      "checked_at": "2026-11-01T23:45:03.320432Z",
-      "checks_failed": 0,
-      "failed_check_names": [],
-      "status": "Fully Operational"
-    },
-    {
-      "checked_at": "2026-11-02T04:31:56.586530Z",
-      "checks_failed": 0,
-      "failed_check_names": [],
-      "status": "Fully Operational"
-    },
-    {
-      "checked_at": "2026-11-02T13:05:29.770946Z",
-      "checks_failed": 0,
-      "failed_check_names": [],
-      "status": "Fully Operational"
-    },
     {
       "checked_at": "2026-11-02T22:24:09.024276Z",
       "checks_failed": 0,
@@ -615,6 +591,12 @@
     },
     {
       "checked_at": "2026-12-01T16:26:09.173879Z",
+      "checks_failed": 0,
+      "failed_check_names": [],
+      "status": "Fully Operational"
+    },
+    {
+      "checked_at": "2026-12-02T14:01:22.655268Z",
       "checks_failed": 0,
       "failed_check_names": [],
       "status": "Fully Operational"

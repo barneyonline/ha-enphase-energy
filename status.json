@@ -1,5 +1,5 @@
 {
-  "checked_at": "2026-12-01T16:26:09.173879Z",
+  "checked_at": "2026-12-02T14:01:22.655268Z",
   "checks": [
     {
       "affects": true,
@@ -334,7 +334,7 @@
       "name": "session_history_criteria",
       "ok": true,
       "status": 200,
-      "url": "/service/enho_historical_events_ms/{site_id}/filter_criteria?source=evse&requestId=d73dacd8-3c82-4813-a55c-be808758104c&username=2999024"
+      "url": "/service/enho_historical_events_ms/{site_id}/filter_criteria?source=evse&requestId=3c1d7d05-b246-4b97-aae3-a2a2703ed557&username=2999024"
     },
     {
       "affects_broad_outage": true,
@@ -404,7 +404,7 @@
       "name": "evse_timeseries_daily_energy",
       "ok": true,
       "status": 200,
-      "url": "/service/timeseries/evse/timeseries/daily_energy?site_id={site_id}&source=evse&requestId=d73dacd8-3c82-4813-a55c-be808758104c&start_date=2026-12-01&username=2999024"
+      "url": "/service/timeseries/evse/timeseries/daily_energy?site_id={site_id}&source=evse&requestId=3c1d7d05-b246-4b97-aae3-a2a2703ed557&start_date=2026-12-02&username=2999024"
     },
     {
       "affects_broad_outage": true,
@@ -418,7 +418,7 @@
       "name": "evse_timeseries_lifetime_energy",
       "ok": true,
       "status": 200,
-      "url": "/service/timeseries/evse/timeseries/lifetime_energy?site_id={site_id}&source=evse&requestId=d73dacd8-3c82-4813-a55c-be808758104c&username=2999024"
+      "url": "/service/timeseries/evse/timeseries/lifetime_energy?site_id={site_id}&source=evse&requestId=3c1d7d05-b246-4b97-aae3-a2a2703ed557&username=2999024"
     },
     {
       "affects_broad_outage": true,
@@ -712,7 +712,7 @@
       "name": "inverter_production",
       "ok": true,
       "status": 200,
-      "url": "/systems/{site_id}/inverter_data_x/energy.json?start_date=2026-11-30&end_date=2026-12-01"
+      "url": "/systems/{site_id}/inverter_data_x/energy.json?start_date=2026-12-01&end_date=2026-12-02"
     },
     {
       "affects_broad_outage": true,
