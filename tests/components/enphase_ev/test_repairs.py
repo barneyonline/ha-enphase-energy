@@ -1740,7 +1740,9 @@ async def test_legacy_mode_promotion_cannot_associate_profileless_subtype(
     )
     await runtime.async_refresh_storm_guard_profile(force=True)
     with freeze_time(real_asyncio=True) as clock:
-        await runtime.async_set_system_profile("cost_savings")
+        await runtime.async_apply_battery_profile(
+            profile="cost_savings", reserve=20, require_exact_pending_match=False
+        )
         coord.client.battery_status = AsyncMock(
             return_value={
                 "storages": [

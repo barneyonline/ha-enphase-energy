@@ -2685,7 +2685,20 @@
         "name": "Plán vybíjení do sítě"
       },
       "restrict_battery_discharge_schedule": {
-        "name": "Plán omezení vybíjení baterie"
+        "name": "Plán omezení vybíjení baterie",
+        "state_attributes": {
+          "control_update_status": {
+            "name": "Stav požadavku",
+            "state": {
+              "cancelled": "Zrušeno",
+              "confirmed": "Konfigurace potvrzena",
+              "failed": "Selhalo",
+              "idle": "Nečinné",
+              "pending": "Čeká na vyřízení",
+              "unconfirmed": "Nepotvrzeno"
+            }
+          }
+        }
       },
       "evse_schedule_edit_mon": {
         "name": "Harmonogram pondělí"
@@ -2756,7 +2769,20 @@
         "name": "Režim nabíjení"
       },
       "system_profile": {
-        "name": "Systémový profil"
+        "name": "Systémový profil",
+        "state_attributes": {
+          "control_update_status": {
+            "name": "Stav požadavku",
+            "state": {
+              "cancelled": "Zrušeno",
+              "confirmed": "Konfigurace potvrzena",
+              "failed": "Selhalo",
+              "idle": "Nečinné",
+              "pending": "Čeká na vyřízení",
+              "unconfirmed": "Nepotvrzeno"
+            }
+          }
+        }
       },
       "evse_schedule_selected": {
         "name": "Harmonogram"

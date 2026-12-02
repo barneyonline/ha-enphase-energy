@@ -6453,6 +6453,50 @@ Observed usage:
 - The returned `topic` is treated as the response stream subscription topic before issuing the lean battery profile `PUT`.
 - A 60-second local probe subscribed to the returned `v1/server/response-stream/<stream_id>` topic without issuing a paired write and received no passive telemetry. Use `2.9.2.a` for the separate web-app Live Status telemetry stream.
 
+Five successful authorizer calls in a 2026-12-02 browser trial returned the
+same BatteryConfig response topic across page reloads and changes to System
+Profile and Restrict Battery Discharge. A follow-up capture decoded the MQTT
+frames for four writes on that site. Every PUT sent a `Requestid` header and
+returned HTTP 200 with a body containing only `message`. Every write was
+followed by both a `type: "profile"` and a `type: "battery"` message on the
+shared topic. Both types used `messageType: "profile_change_response"`,
+`requestType: "mqtt"`, and `status: 1`.
+
+| PUT target | Profile message | Battery message |
+| --- | --- | --- |
+| Self-Consumption with 20% reserve | Echoed profile and reserve after 2.86 s | Echoed profile and `rbdControl.enabled: false` after 2.88 s |
+| Restrict Battery Discharge enabled | Omitted profile and reserve | Echoed `rbdControl.enabled: true` after 3.48 s |
+| Restrict Battery Discharge disabled | Omitted profile and reserve | Echoed `rbdControl.enabled: false` after 2.82 s |
+| AI Optimisation with 20% reserve | Echoed profile, reserve, and subtype after 7.29 s | Echoed profile and `rbdControl.enabled: false` after 7.28 s |
+
+No decoded response echoed the PUT's `Requestid` or exposed a separate
+correlation field. The RBD messages carried no schedule ID. The payload
+timestamp and arrival order aligned the messages with the isolated writes in
+this trial. They leave the write attempt ambiguous when multiple writes can
+produce the same payload. In particular, a Profile write can carry an RBD
+value, and a reserve write can carry a profile value. System Profile and RBD
+use fresh reads for request confirmation. For an ordinary System Profile mode
+change, a matching stream message can trigger one additional Profile read
+when the post-write refresh has yet to confirm the mode.
+
+A second 2026-12-02 trial compared fresh GETs started after HTTP acceptance
+with GETs started after the matching MQTT message. It used Enlighten writes
+and direct authenticated reads. The RBD check used the integration's current
+order of Settings followed by schedules. Times are measured from the PUT.
+
+| PUT target | First read after HTTP 200 | Matching MQTT message | Read started after MQTT |
+| --- | --- | --- | --- |
+| Self-Consumption | Profile still showed AI Optimisation at 2.38 s | 3.26 s | Profile confirmed Self-Consumption at 4.15 s |
+| AI Optimisation | Profile still showed Self-Consumption at 2.29 s | 6.28 s | Profile confirmed AI Optimisation at 7.49 s |
+| Restrict Battery Discharge enabled | Settings still showed disabled at 1.76 s. Schedules confirmed enabled at 2.03 s. | 3.34 s | No read taken |
+| Restrict Battery Discharge disabled | Settings still showed enabled at 2.31 s. Schedules confirmed disabled at 2.58 s. | 4.68 s | Settings confirmed disabled at 5.86 s |
+
+The MQTT message triggered a fresh Profile read after the first read returned
+the old mode in both directions. The first RBD schedules response contained
+the requested entry flag before MQTT arrived. Family Settings still determine
+RBD switch confirmation in Home Assistant. These timings measure raw API
+responses from one site.
+
 ### 5.2 Site Settings
 ```
 GET /service/batteryConfig/api/v1/siteSettings/<site_id>?userId=<user_id>

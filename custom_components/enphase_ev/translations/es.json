@@ -2685,7 +2685,20 @@
         "name": "Horario de descarga a la red"
       },
       "restrict_battery_discharge_schedule": {
-        "name": "Horario de restricción de descarga de la batería"
+        "name": "Horario de restricción de descarga de la batería",
+        "state_attributes": {
+          "control_update_status": {
+            "name": "Estado de la solicitud",
+            "state": {
+              "cancelled": "Cancelado",
+              "confirmed": "Configuración confirmada",
+              "failed": "Fallido",
+              "idle": "Inactivo",
+              "pending": "Pendiente",
+              "unconfirmed": "Sin confirmar"
+            }
+          }
+        }
       },
       "evse_schedule_edit_mon": {
         "name": "Horario del lunes"
@@ -2756,7 +2769,20 @@
         "name": "Modo de carga"
       },
       "system_profile": {
-        "name": "Perfil del sistema"
+        "name": "Perfil del sistema",
+        "state_attributes": {
+          "control_update_status": {
+            "name": "Estado de la solicitud",
+            "state": {
+              "cancelled": "Cancelado",
+              "confirmed": "Configuración confirmada",
+              "failed": "Fallido",
+              "idle": "Inactivo",
+              "pending": "Pendiente",
+              "unconfirmed": "Sin confirmar"
+            }
+          }
+        }
       },
       "evse_schedule_selected": {
         "name": "Horario"

@@ -23,7 +23,7 @@ from .battery_schedule_editor import (
     battery_schedule_type_options,
     battery_scheduler_enabled,
 )
-from .control_updates import current_control_value
+from .control_updates import control_request_status, current_control_value
 from .const import DOMAIN, OPT_EXPORT_LIMIT_DEFAULT_WATTS, OPT_EXPORT_LIMIT_SLEW_RATE
 from .export_limit_runtime import ExportLimitRuntime, fail
 from .entity import battery_schedule_supported
@@ -458,13 +458,21 @@ class SystemProfileSelect(CoordinatorEntity, SelectEntity):  # type: ignore[misc
 
     @property
     def current_option(self) -> str | None:
-        selected = self._coord.battery_displayed_profile
+        selected = self._coord.battery_configuration_profile
         if not selected:
             return None
         return battery_profile_label(
             selected,
             hass=getattr(self, "hass", None) or self._coord.hass,
         )
+
+    @property
+    def extra_state_attributes(self) -> dict[str, object]:
+        return {
+            "control_update_status": control_request_status(
+                self._coord, "system_profile"
+            )
+        }
 
     async def async_select_option(self, option: str) -> None:
         labels = self._coord.battery_profile_option_labels

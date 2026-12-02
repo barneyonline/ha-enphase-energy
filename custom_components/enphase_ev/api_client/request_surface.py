@@ -256,7 +256,7 @@ async def _json(
                             for trace in request_session.trace_configs
                         ):
                             raise RuntimeError(
-                                "Guarded reserve write requires the request trace"
+                                "Guarded write requires the request trace"
                             )
                         request_kwargs = {**kwargs, "trace_request_ctx": on_dispatch}
                     if not allow_replay:
@@ -358,7 +358,11 @@ async def _json(
                                 self._mark_payload_healthy(endpoint or None)
                             return {}
                         if r.status >= 400:
-                            if on_dispatch is not None and r.status < 500:
+                            if (
+                                on_dispatch is not None
+                                and not allow_replay
+                                and r.status < 500
+                            ):
                                 # A guarded write's rejection is definitive at the headers.
                                 raise make_response_error(r, None)
                             body_text: str | None = None

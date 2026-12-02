@@ -2685,7 +2685,20 @@
         "name": "Aikataulu verkkoon purkamiselle"
       },
       "restrict_battery_discharge_schedule": {
-        "name": "Akun purkauksen rajoitusaikataulu"
+        "name": "Akun purkauksen rajoitusaikataulu",
+        "state_attributes": {
+          "control_update_status": {
+            "name": "Pyynnön tila",
+            "state": {
+              "cancelled": "Peruttu",
+              "confirmed": "Asetukset vahvistettu",
+              "failed": "Epäonnistui",
+              "idle": "Jouten",
+              "pending": "Odottaa",
+              "unconfirmed": "Vahvistamaton"
+            }
+          }
+        }
       },
       "evse_schedule_edit_mon": {
         "name": "Maanantain aikataulu"
@@ -2756,7 +2769,20 @@
         "name": "Lataustila"
       },
       "system_profile": {
-        "name": "Järjestelmäprofiili"
+        "name": "Järjestelmäprofiili",
+        "state_attributes": {
+          "control_update_status": {
+            "name": "Pyynnön tila",
+            "state": {
+              "cancelled": "Peruttu",
+              "confirmed": "Asetukset vahvistettu",
+              "failed": "Epäonnistui",
+              "idle": "Jouten",
+              "pending": "Odottaa",
+              "unconfirmed": "Vahvistamaton"
+            }
+          }
+        }
       },
       "evse_schedule_selected": {
         "name": "Aikataulu"

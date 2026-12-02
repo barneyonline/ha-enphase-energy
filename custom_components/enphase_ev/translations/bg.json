@@ -2685,7 +2685,20 @@
         "name": "График за разреждане към мрежата"
       },
       "restrict_battery_discharge_schedule": {
-        "name": "График за ограничаване на разреждането на батерията"
+        "name": "График за ограничаване на разреждането на батерията",
+        "state_attributes": {
+          "control_update_status": {
+            "name": "Състояние на заявката",
+            "state": {
+              "cancelled": "Отменено",
+              "confirmed": "Конфигурацията е потвърдена",
+              "failed": "Неуспешно",
+              "idle": "В покой",
+              "pending": "В очакване",
+              "unconfirmed": "Непотвърдено"
+            }
+          }
+        }
       },
       "evse_schedule_edit_mon": {
         "name": "График за понеделник"
@@ -2756,7 +2769,20 @@
         "name": "Режим на зареждане"
       },
       "system_profile": {
-        "name": "Системен профил"
+        "name": "Системен профил",
+        "state_attributes": {
+          "control_update_status": {
+            "name": "Състояние на заявката",
+            "state": {
+              "cancelled": "Отменено",
+              "confirmed": "Конфигурацията е потвърдена",
+              "failed": "Неуспешно",
+              "idle": "В покой",
+              "pending": "В очакване",
+              "unconfirmed": "Непотвърдено"
+            }
+          }
+        }
       },
       "evse_schedule_selected": {
         "name": "График"

@@ -2685,7 +2685,20 @@
         "name": "Iškrovimo į tinklą tvarkaraštis"
       },
       "restrict_battery_discharge_schedule": {
-        "name": "Baterijos iškrovimo ribojimo tvarkaraštis"
+        "name": "Baterijos iškrovimo ribojimo tvarkaraštis",
+        "state_attributes": {
+          "control_update_status": {
+            "name": "Užklausos būsena",
+            "state": {
+              "cancelled": "Atšaukta",
+              "confirmed": "Konfigūracija patvirtinta",
+              "failed": "Nepavyko",
+              "idle": "Neaktyvu",
+              "pending": "Laukiama",
+              "unconfirmed": "Nepatvirtinta"
+            }
+          }
+        }
       },
       "evse_schedule_edit_mon": {
         "name": "Pirmadienio tvarkaraštis"
@@ -2756,7 +2769,20 @@
         "name": "Įkrovimo režimas"
       },
       "system_profile": {
-        "name": "Sistemos profilis"
+        "name": "Sistemos profilis",
+        "state_attributes": {
+          "control_update_status": {
+            "name": "Užklausos būsena",
+            "state": {
+              "cancelled": "Atšaukta",
+              "confirmed": "Konfigūracija patvirtinta",
+              "failed": "Nepavyko",
+              "idle": "Neaktyvu",
+              "pending": "Laukiama",
+              "unconfirmed": "Nepatvirtinta"
+            }
+          }
+        }
       },
       "evse_schedule_selected": {
         "name": "Tvarkaraštis"

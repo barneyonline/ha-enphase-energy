@@ -2685,7 +2685,20 @@
         "name": "Program de descărcare în rețea"
       },
       "restrict_battery_discharge_schedule": {
-        "name": "Program de restricționare a descărcării bateriei"
+        "name": "Program de restricționare a descărcării bateriei",
+        "state_attributes": {
+          "control_update_status": {
+            "name": "Starea solicitării",
+            "state": {
+              "cancelled": "Anulată",
+              "confirmed": "Configurație confirmată",
+              "failed": "Eșuat",
+              "idle": "Inactiv",
+              "pending": "În așteptare",
+              "unconfirmed": "Neconfirmat"
+            }
+          }
+        }
       },
       "evse_schedule_edit_mon": {
         "name": "Programare luni"
@@ -2756,7 +2769,20 @@
         "name": "Mod de încărcare"
       },
       "system_profile": {
-        "name": "Profil de sistem"
+        "name": "Profil de sistem",
+        "state_attributes": {
+          "control_update_status": {
+            "name": "Starea solicitării",
+            "state": {
+              "cancelled": "Anulată",
+              "confirmed": "Configurație confirmată",
+              "failed": "Eșuat",
+              "idle": "Inactiv",
+              "pending": "În așteptare",
+              "unconfirmed": "Neconfirmat"
+            }
+          }
+        }
       },
       "evse_schedule_selected": {
         "name": "Programare"

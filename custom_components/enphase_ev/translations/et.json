@@ -2685,7 +2685,20 @@
         "name": "Võrku tühjendamise ajakava"
       },
       "restrict_battery_discharge_schedule": {
-        "name": "Aku tühjendamise piirangu ajakava"
+        "name": "Aku tühjendamise piirangu ajakava",
+        "state_attributes": {
+          "control_update_status": {
+            "name": "Taotluse olek",
+            "state": {
+              "cancelled": "Tühistatud",
+              "confirmed": "Seadistus kinnitatud",
+              "failed": "Nurjus",
+              "idle": "Jõude",
+              "pending": "Ootel",
+              "unconfirmed": "Kinnitamata"
+            }
+          }
+        }
       },
       "evse_schedule_edit_mon": {
         "name": "Esmaspäeva ajakava"
@@ -2756,7 +2769,20 @@
         "name": "Laadimisrežiim"
       },
       "system_profile": {
-        "name": "Süsteemi profiil"
+        "name": "Süsteemi profiil",
+        "state_attributes": {
+          "control_update_status": {
+            "name": "Taotluse olek",
+            "state": {
+              "cancelled": "Tühistatud",
+              "confirmed": "Seadistus kinnitatud",
+              "failed": "Nurjus",
+              "idle": "Jõude",
+              "pending": "Ootel",
+              "unconfirmed": "Kinnitamata"
+            }
+          }
+        }
       },
       "evse_schedule_selected": {
         "name": "Ajakava"

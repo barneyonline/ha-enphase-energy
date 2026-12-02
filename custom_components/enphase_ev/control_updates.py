@@ -154,6 +154,8 @@ class ControlUpdates:
         serial: str | None,
         values: dict[str, object],
         tokens: Mapping[tuple[str, str | None], object],
+        *,
+        request_values: dict[str, object] | None = None,
     ) -> None:
         key = (control, serial)
         update = self.updates.get(key)
@@ -167,7 +169,8 @@ class ControlUpdates:
             or update.status in {"failed", "cancelled"}
         ):
             return
-        update.observed = {**(update.observed or {}), **deepcopy(values)}
+        feedback = values if request_values is None else request_values
+        update.observed = {**(update.observed or {}), **deepcopy(feedback)}
         if not update.submitting and self._matches(update):
             update.status = "confirmed"
             self._cancel_timeout(update)
@@ -280,6 +283,13 @@ def current_control_value(
         if runtime
         else fallback
     )
+
+
+def control_request_status(coord: Any, control: str) -> str:
+    """Return the status of the control's own site-level request."""
+    runtime: ControlUpdates | None = getattr(coord, "control_updates", None)
+    update = runtime.updates.get((control, None)) if runtime else None
+    return update.status if update is not None else "idle"
 
 
 def tracked_control(

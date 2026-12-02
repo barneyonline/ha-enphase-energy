@@ -2685,7 +2685,20 @@
         "name": "Zeitplan für Netzeinspeisung"
       },
       "restrict_battery_discharge_schedule": {
-        "name": "Zeitplan für eingeschränkte Batterieentladung"
+        "name": "Zeitplan für eingeschränkte Batterieentladung",
+        "state_attributes": {
+          "control_update_status": {
+            "name": "Anfragestatus",
+            "state": {
+              "cancelled": "Abgebrochen",
+              "confirmed": "Konfiguration bestätigt",
+              "failed": "Fehlgeschlagen",
+              "idle": "Inaktiv",
+              "pending": "Ausstehend",
+              "unconfirmed": "Unbestätigt"
+            }
+          }
+        }
       },
       "evse_schedule_edit_mon": {
         "name": "Zeitplan Montag"
@@ -2756,7 +2769,20 @@
         "name": "Lademodus"
       },
       "system_profile": {
-        "name": "Systemprofil"
+        "name": "Systemprofil",
+        "state_attributes": {
+          "control_update_status": {
+            "name": "Anfragestatus",
+            "state": {
+              "cancelled": "Abgebrochen",
+              "confirmed": "Konfiguration bestätigt",
+              "failed": "Fehlgeschlagen",
+              "idle": "Inaktiv",
+              "pending": "Ausstehend",
+              "unconfirmed": "Unbestätigt"
+            }
+          }
+        }
       },
       "evse_schedule_selected": {
         "name": "Zeitplan"

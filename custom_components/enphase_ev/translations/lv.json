@@ -2685,7 +2685,20 @@
         "name": "Izlādes tīklā grafiks"
       },
       "restrict_battery_discharge_schedule": {
-        "name": "Akumulatora izlādes ierobežošanas grafiks"
+        "name": "Akumulatora izlādes ierobežošanas grafiks",
+        "state_attributes": {
+          "control_update_status": {
+            "name": "Pieprasījuma statuss",
+            "state": {
+              "cancelled": "Atcelts",
+              "confirmed": "Konfigurācija apstiprināta",
+              "failed": "Neizdevās",
+              "idle": "Dīkstāve",
+              "pending": "Gaida",
+              "unconfirmed": "Neapstiprināts"
+            }
+          }
+        }
       },
       "evse_schedule_edit_mon": {
         "name": "Pirmdienas grafiks"
@@ -2756,7 +2769,20 @@
         "name": "Uzlādes režīms"
       },
       "system_profile": {
-        "name": "Sistēmas profils"
+        "name": "Sistēmas profils",
+        "state_attributes": {
+          "control_update_status": {
+            "name": "Pieprasījuma statuss",
+            "state": {
+              "cancelled": "Atcelts",
+              "confirmed": "Konfigurācija apstiprināta",
+              "failed": "Neizdevās",
+              "idle": "Dīkstāve",
+              "pending": "Gaida",
+              "unconfirmed": "Neapstiprināts"
+            }
+          }
+        }
       },
       "evse_schedule_selected": {
         "name": "Grafiks"

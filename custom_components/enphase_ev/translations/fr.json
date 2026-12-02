@@ -2685,7 +2685,20 @@
         "name": "Programme de décharge vers le réseau"
       },
       "restrict_battery_discharge_schedule": {
-        "name": "Programme de restriction de décharge de la batterie"
+        "name": "Programme de restriction de décharge de la batterie",
+        "state_attributes": {
+          "control_update_status": {
+            "name": "État de la demande",
+            "state": {
+              "cancelled": "Annulée",
+              "confirmed": "Configuration confirmée",
+              "failed": "Échec",
+              "idle": "Inactif",
+              "pending": "En attente",
+              "unconfirmed": "Non confirmé"
+            }
+          }
+        }
       },
       "evse_schedule_edit_mon": {
         "name": "Programmation du lundi"
@@ -2756,7 +2769,20 @@
         "name": "Mode de charge"
       },
       "system_profile": {
-        "name": "Profil système"
+        "name": "Profil système",
+        "state_attributes": {
+          "control_update_status": {
+            "name": "État de la demande",
+            "state": {
+              "cancelled": "Annulée",
+              "confirmed": "Configuration confirmée",
+              "failed": "Échec",
+              "idle": "Inactif",
+              "pending": "En attente",
+              "unconfirmed": "Non confirmé"
+            }
+          }
+        }
       },
       "evse_schedule_selected": {
         "name": "Programmation"

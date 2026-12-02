@@ -2685,7 +2685,20 @@
         "name": "Programma di scarica verso la rete"
       },
       "restrict_battery_discharge_schedule": {
-        "name": "Programma di restrizione della scarica della batteria"
+        "name": "Programma di restrizione della scarica della batteria",
+        "state_attributes": {
+          "control_update_status": {
+            "name": "Stato della richiesta",
+            "state": {
+              "cancelled": "Annullata",
+              "confirmed": "Configurazione confermata",
+              "failed": "Non riuscito",
+              "idle": "Inattivo",
+              "pending": "In attesa",
+              "unconfirmed": "Non confermato"
+            }
+          }
+        }
       },
       "evse_schedule_edit_mon": {
         "name": "Pianificazione lunedì"
@@ -2756,7 +2769,20 @@
         "name": "Modalità di ricarica"
       },
       "system_profile": {
-        "name": "Profilo del sistema"
+        "name": "Profilo del sistema",
+        "state_attributes": {
+          "control_update_status": {
+            "name": "Stato della richiesta",
+            "state": {
+              "cancelled": "Annullata",
+              "confirmed": "Configurazione confermata",
+              "failed": "Non riuscito",
+              "idle": "Inattivo",
+              "pending": "In attesa",
+              "unconfirmed": "Non confermato"
+            }
+          }
+        }
       },
       "evse_schedule_selected": {
         "name": "Pianificazione"

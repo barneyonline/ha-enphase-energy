@@ -153,6 +153,8 @@ See the [Wiki](https://github.com/barneyonline/ha-enphase-energy/wiki) for insta
 - EV charging controls, actual charging status, and session history
 - Charging and schedule sync actions can target an area or group and exclude individual charger devices.
 - Battery profiles, reserve settings, schedules, and supported PowerMatch controls
+  - Open the **System Profile** or **Restrict Battery Discharge Schedule** control details to see the status of its latest request. The selected profile and switch state follow normal polling.
+  - On MQTT-capable sites, a matching Enphase response can trigger a fresh System Profile read if the initial refresh still shows the previous mode. The fresh read confirms the change when it returns the requested mode.
   - In AI Optimisation, **Minimum battery for EV charging** shows the Battery Reserve. The affected battery charging and discharging entities report their effective state with a `read_only` attribute. Home Assistant still renders its standard controls. The integration rejects changes to these settings, including battery schedule actions that would write to the same controls.
 - Array monitoring and optional per-microinverter energy and power sensors
 - Heat-pump status, SG-Ready mode, and energy monitoring

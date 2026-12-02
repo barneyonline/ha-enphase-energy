@@ -2685,7 +2685,20 @@
         "name": "Agendamento de descarga para a rede"
       },
       "restrict_battery_discharge_schedule": {
-        "name": "Agendamento de restrição de descarga da bateria"
+        "name": "Agendamento de restrição de descarga da bateria",
+        "state_attributes": {
+          "control_update_status": {
+            "name": "Status da solicitação",
+            "state": {
+              "cancelled": "Cancelado",
+              "confirmed": "Configuração confirmada",
+              "failed": "Falhou",
+              "idle": "Inativo",
+              "pending": "Pendente",
+              "unconfirmed": "Não confirmado"
+            }
+          }
+        }
       },
       "evse_schedule_edit_mon": {
         "name": "Programação de segunda-feira"
@@ -2756,7 +2769,20 @@
         "name": "Modo de carga"
       },
       "system_profile": {
-        "name": "Perfil do sistema"
+        "name": "Perfil do sistema",
+        "state_attributes": {
+          "control_update_status": {
+            "name": "Status da solicitação",
+            "state": {
+              "cancelled": "Cancelado",
+              "confirmed": "Configuração confirmada",
+              "failed": "Falhou",
+              "idle": "Inativo",
+              "pending": "Pendente",
+              "unconfirmed": "Não confirmado"
+            }
+          }
+        }
       },
       "evse_schedule_selected": {
         "name": "Programação"

@@ -2685,7 +2685,20 @@
         "name": "Hálózatba kisütési ütemezés"
       },
       "restrict_battery_discharge_schedule": {
-        "name": "Akkumulátorkisütés-korlátozási ütemezés"
+        "name": "Akkumulátorkisütés-korlátozási ütemezés",
+        "state_attributes": {
+          "control_update_status": {
+            "name": "A kérés állapota",
+            "state": {
+              "cancelled": "Megszakítva",
+              "confirmed": "Konfiguráció megerősítve",
+              "failed": "Sikertelen",
+              "idle": "Tétlen",
+              "pending": "Függőben levő",
+              "unconfirmed": "Nem megerősített"
+            }
+          }
+        }
       },
       "evse_schedule_edit_mon": {
         "name": "Hétfői ütemezés"
@@ -2756,7 +2769,20 @@
         "name": "Töltési mód"
       },
       "system_profile": {
-        "name": "Rendszerprofil"
+        "name": "Rendszerprofil",
+        "state_attributes": {
+          "control_update_status": {
+            "name": "A kérés állapota",
+            "state": {
+              "cancelled": "Megszakítva",
+              "confirmed": "Konfiguráció megerősítve",
+              "failed": "Sikertelen",
+              "idle": "Tétlen",
+              "pending": "Függőben levő",
+              "unconfirmed": "Nem megerősített"
+            }
+          }
+        }
       },
       "evse_schedule_selected": {
         "name": "Ütemezés"

@@ -1987,6 +1987,7 @@ class EnphaseEVClient(MqttStreamSurface):
         operation_mode_sub_type: str | None = None,
         devices: list[dict[str, Any]] | None = None,
         on_reserve_dispatch: Callable[[], None] | None = None,
+        on_profile_dispatch: Callable[[], None] | None = None,
         validate_payload: Callable[[Mapping[str, object]], None] | None = None,
     ) -> JsonDict:
         "Update the site battery profile and reserve percentage."
@@ -1998,6 +1999,7 @@ class EnphaseEVClient(MqttStreamSurface):
             operation_mode_sub_type=operation_mode_sub_type,
             devices=devices,
             on_reserve_dispatch=on_reserve_dispatch,
+            on_profile_dispatch=on_profile_dispatch,
             validate_payload=validate_payload,
         )
 
@@ -2005,6 +2007,27 @@ class EnphaseEVClient(MqttStreamSurface):
         "Return signed AWS IoT connection details for battery profile writes."
 
         return await api_battery_surface.battery_mqtt_signed_url(self)
+
+    async def wait_for_battery_profile_readback_signal(
+        self,
+        *,
+        profile: str,
+        reserve: int,
+        subtype: str | None,
+        current_dispatch: Callable[
+            [], api_battery_surface.BatteryProfileWriteDispatch | None
+        ],
+        on_subscribed: Callable[[], None],
+    ) -> api_battery_surface.BatteryProfileWriteDispatch | None:
+        """Return the dispatch that was active when a BatteryConfig message matched."""
+        return await api_battery_surface.wait_for_battery_profile_readback_signal(
+            self,
+            profile=profile,
+            reserve=reserve,
+            subtype=subtype,
+            current_dispatch=current_dispatch,
+            on_subscribed=on_subscribed,
+        )
 
     async def set_battery_reserve_confirmed(
         self,
