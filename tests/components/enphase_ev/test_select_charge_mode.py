@@ -1629,6 +1629,33 @@ def test_system_profile_control_and_sensor_wait_for_confirmation(coordinator_fac
 
 
 @pytest.mark.asyncio
+async def test_system_profile_request_status_is_independent_of_display(
+    coordinator_factory,
+):
+    from custom_components.enphase_ev.select import SystemProfileSelect
+
+    coord = coordinator_factory()
+    coord._battery_profile = "self-consumption"
+    entity = SystemProfileSelect(coord)
+    runtime = coord.control_updates
+    key = ("system_profile", None)
+
+    assert entity.extra_state_attributes["control_update_status"] == "idle"
+    request = runtime.begin(
+        *key, {"profile_key": "backup_only"}, {"profile_key": "self-consumption"}
+    )
+    assert entity.extra_state_attributes["control_update_status"] == "pending"
+
+    runtime.finish(key, request)
+    assert entity.extra_state_attributes["control_update_status"] == "pending"
+    assert entity.current_option == "Self-Consumption"
+    coord._battery_profile = "backup_only"
+    runtime.observe(*key, {"profile_key": "backup_only"}, runtime.read_tokens())
+    assert entity.extra_state_attributes["control_update_status"] == "confirmed"
+    assert entity.current_option == "Full Backup"
+
+
+@pytest.mark.asyncio
 async def test_system_profile_select_sets_profile(coordinator_factory):
     from custom_components.enphase_ev.select import SystemProfileSelect
 

@@ -4,6 +4,11 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+### 🔧 Improvements
+
+- Show request status in the System Profile and Restrict Battery Discharge Schedule control details. The displayed profile and schedule state continue to follow polling.
+- Confirm System Profile changes sooner on MQTT-capable sites by using a matching BatteryConfig message to trigger one fresh Profile read after a stale initial refresh.
+
 ### 🐛 Bug fixes
 
 - Show the effective EV charging reserve and battery charge and discharge switch states during AI Optimisation. Block edits to these settings before sending them to Enphase.

@@ -23,7 +23,7 @@ from .battery_schedule_editor import (
     DAY_ORDER,
     battery_scheduler_enabled,
 )
-from .control_updates import current_control_value
+from .control_updates import control_request_status, current_control_value
 from .const import DOMAIN
 from .entity import (
     battery_write_access_explicitly_denied as _battery_write_access_explicitly_denied,
@@ -968,6 +968,14 @@ class RestrictBatteryDischargeScheduleSwitch(_BaseBatteryScheduleSwitch):
             setter_name="async_set_restrict_battery_discharge_schedule_enabled",
             suggested_object_id="restrict_battery_discharge_schedule",
         )
+
+    @property
+    def extra_state_attributes(self) -> dict[str, object]:
+        attrs = super().extra_state_attributes
+        attrs["control_update_status"] = control_request_status(
+            self._coord, "rbd_schedule"
+        )
+        return attrs
 
     def _extra_schedule_state_attributes(self) -> dict[str, object]:
         return {

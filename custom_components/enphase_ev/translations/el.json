@@ -2690,7 +2690,20 @@
         "name": "Πρόγραμμα εκφόρτισης προς το δίκτυο"
       },
       "restrict_battery_discharge_schedule": {
-        "name": "Πρόγραμμα περιορισμού εκφόρτισης μπαταρίας"
+        "name": "Πρόγραμμα περιορισμού εκφόρτισης μπαταρίας",
+        "state_attributes": {
+          "control_update_status": {
+            "name": "Κατάσταση αιτήματος",
+            "state": {
+              "cancelled": "Ακυρώθηκε",
+              "confirmed": "Επιβεβαιωμένη διαμόρφωση",
+              "failed": "Απέτυχε",
+              "idle": "Αδρανές",
+              "pending": "Εκκρεμής",
+              "unconfirmed": "Μη επιβεβαιωμένο"
+            }
+          }
+        }
       },
       "evse_schedule_edit_mon": {
         "name": "Πρόγραμμα Δευτέρας"
@@ -2761,7 +2774,20 @@
         "name": "Λειτουργία φόρτισης"
       },
       "system_profile": {
-        "name": "Προφίλ συστήματος"
+        "name": "Προφίλ συστήματος",
+        "state_attributes": {
+          "control_update_status": {
+            "name": "Κατάσταση αιτήματος",
+            "state": {
+              "cancelled": "Ακυρώθηκε",
+              "confirmed": "Επιβεβαιωμένη διαμόρφωση",
+              "failed": "Απέτυχε",
+              "idle": "Αδρανές",
+              "pending": "Εκκρεμής",
+              "unconfirmed": "Μη επιβεβαιωμένο"
+            }
+          }
+        }
       },
       "evse_schedule_selected": {
         "name": "Πρόγραμμα"

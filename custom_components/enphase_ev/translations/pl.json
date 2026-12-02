@@ -2690,7 +2690,20 @@
         "name": "Harmonogram rozładowania do sieci"
       },
       "restrict_battery_discharge_schedule": {
-        "name": "Harmonogram ograniczenia rozładowania baterii"
+        "name": "Harmonogram ograniczenia rozładowania baterii",
+        "state_attributes": {
+          "control_update_status": {
+            "name": "Stan żądania",
+            "state": {
+              "cancelled": "Anulowano",
+              "confirmed": "Konfiguracja potwierdzona",
+              "failed": "Niepowodzenie",
+              "idle": "Bezczynny",
+              "pending": "Oczekujący",
+              "unconfirmed": "Niepotwierdzone"
+            }
+          }
+        }
       },
       "evse_schedule_edit_mon": {
         "name": "Harmonogram na poniedziałek"
@@ -2761,7 +2774,20 @@
         "name": "Tryb ładowania"
       },
       "system_profile": {
-        "name": "Profil systemu"
+        "name": "Profil systemu",
+        "state_attributes": {
+          "control_update_status": {
+            "name": "Stan żądania",
+            "state": {
+              "cancelled": "Anulowano",
+              "confirmed": "Konfiguracja potwierdzona",
+              "failed": "Niepowodzenie",
+              "idle": "Bezczynny",
+              "pending": "Oczekujący",
+              "unconfirmed": "Niepotwierdzone"
+            }
+          }
+        }
       },
       "evse_schedule_selected": {
         "name": "Harmonogram"

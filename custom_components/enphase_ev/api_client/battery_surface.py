@@ -9,12 +9,14 @@ import re
 import time
 import uuid
 from collections.abc import Callable, Mapping
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from http import HTTPStatus
 from typing import TYPE_CHECKING, Any, cast
 from urllib.parse import unquote
 
 import aiohttp
+from multidict import CIMultiDict, CIMultiDictProxy
+from yarl import URL
 
 from ..const import (
     BASE_URL,
@@ -1861,6 +1863,7 @@ async def set_battery_profile(
     operation_mode_sub_type: str | None = None,
     devices: list[dict[str, Any]] | None = None,
     on_reserve_dispatch: Callable[[], None] | None = None,
+    on_profile_dispatch: Callable[[], None] | None = None,
     validate_payload: Callable[[Mapping[str, object]], None] | None = None,
 ) -> JsonDict:
     """Update the site battery profile and reserve percentage."""
@@ -1885,7 +1888,7 @@ async def set_battery_profile(
         supports_mqtt=self._battery_config_supports_mqtt,
         partial_payload_only=reserve_only,
         allow_replay=not reserve_only,
-        on_dispatch=on_reserve_dispatch,
+        on_dispatch=on_reserve_dispatch or on_profile_dispatch,
         validate_payload=validate_payload,
     )
 
@@ -1906,6 +1909,150 @@ async def battery_mqtt_signed_url(self: EnphaseEVClient) -> JsonDict:
 def _valid_mqtt_text(value: str) -> bool:
     """Check the MQTT 3.1.1 UTF-8 string constraints relevant to the ticket."""
     return "\0" not in value and len(value.encode()) <= 65535
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class _BatteryConfigResponseStream:
+    endpoint: str
+    topic: str
+    username: str
+    duration: int
+
+
+async def _battery_config_response_stream(
+    self: EnphaseEVClient,
+) -> _BatteryConfigResponseStream | None:
+    """Validate the signed BatteryConfig response subscription."""
+    signed = await self.battery_mqtt_signed_url()
+    if not isinstance(signed, dict):
+        return None
+
+    endpoint = self._coerce_text(signed.get("aws_iot_endpoint"))
+    topic = self._coerce_text(signed.get("topic"))
+    duration = signed.get("stream_duration")
+    try:
+        username = self._site_livestream_mqtt_username(signed)
+        valid_topic = topic is not None and _valid_mqtt_text(topic)
+    except UnicodeError:
+        username = None
+        valid_topic = False
+    if not (
+        endpoint
+        and topic
+        and valid_topic
+        and topic.startswith("v1/server/response-stream/")
+        and "+" not in topic
+        and "#" not in topic
+        and username
+        and _valid_mqtt_text(username)
+        and type(duration) is int
+        and 0 < duration <= 2**31 - 1
+    ):
+        return None
+    return _BatteryConfigResponseStream(endpoint, topic, username, duration)
+
+
+def _matches_profile_stream_message(
+    payload: dict[str, object],
+    profile: str | None,
+    reserve: int,
+    started_at_ms: int | None,
+) -> bool:
+    reported_reserve = payload.get("batteryBackupPercentage")
+    status = payload.get("status")
+    timestamp = payload.get("ts")
+    return (
+        payload.get("messageType") == "profile_change_response"
+        and payload.get("type") == "profile"
+        and payload.get("requestType") == "mqtt"
+        and profile is not None
+        and normalize_battery_profile_key(payload.get("profile")) == profile
+        and type(reported_reserve) is int
+        and reported_reserve == reserve
+        and type(status) is int
+        and status in (0, 1)
+        and type(timestamp) is int
+        and started_at_ms is not None
+        and started_at_ms <= timestamp <= time.time_ns() // 1_000_000 + 60_000
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class BatteryProfileWriteDispatch:
+    """An individual Profile PUT attempt and its dispatch time."""
+
+    started_at_ms: int
+
+
+async def wait_for_battery_profile_readback_signal(
+    self: EnphaseEVClient,
+    *,
+    profile: str,
+    reserve: int,
+    subtype: str | None,
+    current_dispatch: Callable[[], BatteryProfileWriteDispatch | None],
+    on_subscribed: Callable[[], None],
+) -> BatteryProfileWriteDispatch | None:
+    """Return the dispatch that was active when a Profile stream message matched."""
+    ticket = await _battery_config_response_stream(self)
+    if ticket is None:
+        return None
+    origin = "https://battery-profile-ui.enphaseenergy.com"
+    matched_dispatch: BatteryProfileWriteDispatch | None = None
+
+    async def ready() -> None:
+        on_subscribed()
+
+    def match(payload: dict[str, object]) -> bool:
+        nonlocal matched_dispatch
+        dispatch = current_dispatch()
+        reported_subtype = payload.get("operationModeSubType")
+        if (
+            dispatch is not None
+            and _matches_profile_stream_message(
+                payload, profile, reserve, dispatch.started_at_ms
+            )
+            and payload["status"] == 1
+            and (
+                subtype is None
+                or reported_subtype == subtype
+                or (subtype == "" and reported_subtype is None)
+            )
+        ):
+            matched_dispatch = dispatch
+            return True
+        return False
+
+    try:
+        await self._await_mqtt_write_result(
+            ticket.endpoint,
+            ticket.topic,
+            ticket.username,
+            after_subscribe=ready,
+            match=match,
+            timeout_s=min(ticket.duration, 30),
+            origin=origin,
+        )
+        return matched_dispatch
+    except aiohttp.WSServerHandshakeError as err:
+        # Keep rate-limit metadata without retaining the broker URL or headers.
+        retry_after = err.headers.get("Retry-After") if err.headers else None
+        headers = CIMultiDict[str]()
+        if retry_after is not None:
+            headers["Retry-After"] = retry_after
+        url = URL(origin)
+        raise aiohttp.ClientResponseError(
+            aiohttp.RequestInfo(url, "GET", CIMultiDictProxy(CIMultiDict()), url),
+            (),
+            status=err.status,
+            message="BatteryConfig MQTT handshake rejected",
+            headers=CIMultiDictProxy(headers),
+        ) from None
+    except (aiohttp.ClientError, OSError) as err:
+        _LOGGER.debug(
+            "Battery Profile MQTT stream unavailable (%s)", type(err).__name__
+        )
+        return None
 
 
 async def set_battery_reserve_confirmed(
@@ -1954,69 +2101,28 @@ async def set_battery_reserve_confirmed(
             on_submitted()
 
     try:
-        signed = await self.battery_mqtt_signed_url()
+        ticket = await _battery_config_response_stream(self)
     except (aiohttp.ClientError, OSError, Unauthorized) as err:
-        _LOGGER.debug(
-            "Battery reserve MQTT ticket unavailable (%s)", type(err).__name__
-        )
-        signed = {}
-    if not isinstance(signed, dict):
-        signed = {}
-
-    endpoint = self._coerce_text(signed.get("aws_iot_endpoint"))
-    topic = self._coerce_text(signed.get("topic"))
-    duration = signed.get("stream_duration")
-    try:
-        username = self._site_livestream_mqtt_username(signed)
-        valid_topic = topic is not None and _valid_mqtt_text(topic)
-    except UnicodeError:
-        username = None
-        valid_topic = False
-    if not (
-        endpoint
-        and topic
-        and valid_topic
-        and topic.startswith("v1/server/response-stream/")
-        and "+" not in topic
-        and "#" not in topic
-        and username
-        and _valid_mqtt_text(username)
-        and type(duration) is int
-        and 0 < duration <= 2**31 - 1
-    ):
+        _LOGGER.debug("BatteryConfig MQTT ticket unavailable (%s)", type(err).__name__)
+        ticket = None
+    if ticket is None:
         await put()
         return BatteryReserveWriteOutcome.NEEDS_READBACK
-
     expected_profile = normalize_battery_profile_key(profile)
 
     def match(payload: dict[str, object]) -> bool:
-        reserve = payload.get("batteryBackupPercentage")
-        status = payload.get("status")
-        timestamp = payload.get("ts")
-        return (
-            payload.get("messageType") == "profile_change_response"
-            and payload.get("type") == "profile"
-            and payload.get("requestType") == "mqtt"
-            and expected_profile is not None
-            and normalize_battery_profile_key(payload.get("profile"))
-            == expected_profile
-            and type(reserve) is int
-            and reserve == battery_backup_percentage
-            and type(status) is int
-            and status in (0, 1)
-            and type(timestamp) is int
-            and sent_at_ms is not None
-            and sent_at_ms <= timestamp <= time.time_ns() // 1_000_000 + 60_000
+        return _matches_profile_stream_message(
+            payload, expected_profile, battery_backup_percentage, sent_at_ms
         )
 
     try:
         matched = await self._await_mqtt_write_result(
-            endpoint,
-            topic,
-            username,
+            ticket.endpoint,
+            ticket.topic,
+            ticket.username,
             after_subscribe=put,
             match=match,
-            timeout_s=duration,
+            timeout_s=ticket.duration,
             origin="https://battery-profile-ui.enphaseenergy.com",
         )
     except (aiohttp.ClientError, OSError) as err:

@@ -237,6 +237,134 @@ async def test_battery_mqtt_signed_url_requests_expected_endpoint() -> None:
     assert kwargs["params"] == {"userId": "100"}
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("subtype", [None, "", "prioritize-energy"])
+async def test_profile_stream_signal_requires_fresh_successful_profile_value(subtype):
+    client = _make_client()
+    ticket = _signed_payload()
+    client.battery_mqtt_signed_url = AsyncMock(return_value=ticket)
+    ready = Mock()
+    dispatch = api_battery.BatteryProfileWriteDispatch(150)
+    current_dispatch = None
+    report = {
+        "type": "profile",
+        "messageType": "profile_change_response",
+        "requestType": "mqtt",
+        "profile": "ai_optimisation",
+        "operationModeSubType": "prioritize-energy",
+        "batteryBackupPercentage": 20,
+        "status": 1,
+        "ts": 200,
+    }
+
+    async def await_response(
+        endpoint, topic, username, *, after_subscribe, match, timeout_s, origin
+    ):
+        nonlocal current_dispatch
+        assert endpoint == ticket["aws_iot_endpoint"]
+        assert topic == ticket["topic"]
+        assert username.startswith("?")
+        assert timeout_s == 30
+        assert origin == "https://battery-profile-ui.enphaseenergy.com"
+        assert not match(report)
+        await after_subscribe()
+        assert not match(report)
+        current_dispatch = dispatch
+        assert not match({**report, "type": "battery"})
+        assert not match({**report, "status": 0})
+        assert not match({**report, "ts": 100})
+        assert not match({**report, "batteryBackupPercentage": 21})
+        assert match({**report, "operationModeSubType": None}) is (
+            subtype != "prioritize-energy"
+        )
+        assert match({**report, "operationModeSubType": ""}) is (
+            subtype != "prioritize-energy"
+        )
+        assert match(report) is (subtype != "")
+        current_dispatch = api_battery.BatteryProfileWriteDispatch(190)
+        return {**report, "operationModeSubType": subtype}
+
+    client._await_mqtt_write_result = AsyncMock(side_effect=await_response)
+
+    assert (
+        await client.wait_for_battery_profile_readback_signal(
+            profile="ai_optimisation",
+            reserve=20,
+            subtype=subtype,
+            current_dispatch=lambda: current_dispatch,
+            on_subscribed=ready,
+        )
+        is dispatch
+    )
+    ready.assert_called_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("scenario", ["unavailable", "expired", "disconnect"])
+async def test_profile_stream_unavailable_returns_no_signal(scenario):
+    client = _make_client()
+    client.battery_mqtt_signed_url = AsyncMock(
+        return_value={} if scenario == "unavailable" else _signed_payload()
+    )
+    client._await_mqtt_write_result = AsyncMock(
+        side_effect=(
+            aiohttp.ClientConnectionError() if scenario == "disconnect" else None
+        ),
+        return_value=None,
+    )
+
+    assert not await client.wait_for_battery_profile_readback_signal(
+        profile="ai_optimisation",
+        reserve=20,
+        subtype=None,
+        current_dispatch=lambda: api_battery.BatteryProfileWriteDispatch(150),
+        on_subscribed=Mock(),
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "received_headers",
+    [
+        None,
+        {"Authorization": "private"},
+        {"Retry-After": "120", "X-Private": "private"},
+    ],
+)
+async def test_profile_mqtt_handshake_keeps_only_safe_backoff_metadata(
+    received_headers,
+):
+    client = _make_client()
+    client.battery_mqtt_signed_url = AsyncMock(return_value=_signed_payload())
+    request_info = SimpleNamespace(real_url="wss://private-broker.example/mqtt")
+    client._await_mqtt_write_result = AsyncMock(
+        side_effect=aiohttp.WSServerHandshakeError(
+            request_info,
+            (),
+            status=429,
+            headers=received_headers,
+        )
+    )
+
+    with pytest.raises(aiohttp.ClientResponseError) as failure:
+        await client.wait_for_battery_profile_readback_signal(
+            profile="ai_optimisation",
+            reserve=20,
+            subtype=None,
+            current_dispatch=lambda: api_battery.BatteryProfileWriteDispatch(150),
+            on_subscribed=Mock(),
+        )
+
+    assert failure.value.status == 429
+    assert dict(failure.value.headers) == (
+        {"Retry-After": "120"}
+        if received_headers and "Retry-After" in received_headers
+        else {}
+    )
+    assert "private" not in str(failure.value)
+    assert failure.value.__cause__ is None
+
+
 @pytest.mark.parametrize(
     ("status", "outcome"),
     [
@@ -819,14 +947,20 @@ async def test_response_stream_sends_keepalive_during_incoming_traffic():
 
 
 @pytest.mark.asyncio
-async def test_reserve_cancelled_while_connection_is_queued_never_dispatches(
-    monkeypatch, loopback_sockets
+@pytest.mark.parametrize("write_kind", ["reserve", "profile"])
+async def test_guarded_write_rechecks_while_connection_is_queued(
+    monkeypatch, loopback_sockets, write_kind
 ):
     from aiohttp import web
     from aiohttp.test_utils import TestServer
 
     blocked, queued, release = asyncio.Event(), asyncio.Event(), asyncio.Event()
     dispatched, submitted, received = Mock(), Mock(), Mock()
+    current = True
+
+    def validate(_payload):
+        if not current:
+            raise asyncio.CancelledError
 
     async def hold(_request):
         blocked.set()
@@ -872,19 +1006,30 @@ async def test_reserve_cancelled_while_connection_is_queued_never_dispatches(
         blocker = asyncio.create_task(use_connection())
         try:
             await asyncio.wait_for(blocked.wait(), timeout=5)
-            command = asyncio.create_task(
-                client.set_battery_reserve_confirmed(
+            if write_kind == "reserve":
+                request = client.set_battery_reserve_confirmed(
                     profile="self-consumption",
                     battery_backup_percentage=25,
                     validate_payload=Mock(),
                     on_dispatched=dispatched,
                     on_submitted=submitted,
                 )
-            )
+            else:
+                request = client.set_battery_profile(
+                    profile="self-consumption",
+                    battery_backup_percentage=25,
+                    validate_payload=validate,
+                    on_profile_dispatch=dispatched,
+                )
+            command = asyncio.create_task(request)
             await asyncio.wait_for(queued.wait(), timeout=5)
-            command.cancel()
+            if write_kind == "reserve":
+                command.cancel()
+            else:
+                current = False
+                release.set()
             with pytest.raises(asyncio.CancelledError):
-                await command
+                await asyncio.wait_for(command, timeout=5)
         finally:
             release.set()
             await blocker

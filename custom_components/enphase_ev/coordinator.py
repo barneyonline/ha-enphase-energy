@@ -1382,6 +1382,7 @@ class EnphaseCoordinator(
                 sorted(self._runtime_publication_revisions.items())
             ),
             locked_ai_reserve_edit_range=self.battery_runtime.locked_ai_reserve_edit_range(),
+            battery_configuration_profile=self.battery_configuration_profile,
             revision=self._publication_revision,
         )
         previous = self._integration_snapshot
@@ -1400,6 +1401,7 @@ class EnphaseCoordinator(
                 features=candidate.features,
                 runtime_revisions=candidate.runtime_revisions,
                 locked_ai_reserve_edit_range=candidate.locked_ai_reserve_edit_range,
+                battery_configuration_profile=candidate.battery_configuration_profile,
                 revision=self._publication_revision,
             )
         self._integration_snapshot = candidate
@@ -7065,7 +7067,7 @@ class EnphaseCoordinator(
 
     @property
     def savings_use_battery_after_peak(self) -> bool | None:
-        profile = self.battery_displayed_profile
+        profile = self.battery_configuration_profile
         if profile != "cost_savings":
             return None
         subtype = getattr(self, "_battery_operation_mode_sub_type", None)
@@ -7079,7 +7081,15 @@ class EnphaseCoordinator(
             return False
         if getattr(self, "_battery_show_savings_mode", None) is False:
             return False
-        return self.battery_displayed_profile == "cost_savings"
+        return self.battery_configuration_profile == "cost_savings"
+
+    @property
+    def battery_configuration_profile(self) -> str | None:
+        """Use freshly confirmed Profile readback for profile configuration controls."""
+        return (
+            self.battery_runtime.confirmed_system_profile
+            or self.battery_displayed_profile
+        )
 
     @property
     def battery_reserve_editable(self) -> bool:
@@ -7113,14 +7123,14 @@ class EnphaseCoordinator(
                     return False
             elif rbd_show is False and reserve_show is not True:
                 return False
-        profile = self.battery_displayed_profile
+        profile = self.battery_configuration_profile
         if profile is None:
             return False
         return profile != "backup_only"
 
     @property
     def battery_reserve_min(self) -> int:
-        profile = self.battery_displayed_profile
+        profile = self.battery_configuration_profile
         if profile == "backup_only":
             return 100
         locked_range = self.battery_runtime.locked_ai_reserve_edit_range()
@@ -7135,7 +7145,7 @@ class EnphaseCoordinator(
 
     @property
     def battery_reserve_max(self) -> int:
-        profile = self.battery_displayed_profile
+        profile = self.battery_configuration_profile
         if profile == "backup_only":
             return 100
         locked_range = self.battery_runtime.locked_ai_reserve_edit_range()

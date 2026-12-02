@@ -168,6 +168,11 @@ def build_endpoint_family_policies() -> dict[str, EndpointFamilyPolicy]:
             max_backoff_s=3600.0,
             support_state_on_success=True,
         ),
+        "mqtt_signed_url": EndpointFamilyPolicy(
+            failure_backoff_schedule_s=(60.0, 300.0, 900.0),
+            max_backoff_s=900.0,
+            optional=True,
+        ),
         "storm_alert": EndpointFamilyPolicy(
             success_ttl_s=300.0,
             failure_backoff_schedule_s=(300.0, 900.0, 1800.0, 3600.0),

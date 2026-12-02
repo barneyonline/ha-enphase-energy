@@ -449,6 +449,20 @@ Runtime managers keep endpoint-family behavior out of the main coordinator:
   including when a Battery Settings read is still in flight. The check applies
   a reported idle task state and refreshes the Profile write context together
   after the paired reads agree and the Profile response is still current.
+  A System Profile mode change on an MQTT-capable site opens the BatteryConfig
+  response stream briefly before submitting the ordinary Profile write. The
+  ticket read respects auth and cooldown guards, and a failed subscription
+  setup backs off. A matching message from after dispatch can trigger one
+  guarded Profile read after the first post-write Profile response still reports
+  the previous mode. A matching Profile read confirms the request even if the
+  stream is unavailable or cached live status still shows the old mode. Fresh
+  live status can still confirm an unambiguous mode when it covers a fleet
+  verified by consistent site counts. Device report timestamps identify older
+  reports that cannot confirm the request or replace its result.
+  System Profile, Battery Reserve and Savings settings use the confirmed
+  configured mode while live status repeats the previous mode or is ambiguous.
+  A later Profile read can supersede it. AI-managed controls retain their live
+  context.
 - `evse_runtime.py` handles charger commands, fast polling, streaming, charge-mode cache, auth settings, and EVSE control side effects.
   Scheduler preference reads retain each charger's visible Smart/Green choices
   separately from its enabled mode. Charge Mode selects use those choices during

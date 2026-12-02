@@ -2690,7 +2690,20 @@
         "name": "Schema för urladdning till nätet"
       },
       "restrict_battery_discharge_schedule": {
-        "name": "Schema för begränsning av batteriurladdning"
+        "name": "Schema för begränsning av batteriurladdning",
+        "state_attributes": {
+          "control_update_status": {
+            "name": "Status för begäran",
+            "state": {
+              "cancelled": "Avbruten",
+              "confirmed": "Konfiguration bekräftad",
+              "failed": "Misslyckades",
+              "idle": "Inaktiv",
+              "pending": "Väntar",
+              "unconfirmed": "Obekräftad"
+            }
+          }
+        }
       },
       "evse_schedule_edit_mon": {
         "name": "Schema måndag"
@@ -2761,7 +2774,20 @@
         "name": "Laddläge"
       },
       "system_profile": {
-        "name": "Systemprofil"
+        "name": "Systemprofil",
+        "state_attributes": {
+          "control_update_status": {
+            "name": "Status för begäran",
+            "state": {
+              "cancelled": "Avbruten",
+              "confirmed": "Konfiguration bekräftad",
+              "failed": "Misslyckades",
+              "idle": "Inaktiv",
+              "pending": "Väntar",
+              "unconfirmed": "Obekräftad"
+            }
+          }
+        }
       },
       "evse_schedule_selected": {
         "name": "Schema"

@@ -9,7 +9,7 @@ import math
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import AsyncExitStack, asynccontextmanager
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field as dataclass_field, replace
 from datetime import datetime, time as dt_time, timedelta
 from datetime import timezone as _tz
 from functools import partial
@@ -23,12 +23,17 @@ from homeassistant.exceptions import ServiceValidationError
 from homeassistant.util import dt as dt_util
 
 from .api_client.battery_surface import (
+    BatteryProfileWriteDispatch,
     extract_battery_control_visibility,
     extract_battery_settings_reserve_context,
     normalize_battery_profile_key,
 )
 from .api_client.common import BatteryReserveWriteOutcome, guarded_read_scope
-from .api_client.errors import EnlightenReadSuperseded, Unauthorized
+from .api_client.errors import (
+    EnlightenReadSuperseded,
+    OptionalEndpointUnavailable,
+    Unauthorized,
+)
 from .battery_profile_mismatch import BatteryProfileMismatch
 from .battery_schedule_editor import (
     BatteryScheduleRecord,
@@ -91,6 +96,7 @@ from .const import (
     STORM_GUARD_PENDING_HOLD_S,
 )
 from .runtime_helpers import normalize_poll_intervals
+from .sensor_battery_helpers import battery_snapshot_last_reported
 from .device_types import member_is_retired, sanitize_member
 from .labels import battery_profile_label as translated_battery_profile_label
 from .log_redaction import redact_identifier, redact_site_id, redact_text
@@ -117,6 +123,8 @@ _LOGGER = logging.getLogger(__name__)
 
 
 _PROFILE_RECOVERY_RESERVE_RESTORE_DELAY_S = 75.0
+_SYSTEM_PROFILE_MQTT_SETUP_TIMEOUT_S = 4.0
+_SYSTEM_PROFILE_FIRST_READ_TIMEOUT_S = 30.0
 _INCOMPLETE_BATTERY_PROFILES = {None, "unknown", "unavailable", "n/a"}
 _LIVE_BATTERY_MODE_PROFILE_ALIASES = {
     "self-consumption": "self-consumption",
@@ -142,6 +150,38 @@ _LIVE_BATTERY_MODE_PROFILE_ALIASES = {
 @dataclass(slots=True)
 class _RepairProfileStage:
     read: tuple[float, int, object] | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class _SystemProfileBaseline:
+    configured: str | None
+    live: str | None
+    devices: dict[str, str]
+    reports: dict[str, int]
+
+
+@dataclass(slots=True)
+class _SystemProfileReadback:
+    update: ControlUpdate
+    baseline: _SystemProfileBaseline
+    generation: int | None = None
+    first_read: asyncio.Future[bool] = dataclass_field(
+        default_factory=lambda: asyncio.get_running_loop().create_future()
+    )
+    dispatch: BatteryProfileWriteDispatch | None = None
+    configured_profile_seen: bool = False
+
+    @property
+    def dispatched_at_ms(self) -> int | None:
+        return self.dispatch.started_at_ms if self.dispatch is not None else None
+
+
+@dataclass(frozen=True, slots=True)
+class _ConfirmedSystemProfile:
+    profile: str
+    baseline: _SystemProfileBaseline
+    dispatched_at_ms: int | None
+    live_caught_up: bool
 
 
 @dataclass(frozen=True, slots=True)
@@ -252,6 +292,16 @@ class BatteryRuntime:
             "storm_guard": asyncio.Lock(),
             "battery_status": asyncio.Lock(),
         }
+        self._system_profile_readback: _SystemProfileReadback | None = None
+        self._system_profile_display_override: _ConfirmedSystemProfile | None = None
+        self.live_system_profile_is_explicit = False
+        self._latest_explicit_live_system_profile: str | None = None
+        self._latest_device_profile_modes: dict[str, str] = {}
+        self._latest_system_profile_reports: dict[str, tuple[int, str | None]] = {}
+        self._system_profile_storage_ids: dict[str, str] = {}
+        self._system_profile_members: set[str] = set()
+        self._system_profile_min_members = 0
+        self._system_profile_members_verified = False
         self._repair_profile_stage: _RepairProfileStage | None = None
         self._repair_profile_started = float("-inf")
         self._settings_system_task_started = float("-inf")
@@ -940,8 +990,13 @@ class BatteryRuntime:
         if profile == "cost_savings":
             # Enphase can report both Cost Savings and AI Optimization as the
             # same live savings mode, so preserve the selected profile when known.
-            for attr in ("_battery_pending_profile", "_battery_profile"):
-                candidate = getattr(self.battery_state, attr, None)
+            state = self.battery_state
+            pending = (
+                None
+                if self._system_profile_readback is not None
+                else getattr(state, "_battery_pending_profile", None)
+            )
+            for candidate in (pending, getattr(state, "_battery_profile", None)):
                 if candidate in {"cost_savings", "ai_optimisation"}:
                     return cast(str, candidate)
         return profile or self.normalize_battery_profile_key(normalized)
@@ -1084,6 +1139,28 @@ class BatteryRuntime:
         if profile is not None:
             state._battery_profile_authoritative_seen = True
             state._battery_profile_authoritative_seen_mono = time.monotonic()
+            displayed = self._system_profile_display_override
+            if displayed is not None and displayed.profile != profile:
+                self._system_profile_display_override = None
+            readback = self._system_profile_readback
+            if (
+                readback is not None
+                and not readback.configured_profile_seen
+                and readback.update.requested.get("profile_key") == profile
+            ):
+                readback.configured_profile_seen = True
+                live = self.coordinator.battery_live_profile
+                if self._system_profile_display_override is None and (
+                    not self.live_system_profile_is_explicit
+                    or live
+                    in (profile, readback.baseline.live, readback.baseline.configured)
+                ):
+                    self._remember_confirmed_system_profile(
+                        readback,
+                        profile,
+                        live_caught_up=live == profile
+                        and self.live_system_profile_is_explicit,
+                    )
         optimistic_profile = self.optimistic_battery_profile()
         if (
             optimistic_profile is not None
@@ -1148,6 +1225,10 @@ class BatteryRuntime:
         live_sample_utc = getattr(state, "_battery_live_profile_sample_utc", None)
         if (
             pending_profile
+            and (
+                self._system_profile_readback is None
+                or self.live_system_profile_is_explicit
+            )
             and getattr(state, "_battery_live_profile", None) == pending_profile
             and isinstance(pending_requested_at, datetime)
             and isinstance(live_sample_utc, datetime)
@@ -1191,6 +1272,14 @@ class BatteryRuntime:
             ):
                 self._discard_conflicting_reserve_subtypes(pending_sub_type or "")
             state._battery_profile = pending_profile
+            if (
+                self._system_profile_readback is not None
+                and self.live_system_profile_is_explicit
+                and state._battery_live_profile == pending_profile
+            ):
+                self._remember_confirmed_system_profile(
+                    self._system_profile_readback, pending_profile, live_caught_up=True
+                )
             if pending_reserve is not None:
                 if reserve_readback is not None:
                     limits = self._reserve_readback_for_profile(pending_profile)
@@ -1282,6 +1371,7 @@ class BatteryRuntime:
 
     def _invalidate_battery_profile_reads(self) -> None:
         # Reads started before this accepted write cannot replace newer readback.
+        self._system_profile_readback = None
         state = self.battery_state
         state._battery_profile_read_generation = (
             getattr(state, "_battery_profile_read_generation", 0) + 1
@@ -3331,6 +3421,115 @@ class BatteryRuntime:
             )
         self.invalidate_settings_control_observations()
 
+    @asynccontextmanager
+    async def _system_profile_mqtt_readback(
+        self,
+        *,
+        profile: str,
+        reserve: int,
+        subtype: str | None,
+        readback: _SystemProfileReadback,
+    ) -> AsyncIterator[None]:
+        """Listen before the PUT and wait for the first successful Profile read."""
+        coord = self.coordinator
+        controls = coord.control_updates
+        key = ("system_profile", None)
+        ready = asyncio.Event()
+        update = readback.update
+        ticket_family = "mqtt_signed_url"
+
+        def subscribed() -> None:
+            self.health.note_endpoint_family_success(ticket_family)
+            ready.set()
+
+        def still_pending() -> bool:
+            return (
+                coord.runtime_active
+                and self.profile_read_generation == readback.generation
+                and controls.updates.get(key) is update
+                and update.status == "pending"
+                and self.battery_state._battery_pending_profile == profile
+            )
+
+        def can_read() -> bool:
+            return coord.endpoint_family_can_refresh_readback("storm_guard")
+
+        async def follow_up(force: bool) -> bool:
+            if not still_pending() or not can_read():
+                return False
+            with guarded_read_scope(
+                still_pending, can_dispatch=can_read, allow_reauth=False
+            ):
+                return await self._async_read_storm_guard_profile(force, repair=False)
+
+        async def read_when_signaled() -> None:
+            try:
+                with guarded_read_scope(
+                    lambda: coord.runtime_active
+                    and controls.is_submitting(key, update),
+                    can_dispatch=lambda: coord.endpoint_family_can_refresh_readback(
+                        ticket_family
+                    ),
+                    allow_reauth=False,
+                ):
+                    matched_dispatch = (
+                        await coord.client.wait_for_battery_profile_readback_signal(
+                            profile=profile,
+                            reserve=reserve,
+                            subtype=subtype,
+                            current_dispatch=lambda: readback.dispatch,
+                            on_subscribed=subscribed,
+                        )
+                    )
+                    if not ready.is_set():
+                        raise OptionalEndpointUnavailable(
+                            "BatteryConfig MQTT subscription unavailable"
+                        )
+            except EnlightenReadSuperseded:
+                return
+            except (
+                aiohttp.ClientError,
+                OSError,
+                OptionalEndpointUnavailable,
+                Unauthorized,
+            ) as err:
+                self.health.note_endpoint_family_failure(ticket_family, err)
+                return
+            finally:
+                ready.set()
+            if matched_dispatch is None:
+                return
+            try:
+                async with asyncio.timeout(_SYSTEM_PROFILE_FIRST_READ_TIMEOUT_S):
+                    first_read_was_stale = await readback.first_read
+            except TimeoutError:
+                return
+            if (
+                first_read_was_stale
+                and matched_dispatch is readback.dispatch
+                and await self._async_read_profile_source(
+                    "storm_guard", follow_up, force=True, repair=False
+                )
+            ):
+                coord.publish_runtime_state_update("system_profile")
+
+        task = asyncio.create_task(read_when_signaled())
+        coord.track_entry_background_task(task)
+        task.add_done_callback(lambda _task: ready.set())
+        try:
+            try:
+                async with asyncio.timeout(_SYSTEM_PROFILE_MQTT_SETUP_TIMEOUT_S):
+                    await ready.wait()
+            except TimeoutError as err:
+                self.health.note_endpoint_family_failure(ticket_family, err)
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+            yield
+        finally:
+            if readback.generation is None:
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+
     async def async_apply_battery_profile(
         self,
         *,
@@ -3339,6 +3538,7 @@ class BatteryRuntime:
         sub_type: str | None = None,
         require_exact_pending_match: bool = True,
         expected_mismatch: str | None = None,
+        track_system_profile_request: bool = False,
     ) -> None:
         coord = self.coordinator
         state = self.battery_state
@@ -3363,82 +3563,161 @@ class BatteryRuntime:
             and normalized_sub_type != SAVINGS_OPERATION_MODE_SUBTYPE
         ):
             normalized_sub_type = SAVINGS_OPERATION_MODE_SUBTYPE
-        async with state._battery_profile_write_lock:
-            if expected_mismatch is not None:
-                self.profile_mismatch.require_current(expected_mismatch)
-                if (
-                    reserve != normalized_reserve
-                    or self.target_reserve_for_profile(normalized_profile) != reserve
-                    or self.target_operation_mode_sub_type(normalized_profile)
-                    != sub_type
-                ):
-                    self._raise_validation(
-                        "control_change_pending",
-                        message="Battery profile settings changed.",
-                    )
-                controls = getattr(coord, "control_updates", None)
-                if coord.storm_alert_active is not False or (
-                    controls is not None
-                    and (
-                        controls.pending("storm_alert_opt_in")
-                        or controls.pending("storm_alert_opt_out")
-                    )
-                ):
-                    self._raise_validation(
-                        "control_change_pending", message="Storm Alert state changed."
-                    )
-            state._battery_profile_last_write_mono = time.monotonic()
-            try:
-                await coord.client.set_battery_profile(
-                    profile=normalized_profile,
-                    battery_backup_percentage=normalized_reserve,
-                    operation_mode_sub_type=(
-                        ""
-                        if normalized_profile == "cost_savings"
-                        and normalized_sub_type is None
-                        else normalized_sub_type
-                    ),
-                    devices=None,
-                )
-            except aiohttp.ClientResponseError as err:
-                if err.status == HTTPStatus.FORBIDDEN:
-                    owner = coord.battery_user_is_owner
-                    installer = coord.battery_user_is_installer
-                    if owner is False and installer is False:
+        write_subtype = (
+            ""
+            if normalized_profile == "cost_savings" and normalized_sub_type is None
+            else normalized_sub_type
+        )
+        readback: _SystemProfileReadback | None = None
+        async with AsyncExitStack() as observer:
+            async with state._battery_profile_write_lock:
+                if expected_mismatch is not None:
+                    self.profile_mismatch.require_current(expected_mismatch)
+                    if (
+                        reserve != normalized_reserve
+                        or self.target_reserve_for_profile(normalized_profile)
+                        != reserve
+                        or self.target_operation_mode_sub_type(normalized_profile)
+                        != sub_type
+                    ):
                         self._raise_validation(
-                            "battery_profile_update_not_permitted",
+                            "control_change_pending",
+                            message="Battery profile settings changed.",
+                        )
+                    controls = getattr(coord, "control_updates", None)
+                    if coord.storm_alert_active is not False or (
+                        controls is not None
+                        and (
+                            controls.pending("storm_alert_opt_in")
+                            or controls.pending("storm_alert_opt_out")
+                        )
+                    ):
+                        self._raise_validation(
+                            "control_change_pending",
+                            message="Storm Alert state changed.",
+                        )
+                controls = coord.control_updates
+                key = ("system_profile", None)
+                update = (
+                    controls.updates.get(key)
+                    if track_system_profile_request and controls is not None
+                    else None
+                )
+                write_profile: Callable[..., Awaitable[object]] = (
+                    coord.client.set_battery_profile
+                )
+                if update is not None:
+                    request = readback = _SystemProfileReadback(
+                        update, self._system_profile_baseline()
+                    )
+
+                    def require_current_request() -> None:
+                        if not coord.runtime_active:
+                            raise asyncio.CancelledError
+                        if not controls.is_submitting(key, update):
+                            self._raise_validation(
+                                "control_change_pending",
+                                message="The System Profile request is no longer current.",
+                            )
+
+                    def validate_profile_write(_body: Mapping[str, object]) -> None:
+                        require_current_request()
+                        self._assert_system_profile_selection_writable(
+                            normalized_profile
+                        )
+                        if not coord.battery_write_access_confirmed:
+                            self._raise_validation(
+                                "battery_write_access_unconfirmed",
+                                message="Battery write access could not be confirmed. Refresh and try again.",
+                            )
+
+                    def note_dispatch() -> None:
+                        request.baseline = self._system_profile_baseline()
+                        request.dispatch = BatteryProfileWriteDispatch(
+                            time.time_ns() // 1_000_000
+                        )
+                        state._battery_profile_last_write_mono = time.monotonic()
+
+                    if (
+                        state._battery_profile != normalized_profile
+                        and state._battery_supports_mqtt is True
+                        and coord.endpoint_family_can_refresh_readback(
+                            "mqtt_signed_url"
+                        )
+                    ):
+                        await observer.enter_async_context(
+                            self._system_profile_mqtt_readback(
+                                profile=normalized_profile,
+                                reserve=normalized_reserve,
+                                subtype=write_subtype,
+                                readback=request,
+                            )
+                        )
+                    validate_profile_write({})
+                    write_profile = partial(
+                        write_profile,
+                        validate_payload=validate_profile_write,
+                        on_profile_dispatch=note_dispatch,
+                    )
+                else:
+                    state._battery_profile_last_write_mono = time.monotonic()
+                try:
+                    await write_profile(
+                        profile=normalized_profile,
+                        battery_backup_percentage=normalized_reserve,
+                        operation_mode_sub_type=write_subtype,
+                        devices=None,
+                    )
+                except aiohttp.ClientResponseError as err:
+                    if err.status == HTTPStatus.FORBIDDEN:
+                        owner = coord.battery_user_is_owner
+                        installer = coord.battery_user_is_installer
+                        if owner is False and installer is False:
+                            self._raise_validation(
+                                "battery_profile_update_not_permitted",
+                                message=(
+                                    "Battery profile updates are not permitted for this "
+                                    "account."
+                                ),
+                            )
+                        self._raise_validation(
+                            "battery_profile_update_forbidden",
                             message=(
-                                "Battery profile updates are not permitted for this "
-                                "account."
+                                "Battery profile update was rejected by Enphase "
+                                "(HTTP 403 Forbidden)."
                             ),
                         )
-                    self._raise_validation(
-                        "battery_profile_update_forbidden",
-                        message=(
-                            "Battery profile update was rejected by Enphase "
-                            "(HTTP 403 Forbidden)."
-                        ),
-                    )
-                if err.status == HTTPStatus.UNAUTHORIZED:
-                    self._raise_validation(
-                        "battery_profile_update_unauthorized",
-                        message=(
-                            "Battery profile update could not be authenticated. "
-                            "Reauthenticate and try again."
-                        ),
-                    )
-                raise
-        self.remember_battery_reserve(normalized_profile, normalized_reserve)
-        self.set_battery_pending(
-            profile=normalized_profile,
-            reserve=normalized_reserve,
-            sub_type=normalized_sub_type,
-            require_exact_settings=require_exact_pending_match,
-        )
-        state._storm_guard_cache_until = None
-        state._battery_settings_cache_until = None
-        coord.kick_fast(FAST_TOGGLE_POLL_HOLD_S)
-        await coord.async_request_refresh()
+                    if err.status == HTTPStatus.UNAUTHORIZED:
+                        self._raise_validation(
+                            "battery_profile_update_unauthorized",
+                            message=(
+                                "Battery profile update could not be authenticated. "
+                                "Reauthenticate and try again."
+                            ),
+                        )
+                    raise
+                if readback is not None:
+                    if not coord.runtime_active or not controls.is_submitting(
+                        key, readback.update
+                    ):
+                        return
+                    controls.invalidate_observations(key[0])
+                    self.live_system_profile_is_explicit = False
+            self.remember_battery_reserve(normalized_profile, normalized_reserve)
+            self.set_battery_pending(
+                profile=normalized_profile,
+                reserve=normalized_reserve,
+                sub_type=normalized_sub_type,
+                require_exact_settings=require_exact_pending_match,
+            )
+            state._storm_guard_cache_until = None
+            state._battery_settings_cache_until = None
+            coord.kick_fast(FAST_TOGGLE_POLL_HOLD_S)
+            if readback is not None:
+                readback.generation = self.profile_read_generation
+                self._system_profile_readback = readback
+                controls.finish(key, readback.update)
+            await coord.async_request_refresh()
 
     async def async_apply_battery_reserve_only(
         self,
@@ -4443,9 +4722,20 @@ class BatteryRuntime:
         worst_status: str | None = None
         worst_severity = self._battery_status_severity_value("normal")
         live_profiles: list[tuple[str, str]] = []
+        dated_profile_devices: set[str] = set()
+        explicit_live_profiles = True
+        current_live_reports = True
+        reported_profile_devices: set[str] = set()
+        current_profile_devices: set[str] = set()
         included_profile_devices: set[str] = set()
         excluded_profile_devices: set[str] = set()
         complete_live_profiles = True
+        known_report_times = (
+            self._latest_system_profile_reports[device][0]
+            for device in self._system_profile_members
+            if device in self._latest_system_profile_reports
+        )
+        oldest_known_report = min(known_report_times, default=0)
 
         for item in storage_items:
             if not isinstance(item, dict):
@@ -4467,9 +4757,50 @@ class BatteryRuntime:
             live_profile = self._corroborated_readback_profile(
                 self.normalize_live_battery_mode_profile(live_label)
             )
+            # A generic Savings label can describe either configured mode.
+            explicit = (
+                live_label is not None
+                and _LIVE_BATTERY_MODE_PROFILE_ALIASES.get(live_label.lower())
+                != "cost_savings"
+            )
+            if profile_device:
+                reported_profile_devices.add(profile_device)
+                report_device = self._system_profile_report_device_key(
+                    profile_device, raw_id
+                )
+                reported_at = battery_snapshot_last_reported(raw_payload)
+                reported = None
+                if reported_at is not None:
+                    dated_profile_devices.add(report_device)
+                    reported = int(reported_at.timestamp() * 1000)
+                prior_report = self._latest_system_profile_reports.get(report_device)
+                older_than_fleet = (
+                    reported is not None and reported < oldest_known_report
+                )
+                repeated_report = prior_report is not None and (
+                    reported is None or reported <= prior_report[0]
+                )
+                old_nonmember = (
+                    older_than_fleet or repeated_report
+                ) and self._system_profile_report_aliases(report_device).isdisjoint(
+                    self._system_profile_members
+                )
+                current = (
+                    not old_nonmember
+                    and self._observe_system_profile_device_report(
+                        report_device, reported, live_profile if explicit else None
+                    )
+                )
+                current_live_reports = current_live_reports and current
+                if current:
+                    current_profile_devices.add(report_device)
+                if current and explicit and live_profile is not None:
+                    for identity in self._system_profile_report_aliases(report_device):
+                        self._latest_device_profile_modes[identity] = live_profile
             excluded = self._coerce_optional_bool(raw_payload.get("excluded")) is True
             if profile_device and live_profile is not None and live_label is not None:
                 live_profiles.append((live_profile, live_label))
+                explicit_live_profiles = explicit_live_profiles and explicit
                 devices = (
                     excluded_profile_devices if excluded else included_profile_devices
                 )
@@ -4568,9 +4899,80 @@ class BatteryRuntime:
         state._battery_summary_sample_utc = sample_utc
         site_included_count = self._coerce_optional_int(payload.get("included_count"))
         site_excluded_count = self._coerce_optional_int(payload.get("excluded_count"))
+        reported_profile_devices = {
+            self._system_profile_storage_ids.get(identity, identity)
+            for identity in reported_profile_devices
+        }
+        dated_profile_devices = {
+            self._system_profile_storage_ids.get(identity, identity)
+            for identity in dated_profile_devices
+        }
+        known_members = {
+            self._system_profile_storage_ids.get(identity, identity)
+            for identity in self._system_profile_members
+        }
+        reported_counts_agree = (
+            bool(reported_profile_devices)
+            and site_included_count is not None
+            and site_excluded_count is not None
+            and excluded_count == site_excluded_count
+            and len(storage_items)
+            == len(reported_profile_devices)
+            == site_included_count + site_excluded_count
+        )
+        latest_omitted_report = max(
+            (
+                self._latest_system_profile_reports.get(device, (0, None))[0]
+                for device in known_members - reported_profile_devices
+            ),
+            default=0,
+        )
+        counts_confirm_members = (
+            reported_counts_agree
+            and current_live_reports
+            and (
+                known_members <= reported_profile_devices
+                or (
+                    dated_profile_devices == reported_profile_devices
+                    and all(
+                        self._latest_system_profile_reports[device][0]
+                        > latest_omitted_report
+                        for device in dated_profile_devices
+                    )
+                )
+            )
+        )
+        if counts_confirm_members:
+            self._system_profile_members = reported_profile_devices
+            self._system_profile_min_members = len(reported_profile_devices)
+            self._system_profile_members_verified = True
+        elif reported_counts_agree:
+            self._system_profile_members = known_members
+        else:
+            self._system_profile_members = known_members | {
+                self._system_profile_storage_ids.get(identity, identity)
+                for identity in current_profile_devices
+            }
+            if self._system_profile_members != known_members:
+                self._system_profile_members_verified = False
+            if current_live_reports:
+                self._system_profile_min_members = max(
+                    self._system_profile_min_members,
+                    max(0, site_included_count or 0) + max(0, site_excluded_count or 0),
+                )
+        included_profile_devices = {
+            self._system_profile_storage_ids.get(identity, identity)
+            for identity in included_profile_devices
+        }
+        excluded_profile_devices = {
+            self._system_profile_storage_ids.get(identity, identity)
+            for identity in excluded_profile_devices
+        }
         profile_confirmed = (
             complete_live_profiles
             and included_profile_devices.isdisjoint(excluded_profile_devices)
+            and len(included_profile_devices) + len(excluded_profile_devices)
+            == len(live_profiles)
             and (
                 "included_count" not in payload
                 or len(included_profile_devices) == site_included_count
@@ -4580,6 +4982,21 @@ class BatteryRuntime:
                 or len(excluded_profile_devices) == site_excluded_count
             )
             and len({p for p, _label in live_profiles}) == 1
+        )
+        tracked = self._system_profile_readback or self._system_profile_display_override
+        self.live_system_profile_is_explicit = (
+            profile_confirmed
+            and explicit_live_profiles
+            and current_live_reports
+            and (
+                counts_confirm_members
+                or (
+                    known_members <= reported_profile_devices
+                    and len(reported_profile_devices)
+                    >= self._system_profile_min_members
+                    and (tracked is None or self._system_profile_members_verified)
+                )
+            )
         )
         previous_live_profile = self.live_profile_for_display
         if live_profiles and (
@@ -4599,6 +5016,23 @@ class BatteryRuntime:
             state._battery_live_profile = live_profile
             state._battery_live_profile_label = live_label
             state._battery_live_profile_sample_utc = sample_utc
+            displayed = self._system_profile_display_override
+            if self.live_system_profile_is_explicit:
+                self._latest_explicit_live_system_profile = live_profile
+                if displayed is not None and live_profile == displayed.profile:
+                    if not displayed.live_caught_up:
+                        self._system_profile_display_override = replace(
+                            displayed, live_caught_up=True
+                        )
+                elif displayed is not None and (
+                    live_profile
+                    not in (displayed.baseline.configured, displayed.baseline.live)
+                    or (
+                        displayed.live_caught_up
+                        and len(dated_profile_devices) == len(live_profiles)
+                    )
+                ):
+                    self._system_profile_display_override = None
             if profile_confirmed:
                 self._corroborate_settings_profile(live_profile)
             self._clear_ai_settings_after_profile_exit(
@@ -4664,7 +5098,91 @@ class BatteryRuntime:
         state._battery_live_profile = None
         state._battery_live_profile_label = None
         state._battery_live_profile_sample_utc = None
+        self.live_system_profile_is_explicit = False
         self._release_retained_ai_profile()
+
+    def _system_profile_report_device_key(
+        self, identity: str, raw_storage_id: object
+    ) -> str:
+        """Keep one report history when Battery Status omits a known identifier."""
+        storage_id = self._coerce_optional_int(raw_storage_id)
+        if storage_id is None:
+            return self._system_profile_storage_ids.get(identity, identity)
+        canonical = f"id_{storage_id}"
+        if identity != canonical:
+            self._system_profile_storage_ids[identity] = canonical
+            reports = self._latest_system_profile_reports
+            serial_report = reports.pop(identity, None)
+            if serial_report is not None:
+                previous = reports.get(canonical)
+                if previous is None or serial_report[0] > previous[0]:
+                    reports[canonical] = serial_report
+                elif (
+                    serial_report[0] == previous[0] and serial_report[1] != previous[1]
+                ):
+                    reports[canonical] = (previous[0], "")
+        return canonical
+
+    def _observe_system_profile_device_report(
+        self, device: str, reported: int | None, profile: str | None
+    ) -> bool:
+        """Record ordered device evidence even when batteries disagree on the mode."""
+        readback = self._system_profile_readback
+        displayed = self._system_profile_display_override
+        evidence = (readback, displayed)
+        dispatched_at = max(
+            (item.dispatched_at_ms or 0 for item in evidence if item is not None),
+            default=0,
+        )
+        previous_time, previous_profile = self._latest_system_profile_reports.get(
+            device, (0, None)
+        )
+        identities = self._system_profile_report_aliases(device)
+        for item in evidence:
+            if item is None:
+                continue
+            baseline = item.baseline
+            if reported is None:
+                earlier_modes = {
+                    baseline.devices.get(identity) for identity in identities
+                } - {None}
+                if (
+                    profile is None
+                    or profile in earlier_modes
+                    or (not earlier_modes and previous_time == 0)
+                ):
+                    return False
+            elif any(
+                reported <= baseline.reports.get(identity, 0) for identity in identities
+            ):
+                return False
+        if reported is None:
+            return previous_time == 0 or (
+                profile == previous_profile and previous_time >= dispatched_at
+            )
+        if reported < previous_time or (
+            reported > int(dt_util.utcnow().timestamp() * 1000) + 60_000
+        ):
+            return False
+        if (
+            reported == previous_time
+            and previous_profile is not None
+            and profile is not None
+            and profile != previous_profile
+        ):
+            self._latest_system_profile_reports[device] = (reported, "")
+            return False
+        if reported > previous_time or profile is not None:
+            self._latest_system_profile_reports[device] = (reported, profile)
+
+        return reported >= dispatched_at
+
+    def _system_profile_report_aliases(self, device: str) -> set[str]:
+        return {device} | {
+            alias
+            for alias, canonical in self._system_profile_storage_ids.items()
+            if canonical == device
+        }
 
     def parse_battery_site_settings_payload(
         self, payload: object, *, settings_read_started: float | None = None
@@ -6028,11 +6546,80 @@ class BatteryRuntime:
     async def async_refresh_storm_guard_profile(
         self, *, force: bool = False, repair: bool = False
     ) -> bool:
+        async def read_profile(force: bool) -> bool:
+            readback = self._system_profile_readback
+            refreshed = await self._async_read_storm_guard_profile(force, repair=repair)
+            if (
+                refreshed
+                and not repair
+                and readback is not None
+                and not readback.first_read.done()
+            ):
+                payload = self.battery_settings_data(
+                    self.battery_state._battery_profile_payload
+                )
+                profile = self.battery_profile_readback_key(
+                    (payload or {}).get("profile")
+                )
+                readback.first_read.set_result(
+                    profile is not None
+                    and profile == readback.baseline.configured
+                    and profile != readback.update.requested.get("profile_key")
+                )
+            return refreshed
+
         return await self._async_read_profile_source(
             "storm_guard",
-            partial(self._async_read_storm_guard_profile, repair=repair),
+            read_profile,
             force=force,
             repair=repair,
+        )
+
+    @property
+    def system_profile_waits_for_profile_readback(self) -> bool:
+        """Require configured Profile feedback for an accepted mode write."""
+        readback = self._system_profile_readback
+        if readback is None:
+            return False
+        controls = self.coordinator.control_updates
+        key = ("system_profile", None)
+        return (
+            controls.updates.get(key) is readback.update
+            and controls.held_by.get(key, readback.update) is readback.update
+            and readback.update.status in {"pending", "unconfirmed"}
+        )
+
+    @property
+    def confirmed_system_profile(self) -> str | None:
+        """Return the recently confirmed configured mode while live data catches up."""
+        displayed = self._system_profile_display_override
+        if (
+            displayed is not None
+            and displayed.profile == self.battery_state._battery_profile
+        ):
+            return displayed.profile
+        return None
+
+    def _remember_confirmed_system_profile(
+        self, readback: _SystemProfileReadback, profile: str, *, live_caught_up: bool
+    ) -> None:
+        self._system_profile_display_override = _ConfirmedSystemProfile(
+            profile,
+            readback.baseline,
+            readback.dispatched_at_ms,
+            live_caught_up,
+        )
+
+    def _system_profile_baseline(self) -> _SystemProfileBaseline:
+        configured = self.battery_state._battery_profile
+        return _SystemProfileBaseline(
+            configured,
+            self._latest_explicit_live_system_profile or configured,
+            self._latest_device_profile_modes.copy(),
+            {
+                device: report[0]
+                for device, report in self._latest_system_profile_reports.items()
+            },
         )
 
     @asynccontextmanager
@@ -6208,7 +6795,7 @@ class BatteryRuntime:
     @tracked_control("battery_reserve", arguments=("reserve",), group="battery_profile")
     async def async_set_battery_reserve(self, reserve: int) -> None:
         coord = self.coordinator
-        profile = current_control_value(
+        profile = self.confirmed_system_profile or current_control_value(
             coord, "system_profile", "profile_key", coord.battery_selected_profile
         )
         if not profile:
@@ -6261,7 +6848,7 @@ class BatteryRuntime:
     )
     async def async_set_savings_use_battery_after_peak(self, enabled: bool) -> None:
         coord = self.coordinator
-        profile = current_control_value(
+        profile = self.confirmed_system_profile or current_control_value(
             coord, "system_profile", "profile_key", coord.battery_selected_profile
         )
         if profile != "cost_savings":
@@ -6293,19 +6880,8 @@ class BatteryRuntime:
             sub_type=sub_type,
         )
 
-    @tracked_control(
-        "system_profile", arguments=("profile_key",), group="battery_profile"
-    )
-    async def async_set_system_profile(self, profile_key: str) -> None:
-        coord = self.coordinator
-        profile = self.normalize_battery_profile_key(profile_key)
-        if not profile:
-            self._raise_validation(
-                "battery_profile_unavailable",
-                message="Battery profile is unavailable.",
-            )
-        assert profile is not None
-        if profile not in coord.battery_profile_option_keys:
+    def _assert_system_profile_selection_writable(self, profile: str) -> None:
+        if profile not in self.coordinator.battery_profile_option_keys:
             self._raise_validation(
                 "battery_profile_unsupported",
                 message="Selected battery profile is not supported.",
@@ -6314,6 +6890,19 @@ class BatteryRuntime:
             "Battery profile is unavailable.",
             unavailable_key="battery_profile_unavailable",
         )
+
+    @tracked_control(
+        "system_profile", arguments=("profile_key",), group="battery_profile"
+    )
+    async def async_set_system_profile(self, profile_key: str) -> None:
+        profile = self.normalize_battery_profile_key(profile_key)
+        if not profile:
+            self._raise_validation(
+                "battery_profile_unavailable",
+                message="Battery profile is unavailable.",
+            )
+        assert profile is not None
+        self._assert_system_profile_selection_writable(profile)
         reserve = self.target_reserve_for_profile(profile)
         sub_type = self.target_operation_mode_sub_type(profile)
         if await self.async_recover_split_battery_profile(
@@ -6325,6 +6914,7 @@ class BatteryRuntime:
             reserve=reserve,
             sub_type=sub_type,
             require_exact_pending_match=False,
+            track_system_profile_request=True,
         )
 
     @tracked_control(
