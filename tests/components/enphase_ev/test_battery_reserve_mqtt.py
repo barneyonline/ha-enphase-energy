@@ -929,7 +929,7 @@ async def test_reserve_cannot_send_with_a_session_missing_the_authorization_trac
         client._acquire_xsrf_token = AsyncMock(return_value="xsrf")  # noqa: SLF001
 
         with pytest.raises(
-            RuntimeError, match="Guarded reserve write requires the request trace"
+            RuntimeError, match="Guarded write requires the request trace"
         ):
             await client.set_battery_reserve_confirmed(
                 profile="self-consumption",

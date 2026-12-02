@@ -15,6 +15,8 @@ from yarl import URL
 from ..api_models import (
     TextResponse,
 )
+from ..cloud_retry import retry_after_seconds
+from ..const import BASE_URL
 from ..log_redaction import (
     redact_site_id,
     redact_text,
@@ -26,6 +28,7 @@ from .errors import (
     EnlightenReadSuperseded,
     InvalidPayloadError,
     HttpUnauthorized,
+    UnclassifiedForbiddenResponse,
     _is_enphase_login_wall,
     _is_scheduler_charging_mode_endpoint,
     _scheduler_error_context_from_text,
@@ -62,12 +65,29 @@ class _JsonRequestPhase:
 
 
 @asynccontextmanager
+async def _request_deadline(seconds: float) -> AsyncIterator[None]:
+    """Keep response headers observed before the request deadline expired."""
+    try:
+        async with asyncio.timeout(seconds):
+            yield
+    except TimeoutError as err:
+        cancellation = err.__cause__
+        if not isinstance(cancellation, asyncio.CancelledError) or not isinstance(
+            response := cancellation.__cause__, aiohttp.ClientResponseError
+        ):
+            raise
+    else:
+        return
+    raise response
+
+
+@asynccontextmanager
 async def _json_request_deadline(seconds: float) -> AsyncIterator[_JsonRequestPhase]:
     """Identify transport failures while waiting for an HTTP response."""
 
     phase = _JsonRequestPhase()
     try:
-        async with asyncio.timeout(seconds):
+        async with _request_deadline(seconds):
             yield phase
     except (aiohttp.ClientConnectionError, TimeoutError) as err:
         # The same timeout can expire in the local queue, while awaiting
@@ -208,6 +228,8 @@ async def _json(
     redaction_identifiers = kwargs.pop("redaction_identifiers", None)
     sensitive_response = bool(kwargs.pop("sensitive_response", False))
     allow_replay = bool(kwargs.pop("allow_replay", True))
+    check_forbidden_login = bool(kwargs.pop("check_forbidden_login", False))
+    strict_login_html = bool(kwargs.pop("strict_login_html", False))
     on_dispatch = kwargs.pop("on_dispatch", None)
     allow_reauth = (
         bool(kwargs.pop("allow_reauth", True))
@@ -256,7 +278,7 @@ async def _json(
                             for trace in request_session.trace_configs
                         ):
                             raise RuntimeError(
-                                "Guarded reserve write requires the request trace"
+                                "Guarded write requires the request trace"
                             )
                         request_kwargs = {**kwargs, "trace_request_ctx": on_dispatch}
                     if not allow_replay:
@@ -269,17 +291,9 @@ async def _json(
                                 _single_attempt_middleware(),
                             ),
                         }
-                    if has_guarded_read_scope():
-                        request_kwargs = {
-                            **request_kwargs,
-                            "middlewares": (
-                                _guard_enlighten_read_response,
-                                *_request_middlewares(
-                                    request_session, request_kwargs.get("middlewares")
-                                ),
-                                _guard_enlighten_read_attempt,
-                            ),
-                        }
+                    request_kwargs = _guarded_read_request_kwargs(
+                        request_session, request_kwargs
+                    )
                     self._request_count += 1
                     record_request_attempt()
                     phase.awaiting_headers = True
@@ -290,12 +304,23 @@ async def _json(
                     ) as r:
                         phase.awaiting_headers = False
                         check_enlighten_read_current()
-                        if r.status == 401:
+                        if r.status == 401 or (
+                            check_forbidden_login and await is_forbidden_login_page(r)
+                        ):
+                            check_enlighten_read_current()
                             self._last_unauthorized_request = safe_request_label
                             hems_api_endpoint = self._is_hems_api_endpoint(
                                 endpoint or None
                             )
-                            reauth_allowed = allow_reauth and not hems_api_endpoint
+                            retry_after = r.headers.get("Retry-After")
+                            reauth_allowed = (
+                                allow_reauth
+                                and not hems_api_endpoint
+                                and not (
+                                    check_forbidden_login
+                                    and retry_after_seconds(retry_after)
+                                )
+                            )
                             if not reauth_allowed:
                                 _LOGGER.debug(
                                     "Received 401 for %s with stored-credential refresh disabled for this endpoint family",
@@ -325,7 +350,6 @@ async def _json(
                                     "Received 401 for %s with no stored-credential refresh available",
                                     safe_request_label,
                                 )
-                            retry_after = r.headers.get("Retry-After")
                             if (
                                 vpp_token_fallback
                                 and not allow_reauth
@@ -502,13 +526,16 @@ async def _json(
                             if _is_enphase_login_wall(
                                 endpoint=endpoint or None,
                                 payload=body_text,
+                                expected_html=strict_login_html,
                             ):
                                 self._last_unauthorized_request = safe_request_label
+                                retry_after = r.headers.get("Retry-After")
                                 if (
                                     allow_reauth
                                     and not self._is_hems_api_endpoint(endpoint or None)
                                     and self._reauth_cb
                                     and attempt == 0
+                                    and not retry_after_seconds(retry_after)
                                 ):
                                     # Join the same shared refresh as concurrent 401s
                                     # before exposing a whole-entry auth failure.
@@ -533,7 +560,11 @@ async def _json(
                                     status=status or None,
                                     content_type=content_type or None,
                                     payload=None if sensitive_response else body_text,
-                                ) from err
+                                ) from (
+                                    HttpUnauthorized(retry_after=retry_after)
+                                    if retry_after is not None
+                                    else err
+                                )
                             if allow_empty_success and not body_text.strip():
                                 if mark_payload_success:
                                     self._mark_payload_healthy(endpoint or None)
@@ -572,6 +603,21 @@ def _request_middlewares(
     return cast(
         Sequence[aiohttp.ClientMiddlewareType], getattr(session, "_middlewares", ())
     )
+
+
+def _guarded_read_request_kwargs(
+    session: aiohttp.ClientSession, kwargs: dict[str, Any]
+) -> dict[str, Any]:
+    if not has_guarded_read_scope():
+        return kwargs
+    return {
+        **kwargs,
+        "middlewares": (
+            _guard_enlighten_read_response,
+            *_request_middlewares(session, kwargs.get("middlewares")),
+            _guard_enlighten_read_attempt,
+        ),
+    }
 
 
 async def _guard_enlighten_read_attempt(
@@ -617,6 +663,70 @@ def _single_attempt_middleware() -> aiohttp.ClientMiddlewareType:
     return send_once
 
 
+async def _probe_html_login(response: aiohttp.ClientResponse) -> bool | None:
+    """Identify login controls without waiting indefinitely for an HTML body."""
+    page = bytearray()
+    limit = 65_536
+    try:
+        async with asyncio.timeout(0.25):
+            while len(page) < limit:
+                chunk = await response.content.read(limit - len(page))
+                if not chunk:
+                    break
+                page.extend(chunk)
+    except (TimeoutError, aiohttp.ClientError):
+        pass
+    if _is_enphase_login_wall(
+        endpoint=None,
+        payload=page.decode("utf-8", errors="replace"),
+        expected_html=True,
+    ):
+        return True
+    return False if response.content.at_eof() else None
+
+
+async def is_forbidden_login_page(response: aiohttp.ClientResponse) -> bool:
+    """Identify actual login controls in a bounded HTTP 403 HTML response."""
+    if response.status != 403:
+        return False
+    try:
+        is_login = await _probe_html_login(response)
+    except asyncio.CancelledError as err:
+        raise err from make_response_error(
+            response, None, error_type=UnclassifiedForbiddenResponse
+        )
+    if is_login is None:
+        raise make_response_error(
+            response, None, error_type=UnclassifiedForbiddenResponse
+        )
+    return is_login
+
+
+async def is_retry_response_login_page(response: aiohttp.ClientResponse) -> bool:
+    """Check a response carrying a provider deadline for login controls."""
+    try:
+        return bool(await _probe_html_login(response))
+    except asyncio.CancelledError as err:
+        raise err from make_response_error(response, None)
+
+
+def is_login_redirect(status: int, location: str | None, request_url: str) -> bool:
+    """Recognize a login redirect to the request origin or Enlighten."""
+    if status not in {301, 302, 303, 307, 308}:
+        return False
+    try:
+        source = URL(request_url)
+        target = source.join(URL(location or ""))
+        return (
+            target.path.rstrip("/") in {"/login", "/login/login"}
+            and target.user is None
+            and target.password is None
+            and target.origin() in {source.origin(), URL(BASE_URL).origin()}
+        )
+    except ValueError:
+        return False
+
+
 async def _text_response(
     self: EnphaseEVClient,
     method: str,
@@ -630,7 +740,9 @@ async def _text_response(
 
     use_cookie_header_only = bool(kwargs.pop("use_cookie_header_only", False))
     allow_reauth = bool(kwargs.pop("allow_reauth", True))
+    check_forbidden_login = bool(kwargs.pop("check_forbidden_login", False))
     reject_statuses_from_headers = kwargs.pop("reject_statuses_from_headers", ())
+    raise_on_retry_after = bool(kwargs.pop("raise_on_retry_after", False))
     if not kwargs.pop("allow_replay", True):
         allow_reauth = False
         kwargs["middlewares"] = (
@@ -649,6 +761,7 @@ async def _text_response(
     except Exception:  # noqa: BLE001
         endpoint = ""
     while True:
+        check_enlighten_read_current()
         base_headers = dict(self._h)
         if callable(extra_headers):
             attempt_headers = extra_headers()
@@ -659,29 +772,58 @@ async def _text_response(
         if isinstance(attempt_headers, dict):
             base_headers = self._merge_request_headers(base_headers, attempt_headers)
 
-        async with asyncio.timeout(self._timeout):
+        async with _request_deadline(self._timeout):
             async with _timed_enlighten_read_request_guard(method, url):
                 async with self._request_session(
                     cookie_header_only=use_cookie_header_only
                 ) as request_session:
+                    check_enlighten_read_admission()
+                    request_kwargs = _guarded_read_request_kwargs(
+                        request_session, kwargs
+                    )
                     self._request_count += 1
                     record_request_attempt()
                     async with _timed_response_context(
                         request_session.request(
-                            method, url, headers=base_headers, **kwargs
+                            method, url, headers=base_headers, **request_kwargs
                         )
                     ) as r:
-                        if r.status == 401:
+                        check_enlighten_read_current()
+                        retry_after = (
+                            r.headers.get("Retry-After")
+                            if check_forbidden_login or raise_on_retry_after
+                            else None
+                        )
+                        retry_delay = retry_after_seconds(retry_after)
+                        if r.status == 401 or (
+                            check_forbidden_login and await is_forbidden_login_page(r)
+                        ):
+                            check_enlighten_read_current()
                             self._last_unauthorized_request = safe_request_label
-                            if allow_reauth and self._reauth_cb and attempt == 0:
+                            if (
+                                allow_reauth
+                                and self._reauth_cb
+                                and attempt == 0
+                                and not retry_delay
+                            ):
                                 attempt += 1
                                 with _enlighten_reauth_read_scope():
                                     reauth_ok = await self._reauth_cb()
                                 if reauth_ok:
                                     continue
-                            raise HttpUnauthorized()
+                            raise HttpUnauthorized(retry_after=retry_after)
                         if r.status in reject_statuses_from_headers:
                             raise make_response_error(r, None)
+                        login_response = is_login_redirect(
+                            r.status, r.headers.get("Location"), url
+                        )
+                        if raise_on_retry_after and retry_delay and not login_response:
+                            login_response = (
+                                200 <= r.status < 300
+                                and await is_retry_response_login_page(r)
+                            )
+                            if not login_response:
+                                raise make_response_error(r, None)
                         if r.status >= 400 and not (
                             expected_statuses and r.status in expected_statuses
                         ):
@@ -692,11 +834,9 @@ async def _text_response(
                                 body_text = None
                             response_error = make_response_error(r, body_text)
                             raise response_error
-                        login_redirect = 300 <= r.status < 400 and URL(
-                            r.headers.get("Location", "")
-                        ).path.rstrip("/") in {"/login", "/login/login"}
-                        text = "" if login_redirect else await _timed_response_text(r)
-                        if login_redirect or _is_enphase_login_wall(
+                        text = "" if login_response else await _timed_response_text(r)
+                        check_enlighten_read_current()
+                        if login_response or _is_enphase_login_wall(
                             endpoint=endpoint or None, payload=text, expected_html=True
                         ):
                             self._last_unauthorized_request = safe_request_label
@@ -705,6 +845,7 @@ async def _text_response(
                                 and not self._is_hems_api_endpoint(endpoint or None)
                                 and self._reauth_cb
                                 and attempt == 0
+                                and not retry_delay
                             ):
                                 from homeassistant.exceptions import (
                                     ConfigEntryAuthFailed,
@@ -724,6 +865,10 @@ async def _text_response(
                                 status=int(r.status),
                                 content_type=r.headers.get("Content-Type"),
                                 payload=text,
+                            ) from (
+                                HttpUnauthorized(retry_after=retry_after)
+                                if retry_after is not None
+                                else None
                             )
                         if mark_payload_success:
                             self._mark_payload_healthy(endpoint or None)

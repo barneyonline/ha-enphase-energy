@@ -116,7 +116,7 @@ Status labels:
 | Installer Grid Services notifications | `GET` / `PUT` | `https://gs.enphaseenergy.com/enrollment-mgr/api/v1/notification/site/<site_id>` | installer access; standalone auth unverified | Not implemented; frontend source only |
 | Installer application authorizations | `GET` | `/app_user_auth` | installer session | Browser capture only |
 | Installer Grid Services application authorizations | `GET` | `https://gs.enphaseenergy.com/enrollment-mgr/api/v1/app_user_auths/<site_id>` | installer access; standalone auth unverified | Not implemented; frontend source only |
-| Installer PEL summary | `GET` | `/app-api/<site_id>/get_pel_details` | authenticated session; installer-only feature policy; see `2.30` | Browser capture only |
+| Installer PEL summary | `GET` | `/app-api/<site_id>/get_pel_details` | authenticated Enlighten cookie; see `2.30` | Optional diagnostics sampled after the first usable Export Limit read |
 | Installer gateway settings read | `POST` | `/service/site-device/api/v1/<site_id>/site-device-settings` (JSON `{}`) | authenticated session; installer-only feature policy | Runtime (opt-in) |
 | Installer PEL form | `GET` | `/site_pel_settings/<site_id>/edit?settings_view=true` | authenticated session; installer-only feature policy | Runtime (opt-in) |
 | Installer PEL form write | `PUT` / `POST` with `_method=put` | `/site_pel_settings/<site_id>` | authenticated session + live form authenticity token; installer-only feature policy | Runtime (opt-in); integration-session validation pending |
@@ -216,11 +216,11 @@ Status labels:
 | BatteryConfig schedule legacy delete alias | `POST` | `/service/batteryConfig/api/v1/battery/sites/<site_id>/schedules/<schedule_id>/delete` | same BatteryConfig write planner as schedule create/update; cookie-backed browser request is the verified working compatibility shape on affected sites | Runtime |
 | BatteryConfig disclaimer accept | `POST` | `/service/batteryConfig/api/v1/batterySettings/acceptDisclaimer/<site_id>` | same BatteryConfig write planner as other battery settings mutations | Runtime |
 | Activation auth bootstrap | `GET` | `/systems/<site_id>/details` | authenticated Enlighten Settings HTML contains the short-lived Activation JWT and launch context; current pages interpolate it into `https://activations-ui.enphaseenergy.com/`, while older pages embed a same-origin `/app/activation_ui/` URL; token and referer are retained in memory only | Runtime |
-| Activation reference data | `GET` | `/service/activation_service/api/details/reference_data` | authenticated session cookies with `enlighten_manager_token_production` synchronized to the bootstrapped Activation JWT, plus the JWT in `enlm-token`; browser capture did not include an explicit `Authorization` header | Runtime |
+| Activation reference data | `GET` | `https://api.enphaseenergy.com/api/v4/details/reference_data` | `enlm-token` with the Activation JWT | Runtime |
 | Activation record | `GET` | `/service/activation_backend/api/gateway/v4/activations/<site_id>?expand=owner,host` | synchronized Activation cookie, exact embedded Activation UI referer, and `Authorization: Bearer <activation_jwt>`; requires account role with Activation access | Runtime |
 | Activation device list and grid-profile status | `GET` | `/service/activation_backend/api/gateway/v4/systems/<site_id>/devices/list` | same synchronized Activation bearer/cookie/referer context; requires installer-level Activation access | Runtime |
-| Grid profile discovery | `POST` | `/service/activation_backend/api/gateway/v4/systems/<site_id>/grid_profiles_filtered` | same synchronized Activation bearer/cookie/referer context; requires installer-level Activation access | Runtime |
-| Apply grid profile | `PUT` | `/service/activation_backend/api/gateway/v4/systems/<site_id>/envoys` | same synchronized Activation bearer/cookie/referer context as discovery; requires installer-level Activation access | Runtime |
+| Grid profile discovery | `POST` | `/service/activation_backend_ms/api/v4/systems/<site_id>/grid_profiles_filtered` | synchronized Activation bearer/cookie/referer context; Enphase decides catalog access | Runtime |
+| Apply grid profile | `PUT` | `/service/activation_backend/api/gateway/v4/systems/<site_id>/envoys` | synchronized Activation bearer/cookie/referer context and verified gateway metadata; Enphase decides write access | Runtime |
 | PES in-app banner/status | `GET` | `/service/pes_management/systems/<site_id>/inapp?type=<type>` | authenticated session cookies | Browser capture only |
 | Login | `POST` | `/login/login.json` | credentials; session/XSRF cookies are established by the response rather than pre-required | Runtime |
 
@@ -5793,11 +5793,40 @@ and validates a newly fetched form before submitting. Required controls must
 occur once; unrelated repeated successful controls are preserved.
 Integration-session writes still require live validation. Reported write verification means
 configuration readback in that investigation, not physical export-ceiling
-verification. Initial feature policy requires installer access; these browser
-captures do not establish an installer-only server entitlement rule. Activation
-installer access alone does not prove PEL entitlement. An actual integration-session
+verification. The integration uses the editable form and exact gateway settings
+to prepare the write. Enphase decides permission on submission. An actual integration-session
 PEL write, minimum required headers, entitlement errors, and cross-site
 compatibility remain unverified.
+
+A read-only signed-in check on 2 December 2026 independently verified:
+
+- Classic Settings opened the PEL form. It returned HTTP 200 with exactly one
+  same-origin `/site_pel_settings/<site_id>` action, a native URL-encoded POST,
+  the `_method=put` override, a nonempty authenticity token, and the expected
+  PEL controls. The form showed a zero slew-rate default.
+- The direct settings request returned three gateway settings records.
+  The system dashboard's `devices_details?type=envoys` returned one normal
+  gateway whose ID matched exactly one settings record. That record showed
+  disabled limiting and a positive slew rate. The PEL summary separately
+  reported `pel_type: "Not Configured"` and `export_limit: null`.
+- The site bootstrap identified this session as the site owner and returned
+  false for the installer and maintainer flags. The dashboard `ms/account`
+  endpoint identified the account as a self-installer while
+  `is_installer_account` was false. The legacy Activation device-list route
+  returned HTTP 503.
+- The [shipped Activation client](https://activations-ui.enphaseenergy.com/static/js/829.00aecba9.chunk.js)
+  uses authenticated `GET /service/activation_backend_ms/api/v4/systems/<site_id>/access`.
+  This returned HTTP 200 with associated company and user records. The observed
+  payload had no current-user match or explicit PEL write grant. Its separate
+  `devices_details?include_dev_types=2,1&src=AR` read returned device records
+  without a PEL permission field.
+
+Enphase defines a [self-installer account](https://enphase.com/en-gb/download/enphase-installer-platform-account-overview#page=4)
+for work on the account holder's own system. The account flag establishes the
+identity in this sample. Enphase's form submission is the deciding check for
+site-specific PEL write authority when access is unknown. Current live checks covered
+rendered form and request structure only. The historical write and readback
+capture below remains the evidence for the write contract.
 
 Additional evidence: read-only PEL implementation supplement, 2026-09-27. That
 investigation made no PEL writes or energy-setting changes. Named JSON excerpt
@@ -6019,7 +6048,7 @@ Body (form, retaining other live form fields):
 ```
 
 Auth: the same authenticated Enlighten session and live form authenticity token
-are required; installer-only feature policy. An Activation JWT-only PEL contract
+are required. An Activation JWT-only PEL contract
 has not been established.
 The native form alternative is `POST /site_pel_settings/<site_id>` with
 `_method=put`; direct PUT omits `_method`. The minimum standalone body is unknown.
@@ -7623,7 +7652,7 @@ Observed behavior:
 The Activation UI exposes grid-profile discovery and assignment endpoints that are separate from BatteryConfig and the homeowner grid on/off controls. These calls were captured from the Enlighten Activation web UI on 2026-07-08 while inspecting Australian grid profiles. A follow-up capture on 2026-07-22 confirmed that the classic Enlighten Settings page embeds the working Activation JWT and referer in its Activation UI iframe URL.
 
 Operational constraints:
-- These endpoints require an account/session with installer-level Activation access. Homeowner/owner sessions should not be assumed to have access.
+- Enphase decides access to each endpoint. Site-owner, installer, and maintainer flags alone cannot establish write permission.
 - A successful apply response means the cloud accepted or queued the grid-profile update; it does not prove the Gateway has finished applying the profile.
 - Grid profile changes are safety- and compliance-sensitive. Any runtime control should require explicit opt-in, strong confirmation text, and should expose the pending/in-progress state rather than treating the write as instant.
 - Do not log raw Authorization headers, cookies, Activation URLs with user identifiers, site IDs, gateway serials, part numbers, JWTs, email addresses, or local Gateway IP addresses.
@@ -7634,8 +7663,11 @@ GET /systems/<site_id>/details
 ```
 
 The authenticated classic Enlighten Settings HTML contains the Grid Profile
-label for each Gateway. Current pages also contain an inert launch script with a
-short-lived token and this cross-origin iframe template:
+label for each Gateway. During an Activation device-status server error, a
+verified matching label can supply the read-only display while Activation
+status remains responsible for write confirmation. Current pages also contain
+an inert launch script with a short-lived token and this cross-origin iframe
+template:
 ```text
 https://activations-ui.enphaseenergy.com/?locale=<locale>&token=${token}&siteid=<site_id>&gridprofile=gridprofile&envoyserialnumber=${serialnum}
 ```
@@ -7658,9 +7690,8 @@ Current runtime behavior:
 - Parse the current Grid Profile label already rendered by Settings. If the
   Activation backend rejects the account as installer-ineligible, retain that
   label as read-only state and do not record the expected role limitation as an
-  endpoint failure. Refresh read-only labels hourly from Settings without
-  repeating installer-only Activation calls. Profile discovery and apply remain
-  installer/maintainer-only.
+  endpoint failure. Refresh read-only labels hourly from Settings. Catalog and
+  confirmed apply requests can proceed when the legacy role is inconclusive.
 - Retain the extracted JWT, exact iframe referer, and Settings-derived profile
   labels in memory only. Invalidate them together when credentials or the
   Activation auth context changes; do not persist them to config-entry data or
@@ -7668,22 +7699,27 @@ Current runtime behavior:
 - Replace the `enlighten_manager_token_production` value in the outbound serialized cookie header with the extracted JWT so the cookie and bearer contexts agree, while preserving the other authenticated session cookies.
 - Treat a JWT as expired 60 seconds before its `exp` claim and reacquire it from the Settings page. A normal credential refresh also clears the cached Activation JWT and referer.
 - If the Settings page or embedded token is temporarily unavailable, preserve the original session cookies and fall back to the Manager JWT already present in the cookie, then to the stored Enlighten access token.
-- If an Activation backend request rejects a bootstrapped JWT with `401` or `403`, discard the cached JWT/referer, force one Settings-page bootstrap, rebuild the headers, and retry once. A second rejection is treated as an optional Activation permission failure rather than a core authentication failure.
+- If an Activation read or catalog query rejects a bootstrapped JWT with `401` or `403`, discard the cached JWT/referer, force one Settings-page bootstrap, rebuild the headers, and retry once. A persistent catalog `401` requires reauthentication. Legacy read rejections and catalog `403` remain optional access failures. A rejected apply is never replayed.
 
 ### 5A.1 Reference Data
 ```
-GET /service/activation_service/api/details/reference_data
+GET https://api.enphaseenergy.com/api/v4/details/reference_data
 ```
 Returns country and region/state reference data used by the Activation UI grid-profile filter modal. The `countryCode` and `regionCode` values from this endpoint are the valid `country` and `state` request values for `POST /grid_profiles_filtered`.
 
 Observed request headers:
 ```http
 Accept: application/json, text/plain, */*
-Accept-Language: en-AU,en;q=0.9
-Cookie: enlighten_manager_token_production=<activation_jwt>; <other_session_cookies>
 enlm-token: <activation_jwt>
-Referer: <exact_bootstrapped_activation_ui_url>
+Origin: https://enlighten.enphaseenergy.com
+Referer: https://enlighten.enphaseenergy.com/
 ```
+
+The reference request uses a stateless session and sends only the token acquired
+from the Settings page. It skips the request when that token is unavailable.
+A reference request rejection leaves credentials for legacy Activation reads intact.
+The legacy `/service/activation_service/api/details/reference_data`
+route returned HTTP 503 in the signed-in portal on 2 December 2026.
 
 Example response excerpt:
 ```json
@@ -7772,9 +7808,11 @@ Observed behavior:
 
 ### 5A.2 Grid Profiles Filtered
 ```
-POST /service/activation_backend/api/gateway/v4/systems/<site_id>/grid_profiles_filtered
+POST /service/activation_backend_ms/api/v4/systems/<site_id>/grid_profiles_filtered
 ```
 Returns grid profiles filtered by country, state, and whether the Activation UI is showing only commonly used profiles.
+The signed-in portal returned a populated AU/VIC catalog with `commonly_used`
+set to `false` and an empty catalog with it set to `true` in the same capture.
 
 Observed request headers:
 ```http
@@ -7872,6 +7910,39 @@ Implementation notes:
 - A null `requested_profile_id` indicates no cloud profile change is pending.
 - Use this `GET` endpoint for status polling. `/systems/<site_id>/envoys` is the observed `PUT` apply endpoint.
 
+#### Newer portal status and authorization
+
+The shipped [Activation auth bundle](https://activations-ui.enphaseenergy.com/static/js/829.00aecba9.chunk.js)
+gets a separate token from `GET https://api.enphaseenergy.com/api/v4/oauth2_token`.
+It sends the Activation Manager JWT unprefixed in both `Authorization` and
+`enlm-token`, suppresses XSRF, and uses the response data directly as the OAuth
+token. The [Grid Profile UI bundle](https://activations-ui.enphaseenergy.com/static/js/224.b7f2b546.chunk.js)
+calls `GET https://api.enphaseenergy.com/api/gateway/v4/systems/<site_id>/status`
+with `Authorization: Bearer <oauth_token>`, `Accept: application/json`, and
+`exclude=integrator_gateways,arrays,battery_arrays,enstore_orders&locale=en`.
+It finds the clicked gateway in `envoys` by exact `serial_num` or `serial_number`
+and reads `grid_profile_name` and `grid_profile_id`. It uses `address.country`
+and `address.state` for the catalog filters.
+
+The catalog bearer returned HTTP 401 on status. A read-only signed-in check on
+2 December 2026 returned HTTP 200 for both the OAuth exchange and the status GET.
+The exchange returned an unquoted compact JWT despite declaring
+`application/json`. The browser sent it as the status bearer. The API requests
+used the Enlighten origin and root referer, and the exchange carried no
+cookies. The selected Settings serial matched one `envoys` row with
+`status: "normal"`, and the same serial appeared in both `envoy_serial_numbers`
+and `provisioned_envoys[].envoy_serial_number`. Dashboard inventory independently
+returned one normal gateway whose serial and device ID matched the status
+row's `serial_number` and `envoy_id`. The row returned a name and an exact
+`agf:` profile ID. Its nonempty part number differed from the shipped PUT constant.
+The row had no requested-profile or boolean ensemble field, and
+`primary_gateway` was null. The top-level `grid_profile` and
+`requested_profile` were equal to each other and differed from the selected
+gateway's profile ID. Those site fields cannot establish a gateway's pending
+state. A site with a change already in progress is needed to establish the
+per-gateway pending and completion contract. The exchange and status read
+also leave site-specific write authorization and PUT metadata unverified.
+
 ### 5A.4 Profile ID Format
 
 Activation profile identifiers include an `agf:` prefix:
@@ -7890,7 +7961,18 @@ PUT /service/activation_backend/api/gateway/v4/systems/<site_id>/envoys
 ```
 Queues or initiates a grid-profile update for one or more Gateway/Envoy devices.
 
-Observed request headers match `5A.2`:
+The shipped [Activation apply bundle](https://activations-ui.enphaseenergy.com/static/js/791.4e3d8630.chunk.js)
+sends `PUT https://api.enphaseenergy.com/api/v4/systems/<site_id>/envoys` with
+`Authorization: Bearer <oauth_token>`. It sends a JSON array containing the
+exact `grid_profile_id` and `serial_num`, the literal `part_num` value
+`800-00555-r01`, and `ensemble_envoy: true`. These literals are not verified
+for other gateway models or topologies. A successful HTTP response only
+acknowledges the request. Runtime apply uses the existing endpoint with a verified
+gateway and lets Enphase decide write access. Its PUT has redirects and automatic
+replay disabled.
+
+The legacy apply request derives its Origin from the verified Activation UI
+referer. The recorded legacy request used these headers:
 ```http
 Accept: application/json, text/plain, */*
 Content-Type: application/json
@@ -7943,8 +8025,8 @@ Reads the cloud-side activation record, including currently recorded and request
 
 Implementation notes:
 - The v1 Home Assistant implementation is cloud-only. It must not call local Gateway `/installer/agf/*` endpoints, add local installer auth options, or expose local verification status.
-- A successful `PUT /envoys` means Activation accepted or queued the request. Runtime state should remain accepted/pending until Activation record fields show the requested profile has settled.
-- Apply must use Gateway serial and `ensemble_envoy` from the Activation record. Include the Gateway part number when Activation provides it, but the cloud endpoint has been observed accepting an omitted `part_num`. If Gateway serial/ensemble metadata are unavailable, expose browsing/status only.
+- A successful `PUT /envoys` means Activation accepted or queued the request. Keep it pending until Activation device status explicitly reports the exact selected profile ID and a null requested profile ID for the same Gateway.
+- Apply requires the verified Gateway serial and explicit ensemble metadata. Legacy Activation metadata supplies these when available. Verified dashboard inventory and a matching per-Gateway phase-map flag can supply them during a legacy outage. Include the Gateway part number when Activation provides it. The cloud endpoint has been observed accepting an omitted `part_num`.
 - Redact serials, part numbers, site IDs, profile IDs, raw URLs, cookies, JWTs, and Authorization headers in diagnostics.
 
 ---
@@ -8164,7 +8246,7 @@ There is no single universal header set; the implementation varies headers by en
 | HEMS | bearer-preferred auth plus cookies/base headers; `username` and `requestId` when available |
 | BatteryConfig reads | current web shape: fresh session `Cookie`, `Username`, `requestid`, battery-profile `Origin`/`Referer`, Chrome-style `User-Agent`, and no `Authorization` or `e-auth-token`; token-backed primary and lean variants remain as fallbacks |
 | BatteryConfig writes | acquire fresh XSRF by preferring `GET /service/batteryConfig/api/v1/siteSettings/<site_id>?userId=<user_id>` and its `x-csrf-token` response header, then falling back to `/battery/sites/<site_id>/schedules/isValid`; if that fallback returns `4xx`, still harvest `BP-XSRF-Token` from error response cookies or the session cookie jar, then try a final cookie-based `GET /siteSettings/<site_id>` bootstrap before giving up and keeping the existing token; writes then use an endpoint-specific compatibility planner; on affected sites the verified working shape is a stateless raw-cookie browser request (`Cookie`, `e-auth-token`, `Username`, `X-XSRF-Token`, `X-Requested-With`), with official-web primary, official-web lean, and mixed-auth fallbacks retained |
-| Activation reference data and grid profile reads/writes | Bootstrap the short-lived JWT and exact referer from the same-origin `/app/activation_ui/` URL embedded by authenticated `GET /systems/<site_id>/details`; keep both in memory, synchronize the JWT into `enlighten_manager_token_production`, use it as `enlm-token` for reference data and as `Authorization: Bearer` for Activation backend reads/writes, and retain stored Manager/access-token fallback; grid profile apply requires installer-level Activation permissions |
+| Activation reference data and Grid Profile reads/writes | Bootstrap the short-lived JWT and request context from the current cross-origin or legacy same-origin launch in authenticated Settings. The stateless reference request sends the Settings JWT as `enlm-token`. Legacy Activation requests use the matching Origin, Referer, cookies, and bearer token, with Manager and stored access tokens as fallbacks. Enphase decides whether to accept a write for the verified Gateway. |
 
 - Base Enlighten reads:
   - `Cookie: <serialized cookie jar>`
@@ -8195,18 +8277,18 @@ There is no single universal header set; the implementation varies headers by en
   - cookie-backed compatibility writes must use a stateless request session so aiohttp does not merge cookie-jar state into the raw `Cookie` header
 - Activation grid profile:
   - bootstrap with authenticated `GET /systems/<site_id>/details`
-  - extract the JWT and exact referer from the same-origin `/app/activation_ui/` iframe URL; reject non-Enlighten hosts
+  - extract the JWT and exact referer from the current cross-origin Activation UI launch or the legacy same-origin `/app/activation_ui/` iframe URL; reject unknown hosts
   - retain the bootstrap context in memory only, refresh it before JWT expiry, and clear it when normal credentials change
   - `Accept: application/json, text/plain, */*`
   - synchronize `enlighten_manager_token_production=<activation_jwt>` into the authenticated cookie header while preserving the remaining session cookies
-  - `enlm-token: <activation_jwt>` for `GET /activation_service/api/details/reference_data`
+  - `enlm-token: <activation_jwt>` for `GET https://api.enphaseenergy.com/api/v4/details/reference_data`, with the Enlighten origin and root referer on a stateless request
   - `Authorization: Bearer <activation_jwt>` for Activation record/device reads and grid profile discovery/apply
   - `Content-Type: application/json` for `POST`/`PUT`
-  - `Origin: https://enlighten.enphaseenergy.com`
+  - apply uses the origin of the validated Activation UI referer; catalog discovery retains the Enlighten origin
   - `Referer: <exact_bootstrapped_activation_ui_url>`
   - preserve the original cookies and fall back to the stored Manager-cookie JWT, then the stored Enlighten access token, if bootstrap is temporarily unavailable
-  - on `401`/`403` for a bootstrapped JWT, clear the cached context, force one bootstrap, rebuild the request headers, and retry once
-  - requires installer-level Activation access in the observed capture
+  - on a `401`/`403` response to a `GET` or `HEAD` with a bootstrapped JWT, clear the cached context, force one bootstrap, rebuild the headers, and retry the read once
+  - Enphase decides permission for an explicitly confirmed write. The client sends it once
 
 ---
 
@@ -8419,7 +8501,7 @@ Endpoint-specific variations are documented in the affected sections so implemen
 
 Cross-cutting unresolved items:
 - Local LAN endpoints (`/ivp/pdm/*`, `/ivp/peb/*`) exist but require installer permissions; they are outside the current owner-account cloud runtime.
-- Activation grid-profile control requires installer-level access in the observed capture. The runtime now obtains the same Activation bearer/cookie/referer context as the Enlighten UI; the remaining open question is whether Enphase exposes an explicit role/capability flag that can avoid probing the optional Activation endpoints to confirm eligibility.
+- The Grid Profile integration uses the Activation credentials observed in Enlighten. A site-specific capability response that proves write permission before submission remains unverified.
 - Real EVSE MQTT frames have not yet been captured, even though the broker accepts exact-topic subscriptions. The charger card's instantaneous voltage/current/power source remains the main open telemetry capture target.
 - Heat-pump write-path behavior remains unresolved; current HEMS captures cover inventory, runtime state, event diagnostics, timeseries, and stream toggles only.
 

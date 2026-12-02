@@ -168,7 +168,7 @@ def test_gateway_export_and_profile_confirmation(coordinator_factory):
         sensor.extra_state_attributes["updates"]["export_limit"]["confirmed_watts"]
         == 500
     )
-    coord.grid_profile_runtime.pending_profile_id = "new"
+    coord.grid_profile_runtime._set_pending_profile("new", "gateway", explicit=False)
     coord.control_updates.begin(
         "grid_profile", None, {"profile_id": "new"}, {"profile_id": "old"}
     )

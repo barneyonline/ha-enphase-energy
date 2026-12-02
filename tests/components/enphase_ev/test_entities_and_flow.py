@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 from homeassistant import config_entries
@@ -143,6 +143,7 @@ async def test_integration_setup_creates_entities(
     ]
 
     client = AsyncMock()
+    client.share_activation_retry_deadlines = Mock()
     client.status.return_value = status_payload
     client.summary_v2.return_value = summary_payload
     client.session_history.return_value = {"data": {"result": []}}

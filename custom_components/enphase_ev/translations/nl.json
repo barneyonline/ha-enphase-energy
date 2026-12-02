@@ -459,13 +459,13 @@
       "message": "Firmware-updates zijn alleen ter informatie."
     },
     "grid_profile_installer_required": {
-      "message": "Netprofielbeheer vereist installateurstoegang tot Enphase Activation."
+      "message": "Enphase heeft geen toestemming gegeven om het netprofiel te wijzigen."
     },
     "grid_profile_profile_invalid": {
       "message": "Het geselecteerde netprofiel is niet beschikbaar voor het land en de regio van deze locatie."
     },
     "grid_profile_gateway_required": {
-      "message": "Voor het toepassen van het netprofiel is een Cloud Activation Gateway-record vereist."
+      "message": "Om het netprofiel te wijzigen, zijn een geverifieerde gateway en een bekende systeemconfiguratie vereist."
     },
     "grid_profile_apply_failed": {
       "message": "Toepassen van het netprofiel is mislukt."
@@ -476,6 +476,9 @@
     "grid_profile_region_invalid": {
       "message": "De geselecteerde netprofielregio is niet beschikbaar."
     },
+    "grid_profile_session_expired": {
+      "message": "De Enlighten-sessie is verlopen of geweigerd. Open Authenticatie, meld u opnieuw aan en probeer het opnieuw."
+    },
     "grid_profile_unavailable": {
       "message": "Netprofielbeheer is niet beschikbaar."
     },
@@ -483,7 +486,7 @@
       "message": "Schakel de installateursbediening voor netprofielen in bij de integratieopties voordat u deze actie gebruikt."
     },
     "export_limit_unavailable": {
-      "message": "Terugleverlimiet niet beschikbaar. Installateurstoegang en een ondersteunde configuratie met één gateway zijn vereist."
+      "message": "Terugleverlimiet niet beschikbaar."
     },
     "export_limit_invalid": {
       "message": "Voer gehele watts in van 0 tot 100000."
@@ -723,8 +726,8 @@
         },
         "menu_option_descriptions": {
           "grid_toggle": "Configureer handmatige bediening voor de netmodus.",
-          "grid_profile": "Activation-netprofielen voor installateurs bekijken en toepassen.",
-          "export_limit": "Terugleverlimieten van het systeem configureren."
+          "grid_profile": "Bekijk netprofielen en pas ze toe.",
+          "export_limit": "Stel de terugleverlimieten van het systeem in of schakel ze uit."
         }
       },
       "grid_toggle": {
@@ -762,7 +765,7 @@
       },
       "grid_profile_applied": {
         "title": "Netprofielupdate geaccepteerd",
-        "description": "Enphase heeft de netprofielupdate voor **{selected_profile}** geaccepteerd.\n\nAangevraagde profiel-ID: **{requested_profile_id}**\n\nCloudstatus: **{cloud_apply_status}**\n\nHet kan tot **5 minuten** duren voordat het nieuwe profiel als huidig verschijnt terwijl de cloud en Gateway de verwerking afronden. De Grid Profile-sensor wordt bijgewerkt nadat het Activation-record het nieuwe huidige profiel meldt."
+        "description": "Enphase heeft de netprofielupdate voor **{selected_profile}** geaccepteerd.\n\nAangevraagde profiel-ID: **{requested_profile_id}**\n\nCloudstatus: **{cloud_apply_status}**\n\nDe wijziging blijft in behandeling totdat de gatewaystatus het nieuwe profiel bevestigt. De netprofielsensor wordt na de bevestiging bijgewerkt."
       },
       "grid_toggle_otp": {
         "title": "Bevestig de wijziging van de netmodus",
@@ -815,9 +818,9 @@
               "export_limit_controls_enabled": "Bediening voor terugleverlimieten inschakelen"
             },
             "data_description": {
-              "grid_profile_controls_enabled": "Haalt netprofielmetadata op die alleen voor installateurs beschikbaar zijn en schakelt profielacties in. Standaard uitgeschakeld. Vereist installateurstoegang. Standaard: Uitgeschakeld.",
+              "grid_profile_controls_enabled": "Bekijk netprofielen en pas ze toe. Standaard: Uitgeschakeld.",
               "microinverter_power_enabled": "Schakelt alle vermogenssensoren per micro-omvormer in wanneer installateurtelemetrie beschikbaar is. Vereist installateurstoegang. Standaard: Uitgeschakeld.",
-              "export_limit_controls_enabled": "Terugleverlimieten van het systeem configureren. Vereist installateurstoegang. Standaard: Uitgeschakeld."
+              "export_limit_controls_enabled": "Terugleverlimieten van het systeem configureren. Standaard: Uitgeschakeld."
             }
           }
         },
@@ -850,8 +853,8 @@
           "microinverter_lifetime_energy_enabled": "Schakelt alle levensduurenergiesensoren per micro-omvormer in. Standaard: Uitgeschakeld.",
           "microinverter_power_enabled": "Schakelt alle vermogenssensoren per micro-omvormer in wanneer installateurtelemetrie beschikbaar is. Vereist installateurstoegang. Standaard: Uitgeschakeld.",
           "vpp_events_enabled": "Haalt VPP/ELRP-planningen op bij Enphase en maakt alleen gebeurtenisentiteiten voor aangemelde locaties. Standaard uitgeschakeld. Standaard: Uitgeschakeld.",
-          "grid_profile_controls_enabled": "Haalt netprofielmetadata op die alleen voor installateurs beschikbaar zijn en schakelt profielacties in. Standaard uitgeschakeld. Vereist installateurstoegang. Standaard: Uitgeschakeld.",
-          "export_limit_controls_enabled": "Terugleverlimieten van het systeem configureren. Vereist installateurstoegang. Standaard: Uitgeschakeld."
+          "grid_profile_controls_enabled": "Bekijk netprofielen en pas ze toe. Standaard: Uitgeschakeld.",
+          "export_limit_controls_enabled": "Terugleverlimieten van het systeem configureren. Standaard: Uitgeschakeld."
         }
       },
       "export_limit": {
@@ -892,7 +895,7 @@
       },
       "export_limit_readonly": {
         "title": "Terugleverlimiet",
-        "description": "Terugleverlimiet niet beschikbaar. Installateurstoegang en een ondersteunde configuratie met één gateway zijn vereist.\n\nHuidige instelling: **{current}**"
+        "description": "De terugleverlimiet kan niet worden gewijzigd.\n\nHuidige instelling: **{current}**"
       },
       "export_limit_defaults": {
         "title": "Standaardinstellingen",
@@ -905,6 +908,7 @@
       }
     },
     "error": {
+      "control_change_pending": "Een bedieningswijziging wacht op bevestiging. Vernieuw de status voordat je een andere wijziging indient.",
       "serials_required": "Selecteer of voer ten minste één lader in.",
       "backup_required": "Het wordt sterk aanbevolen om een volledige back-up te maken voordat je doorgaat.",
       "confirm_required": "Bevestig dat de geselecteerde bron-entiteits-ID's opnieuw worden toegewezen voordat je doorgaat.",
@@ -913,12 +917,12 @@
       "envoy_entry_loaded": "De Envoy-integratie kon niet tijdelijk worden ontladen voor de migratie.",
       "incompatible_energy_total": "De geselecteerde entiteiten zijn geen compatibele cumulatieve energietotalen.",
       "grid_profile_unavailable": "Netprofielbeheer is niet beschikbaar.",
-      "grid_profile_installer_required": "Netprofielbeheer vereist installateurstoegang tot Enphase Activation.",
+      "grid_profile_installer_required": "Enphase heeft geen toestemming gegeven om het netprofiel te wijzigen.",
       "grid_profile_no_regions": "Er zijn geen netprofielregio’s beschikbaar voor het land van deze locatie.",
       "grid_profile_no_profiles": "Geen netprofielen komen overeen met de geselecteerde filters.",
       "grid_profile_region_invalid": "De geselecteerde netprofielregio is niet beschikbaar.",
       "grid_profile_profile_invalid": "Het geselecteerde netprofiel is niet beschikbaar voor het land en de regio van deze locatie.",
-      "grid_profile_gateway_required": "Netprofiel toepassen vereist een cloud Activation Gateway-record.",
+      "grid_profile_gateway_required": "Om het netprofiel te wijzigen, zijn een geverifieerde gateway en een bekende systeemconfiguratie vereist.",
       "grid_profile_apply_failed": "Netprofiel toepassen is mislukt.",
       "grid_mode_invalid": "Selecteer Verbonden met het net of Losgekoppeld van het net.",
       "grid_mode_already_active": "De site bevindt zich al in de geselecteerde netmodus.",
@@ -929,8 +933,9 @@
       "grid_otp_invalid_format": "De eenmalige code moet exact vier cijfers bevatten.",
       "grid_otp_invalid": "De eenmalige code is ongeldig of verlopen.",
       "grid_envoy_serial_missing": "De gateway voor deze site kan niet worden bepaald.",
-      "export_limit_unavailable": "Terugleverlimiet niet beschikbaar. Installateurstoegang en een ondersteunde configuratie met één gateway zijn vereist.",
+      "export_limit_unavailable": "Terugleverlimiet niet beschikbaar.",
       "export_limit_invalid": "Voer gehele watts in van 0 tot 100000.",
+      "grid_profile_selection_changed": "Configuratie gewijzigd. Controleer de bijgewerkte instellingen en bevestig opnieuw.",
       "export_limit_changed": "Configuratie gewijzigd. Controleer de bijgewerkte instellingen en bevestig opnieuw.",
       "export_limit_mismatch": "Het installatieformulier van Enphase komt niet overeen met de gatewayinstellingen. Vernieuw de instellingen en probeer het opnieuw.",
       "export_limit_pending": "Wachten op bevestiging van de configuratie. Vernieuw de status voordat u nog een wijziging indient.",
@@ -945,7 +950,7 @@
       "migration_no_targets": "Er zijn geen compatibele Enphase Energy-sensoren beschikbaar om te migreren.",
       "migration_partial_failure": "De migratie is gestopt na gedeeltelijke voltooiing.\n\nVoltooide koppelingen:\n{completed_mappings}\n\nMislukt tijdens verwerken van `{failed_entity_id}`: {failure_reason}\n\nHerstel vanaf een back-up als het resultaat niet acceptabel is.",
       "grid_profile_unavailable": "Netprofielbeheer is niet beschikbaar.",
-      "grid_profile_installer_required": "Netprofielbeheer vereist installateurstoegang tot Enphase Activation.",
+      "grid_profile_installer_required": "Enphase heeft geen toestemming gegeven om het netprofiel te wijzigen.",
       "grid_profile_no_regions": "Er zijn geen netprofielregio’s beschikbaar voor het land van deze locatie.",
       "grid_mode_unavailable": "Beheer van de netmodus is niet beschikbaar voor deze site.",
       "grid_mode_blocked": "De netmodusbesturing is momenteel geblokkeerd: {reasons}.",

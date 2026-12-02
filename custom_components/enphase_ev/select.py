@@ -373,7 +373,12 @@ class ExportLimitSelect(CoordinatorEntity, SelectEntity):  # type: ignore[misc]
     @property
     def available(self) -> bool:
         runtime = self._coord.export_limit_runtime
-        return bool(runtime.enabled and runtime.snapshot and runtime.snapshot.supported)
+        return bool(
+            runtime.enabled
+            and runtime.write_access_available
+            and runtime.snapshot
+            and runtime.snapshot.supported
+        )
 
     @property
     def current_option(self) -> str | None:

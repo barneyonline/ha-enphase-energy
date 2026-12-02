@@ -459,13 +459,13 @@
       "message": "Firmware updates are advisory only."
     },
     "grid_profile_installer_required": {
-      "message": "Grid profile control requires installer-level Enphase Activation access."
+      "message": "Enphase denied permission to change the Grid Profile."
     },
     "grid_profile_profile_invalid": {
       "message": "Selected grid profile is not available for this site country and region."
     },
     "grid_profile_gateway_required": {
-      "message": "Grid profile apply requires Activation gateway metadata."
+      "message": "Changing the Grid Profile requires a verified Gateway and a known system configuration."
     },
     "grid_profile_apply_failed": {
       "message": "Grid profile apply failed."
@@ -476,6 +476,9 @@
     "grid_profile_region_invalid": {
       "message": "Selected grid profile region is not available."
     },
+    "grid_profile_session_expired": {
+      "message": "The Enlighten session has expired or was rejected. Open Configure → Authentication, select Start reauthentication, complete the login, then try again."
+    },
     "grid_profile_unavailable": {
       "message": "Grid profile control is unavailable."
     },
@@ -483,7 +486,7 @@
       "message": "Enable installer Grid Profile controls in the integration options before using this action."
     },
     "export_limit_unavailable": {
-      "message": "Export Limit is unavailable. Installer access and a supported single-gateway configuration are required."
+      "message": "Export Limit is unavailable."
     },
     "export_limit_invalid": {
       "message": "Enter whole-number watts from 0 to 100000."
@@ -723,8 +726,8 @@
         },
         "menu_option_descriptions": {
           "grid_toggle": "Request a manual change between on-grid and off-grid operation, then confirm with a one-time code.",
-          "grid_profile": "Browse and apply installer-only grid profiles. Requires Grid Profile Controls.",
-          "export_limit": "Set or disable system export limits. Requires installer access and Export Limit Controls."
+          "grid_profile": "Browse and apply grid profiles.",
+          "export_limit": "Set or disable system export limits."
         }
       },
       "grid_toggle": {
@@ -762,7 +765,7 @@
       },
       "grid_profile_applied": {
         "title": "Grid profile update accepted",
-        "description": "Enphase accepted the grid profile update for **{selected_profile}**.\n\nRequested profile ID: **{requested_profile_id}**\n\nCloud status: **{cloud_apply_status}**\n\nThe new profile may take up to **5 minutes** to appear as current while the cloud and Gateway finish processing it. The Grid Profile sensor will update after the Activation record reports the new current profile."
+        "description": "Enphase accepted the grid profile update for **{selected_profile}**.\n\nRequested profile ID: **{requested_profile_id}**\n\nCloud status: **{cloud_apply_status}**\n\nThe update stays pending until gateway status confirms the new profile. The Grid Profile sensor updates after confirmation."
       },
       "grid_toggle_otp": {
         "title": "Confirm Grid Mode Change",
@@ -815,9 +818,9 @@
               "export_limit_controls_enabled": "Enable Export Limit Controls"
             },
             "data_description": {
-              "grid_profile_controls_enabled": "Fetch installer-only grid profile details and enable controls to browse and apply profiles. Requires installer access. Default: Disabled.",
+              "grid_profile_controls_enabled": "Browse and apply grid profiles. Default: Disabled.",
               "microinverter_power_enabled": "Enable individual current power sensors for each microinverter when installer telemetry is available. Requires installer access. Default: Disabled.",
-              "export_limit_controls_enabled": "Enable controls to set or disable system export limits. Requires installer access. Default: Disabled."
+              "export_limit_controls_enabled": "Enable controls to set or disable system export limits. Default: Disabled."
             }
           }
         },
@@ -850,8 +853,8 @@
           "microinverter_lifetime_energy_enabled": "Enable individual lifetime energy sensors for each microinverter. Default: Disabled.",
           "microinverter_power_enabled": "Enable individual current power sensors for each microinverter when installer telemetry is available. Requires installer access. Default: Disabled.",
           "vpp_events_enabled": "Fetch Virtual Power Plant (VPP) and Emergency Load Reduction Program (ELRP) schedules and create event entities for enrolled sites. Default: Disabled.",
-          "grid_profile_controls_enabled": "Fetch installer-only grid profile details and enable controls to browse and apply profiles. Requires installer access. Default: Disabled.",
-          "export_limit_controls_enabled": "Enable controls to set or disable system export limits. Requires installer access. Default: Disabled."
+          "grid_profile_controls_enabled": "Browse and apply grid profiles. Default: Disabled.",
+          "export_limit_controls_enabled": "Enable controls to set or disable system export limits. Default: Disabled."
         }
       },
       "export_limit": {
@@ -892,7 +895,7 @@
       },
       "export_limit_readonly": {
         "title": "Export Limit",
-        "description": "Export Limit is unavailable. Installer access and a supported single-gateway configuration are required.\n\nCurrent setting: **{current}**"
+        "description": "The export limit cannot be changed.\n\nCurrent setting: **{current}**"
       },
       "export_limit_defaults": {
         "title": "Default Settings",
@@ -905,6 +908,7 @@
       }
     },
     "error": {
+      "control_change_pending": "A control change is awaiting confirmation. Refresh its status before submitting another change.",
       "serials_required": "Select or enter at least one charger.",
       "backup_required": "Strongly recommend creating a full backup before proceeding.",
       "confirm_required": "Confirm that the selected source entity IDs will be reassigned before continuing.",
@@ -913,12 +917,12 @@
       "envoy_entry_loaded": "Envoy integration could not be temporarily unloaded for migration.",
       "incompatible_energy_total": "Selected entities are not compatible energy totals.",
       "grid_profile_unavailable": "Grid profile control is unavailable.",
-      "grid_profile_installer_required": "Grid profile control requires installer-level Enphase Activation access.",
+      "grid_profile_installer_required": "Enphase denied permission to change the Grid Profile.",
       "grid_profile_no_regions": "No grid profile regions are available for this site's country.",
       "grid_profile_no_profiles": "No grid profiles match the selected filters.",
       "grid_profile_region_invalid": "Selected grid profile region is not available.",
       "grid_profile_profile_invalid": "Selected grid profile is not available for this site country and region.",
-      "grid_profile_gateway_required": "Grid profile apply requires Activation gateway metadata.",
+      "grid_profile_gateway_required": "Changing the Grid Profile requires a verified Gateway and a known system configuration.",
       "grid_profile_apply_failed": "Grid profile apply failed.",
       "grid_mode_invalid": "Select On Grid or Off Grid.",
       "grid_mode_already_active": "The site is already in the selected Grid Mode.",
@@ -929,8 +933,9 @@
       "grid_otp_invalid_format": "The one-time code must contain exactly four digits.",
       "grid_otp_invalid": "The one-time code is invalid or expired.",
       "grid_envoy_serial_missing": "The Gateway for this site could not be determined.",
-      "export_limit_unavailable": "Export Limit is unavailable. Installer access and a supported single-gateway configuration are required.",
+      "export_limit_unavailable": "Export Limit is unavailable.",
       "export_limit_invalid": "Enter whole-number watts from 0 to 100000.",
+      "grid_profile_selection_changed": "Configuration changed. Review the updated settings and confirm again.",
       "export_limit_changed": "Configuration changed. Review the updated settings and confirm again.",
       "export_limit_mismatch": "Enphase's installer form disagrees with the gateway settings. Refresh the settings and try again.",
       "export_limit_pending": "Awaiting configuration confirmation. Refresh status before submitting another change.",
@@ -945,7 +950,7 @@
       "migration_no_targets": "No compatible Enphase Energy site sensors are available for migration.",
       "migration_partial_failure": "The migration stopped after partial completion.\n\nCompleted mappings:\n{completed_mappings}\n\nFailed while processing `{failed_entity_id}`: {failure_reason}\n\nRestore from backup if the result is not acceptable.",
       "grid_profile_unavailable": "Grid profile control is unavailable.",
-      "grid_profile_installer_required": "Grid profile control requires installer-level Enphase Activation access.",
+      "grid_profile_installer_required": "Enphase denied permission to change the Grid Profile.",
       "grid_profile_no_regions": "No grid profile regions are available for this site's country.",
       "grid_mode_unavailable": "Grid Mode control is unavailable for this site.",
       "grid_mode_blocked": "Grid Mode control is currently blocked: {reasons}.",

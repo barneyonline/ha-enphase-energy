@@ -459,13 +459,13 @@
       "message": "Aktualizacje oprogramowania układowego mają wyłącznie charakter informacyjny."
     },
     "grid_profile_installer_required": {
-      "message": "Sterowanie profilem sieci wymaga dostępu instalatora do Enphase Activation."
+      "message": "Enphase odmówił uprawnień do zmiany profilu sieciowego."
     },
     "grid_profile_profile_invalid": {
       "message": "Wybrany profil sieci nie jest dostępny dla kraju i regionu tej lokalizacji."
     },
     "grid_profile_gateway_required": {
-      "message": "Zastosowanie profilu sieci wymaga rekordu Cloud Activation Gateway."
+      "message": "Zmiana profilu sieci wymaga zweryfikowanej bramy i znanej konfiguracji systemu."
     },
     "grid_profile_apply_failed": {
       "message": "Nie udało się zastosować profilu sieci."
@@ -476,6 +476,9 @@
     "grid_profile_region_invalid": {
       "message": "Wybrany region profilu sieci nie jest dostępny."
     },
+    "grid_profile_session_expired": {
+      "message": "Sesja Enlighten wygasła lub została odrzucona. Otwórz Uwierzytelnianie, uwierzytelnij się ponownie i spróbuj jeszcze raz."
+    },
     "grid_profile_unavailable": {
       "message": "Sterowanie profilem sieci jest niedostępne."
     },
@@ -483,7 +486,7 @@
       "message": "Przed użyciem tej czynności włącz sterowanie profilem sieci dla instalatora w opcjach integracji."
     },
     "export_limit_unavailable": {
-      "message": "Limit niedostępny. Wymagane są uprawnienia instalatora i obsługiwana konfiguracja z jedną bramą."
+      "message": "Limit niedostępny."
     },
     "export_limit_invalid": {
       "message": "Wprowadź całkowitą liczbę watów od 0 do 100000."
@@ -723,8 +726,8 @@
         },
         "menu_option_descriptions": {
           "grid_toggle": "Skonfiguruj ręczne sterowanie trybem sieci.",
-          "grid_profile": "Przeglądanie i stosowanie profili sieci Activation tylko dla instalatorów.",
-          "export_limit": "Skonfiguruj limity oddawania energii systemu."
+          "grid_profile": "Przeglądaj i stosuj profile sieciowe.",
+          "export_limit": "Ustaw lub wyłącz limity oddawania energii z systemu do sieci."
         }
       },
       "grid_toggle": {
@@ -762,7 +765,7 @@
       },
       "grid_profile_applied": {
         "title": "Aktualizacja profilu sieci zaakceptowana",
-        "description": "Enphase zaakceptował aktualizację profilu sieci dla **{selected_profile}**.\n\nŻądany identyfikator profilu: **{requested_profile_id}**\n\nStatus chmury: **{cloud_apply_status}**\n\nNowy profil może pojawić się jako bieżący dopiero po maksymalnie **5 minutach**, gdy chmura i Gateway zakończą przetwarzanie. Czujnik Grid Profile zaktualizuje się, gdy rekord Activation zgłosi nowy bieżący profil."
+        "description": "Enphase zaakceptował aktualizację profilu sieci dla **{selected_profile}**.\n\nŻądany identyfikator profilu: **{requested_profile_id}**\n\nStatus chmury: **{cloud_apply_status}**\n\nAktualizacja oczekuje, aż stan bramy potwierdzi nowy profil. Czujnik profilu sieci zostanie zaktualizowany po potwierdzeniu."
       },
       "grid_toggle_otp": {
         "title": "Potwierdź zmianę trybu sieci",
@@ -815,9 +818,9 @@
               "export_limit_controls_enabled": "Włącz sterowanie limitem oddawania energii"
             },
             "data_description": {
-              "grid_profile_controls_enabled": "Pobiera metadane profilu sieci dostępne tylko dla instalatora i włącza działania na profilach. Domyślnie wyłączone. Wymaga dostępu instalatora. Domyślnie: Wyłączone.",
+              "grid_profile_controls_enabled": "Przeglądaj i stosuj profile sieciowe. Domyślnie: Wyłączone.",
               "microinverter_power_enabled": "Włącza wszystkie czujniki mocy poszczególnych mikroinwerterów, gdy telemetria instalatora jest dostępna. Wymaga dostępu instalatora. Domyślnie: Wyłączone.",
-              "export_limit_controls_enabled": "Skonfiguruj limity oddawania energii systemu. Wymaga dostępu instalatora. Domyślnie: Wyłączone."
+              "export_limit_controls_enabled": "Skonfiguruj limity oddawania energii systemu. Domyślnie: Wyłączone."
             }
           }
         },
@@ -850,8 +853,8 @@
           "microinverter_lifetime_energy_enabled": "Włącza wszystkie czujniki energii całkowitej poszczególnych mikroinwerterów. Domyślnie: Wyłączone.",
           "microinverter_power_enabled": "Włącza wszystkie czujniki mocy poszczególnych mikroinwerterów, gdy telemetria instalatora jest dostępna. Wymaga dostępu instalatora. Domyślnie: Wyłączone.",
           "vpp_events_enabled": "Pobiera harmonogramy VPP/ELRP z Enphase i tworzy encje zdarzeń tylko dla zapisanych lokalizacji. Domyślnie wyłączone. Domyślnie: Wyłączone.",
-          "grid_profile_controls_enabled": "Pobiera metadane profilu sieci dostępne tylko dla instalatora i włącza działania na profilach. Domyślnie wyłączone. Wymaga dostępu instalatora. Domyślnie: Wyłączone.",
-          "export_limit_controls_enabled": "Skonfiguruj limity oddawania energii systemu. Wymaga dostępu instalatora. Domyślnie: Wyłączone."
+          "grid_profile_controls_enabled": "Przeglądaj i stosuj profile sieciowe. Domyślnie: Wyłączone.",
+          "export_limit_controls_enabled": "Skonfiguruj limity oddawania energii systemu. Domyślnie: Wyłączone."
         }
       },
       "export_limit": {
@@ -892,7 +895,7 @@
       },
       "export_limit_readonly": {
         "title": "Limit oddawania energii",
-        "description": "Limit niedostępny. Wymagane są uprawnienia instalatora i obsługiwana konfiguracja z jedną bramą.\n\nBieżące ustawienie: **{current}**"
+        "description": "Nie można zmienić limitu eksportu.\n\nBieżące ustawienie: **{current}**"
       },
       "export_limit_defaults": {
         "title": "Ustawienia domyślne",
@@ -905,6 +908,7 @@
       }
     },
     "error": {
+      "control_change_pending": "Zmiana sterowania oczekuje na potwierdzenie. Odśwież jej stan przed wysłaniem kolejnej zmiany.",
       "serials_required": "Wybierz lub wprowadź co najmniej jedną ładowarkę.",
       "backup_required": "Zdecydowanie zaleca się utworzenie pełnej kopii zapasowej przed kontynuowaniem.",
       "confirm_required": "Potwierdź, że wybrane identyfikatory encji źródłowych zostaną ponownie przypisane przed kontynuowaniem.",
@@ -913,12 +917,12 @@
       "envoy_entry_loaded": "Integracji Envoy nie udało się tymczasowo wyładować na potrzeby migracji.",
       "incompatible_energy_total": "Wybrane encje nie są zgodnymi skumulowanymi sumami energii.",
       "grid_profile_unavailable": "Sterowanie profilem sieci jest niedostępne.",
-      "grid_profile_installer_required": "Sterowanie profilem sieci wymaga dostępu instalatora do Enphase Activation.",
+      "grid_profile_installer_required": "Enphase odmówił uprawnień do zmiany profilu sieciowego.",
       "grid_profile_no_regions": "Dla kraju tej instalacji nie ma dostępnych regionów profilu sieci.",
       "grid_profile_no_profiles": "Żaden profil sieci nie pasuje do wybranych filtrów.",
       "grid_profile_region_invalid": "Wybrany region profilu sieci jest niedostępny.",
       "grid_profile_profile_invalid": "Wybrany profil sieci jest niedostępny dla kraju i regionu tej instalacji.",
-      "grid_profile_gateway_required": "Zastosowanie profilu sieci wymaga rekordu Gateway z chmurowej usługi Activation.",
+      "grid_profile_gateway_required": "Zmiana profilu sieci wymaga zweryfikowanej bramy i znanej konfiguracji systemu.",
       "grid_profile_apply_failed": "Nie udało się zastosować profilu sieci.",
       "grid_mode_invalid": "Wybierz tryb pracy w sieci lub poza siecią.",
       "grid_mode_already_active": "Instalacja jest już w wybranym trybie sieci.",
@@ -929,8 +933,9 @@
       "grid_otp_invalid_format": "Kod jednorazowy musi zawierać dokładnie cztery cyfry.",
       "grid_otp_invalid": "Kod jednorazowy jest nieprawidłowy lub wygasł.",
       "grid_envoy_serial_missing": "Nie można określić bramy dla tej instalacji.",
-      "export_limit_unavailable": "Limit niedostępny. Wymagane są uprawnienia instalatora i obsługiwana konfiguracja z jedną bramą.",
+      "export_limit_unavailable": "Limit niedostępny.",
       "export_limit_invalid": "Wprowadź całkowitą liczbę watów od 0 do 100000.",
+      "grid_profile_selection_changed": "Konfiguracja uległa zmianie. Sprawdź aktualne ustawienia i potwierdź ponownie.",
       "export_limit_changed": "Konfiguracja uległa zmianie. Sprawdź aktualne ustawienia i potwierdź ponownie.",
       "export_limit_mismatch": "Formularz instalatora Enphase nie odpowiada ustawieniom bramy. Odśwież ustawienia i spróbuj ponownie.",
       "export_limit_pending": "Oczekiwanie na potwierdzenie konfiguracji. Odśwież stan przed kolejną zmianą.",
@@ -945,7 +950,7 @@
       "migration_no_targets": "Brak zgodnych sensorów Enphase Energy do migracji.",
       "migration_partial_failure": "Migracja zatrzymała się po częściowym zakończeniu.\n\nZakończone mapowania:\n{completed_mappings}\n\nBłąd podczas przetwarzania `{failed_entity_id}`: {failure_reason}\n\nPrzywróć kopię zapasową, jeśli wynik jest nieakceptowalny.",
       "grid_profile_unavailable": "Sterowanie profilem sieci jest niedostępne.",
-      "grid_profile_installer_required": "Sterowanie profilem sieci wymaga dostępu instalatora do Enphase Activation.",
+      "grid_profile_installer_required": "Enphase odmówił uprawnień do zmiany profilu sieciowego.",
       "grid_profile_no_regions": "Dla kraju tej instalacji nie ma dostępnych regionów profilu sieci.",
       "grid_mode_unavailable": "Sterowanie trybem sieci jest niedostępne dla tej instalacji.",
       "grid_mode_blocked": "Kontrola trybu sieci jest obecnie zablokowana: {reasons}.",

@@ -26,11 +26,22 @@ class EndpointFamilyPolicy:
     optional: bool = False
     suppress_after_failures: int | None = None
     support_state_on_success: bool = False
+    preserve_failure_cooldown: bool = False
 
 
 def build_endpoint_family_policies() -> dict[str, EndpointFamilyPolicy]:
     """Return cooldown/cache policies for read-only endpoint families."""
 
+    grid_profile_policy = EndpointFamilyPolicy(
+        success_ttl_s=300.0,
+        stale_after_s=3600.0,
+        failure_backoff_schedule_s=(3600.0, 21600.0, 86400.0),
+        max_backoff_s=86400.0,
+        optional=True,
+        suppress_after_failures=3,
+        support_state_on_success=True,
+        preserve_failure_cooldown=True,
+    )
     return {
         "core_realtime": EndpointFamilyPolicy(
             failure_backoff_schedule_s=(60.0, 120.0, 300.0, 600.0),
@@ -115,15 +126,9 @@ def build_endpoint_family_policies() -> dict[str, EndpointFamilyPolicy]:
             suppress_after_failures=3,
             support_state_on_success=True,
         ),
-        "activation_grid_profile": EndpointFamilyPolicy(
-            success_ttl_s=300.0,
-            stale_after_s=3600.0,
-            failure_backoff_schedule_s=(3600.0, 21600.0, 86400.0),
-            max_backoff_s=86400.0,
-            optional=True,
-            suppress_after_failures=3,
-            support_state_on_success=True,
-        ),
+        "activation_grid_profile": grid_profile_policy,
+        "activation_grid_profile_record": grid_profile_policy,
+        "activation_grid_profile_catalog": grid_profile_policy,
         "dry_contact_settings": EndpointFamilyPolicy(
             success_ttl_s=300.0,
             stale_after_s=900.0,
