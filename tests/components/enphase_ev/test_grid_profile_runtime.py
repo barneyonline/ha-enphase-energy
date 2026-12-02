@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import aiohttp
 import pytest
@@ -23,12 +24,15 @@ from custom_components.enphase_ev.api import (
 )
 from custom_components.enphase_ev.coordinator import EnphaseCoordinator
 from custom_components.enphase_ev.grid_profile_runtime import (
+    ACTIVATION_GRID_PROFILE_CATALOG_FAMILY,
     ACTIVATION_GRID_PROFILE_FAMILY,
+    ACTIVATION_GRID_PROFILE_RECORD_FAMILY,
     ALL_PROFILES_OPTION,
     COMMONLY_USED_OPTION,
     SUPPORT_CONFIRMED,
     SUPPORT_DENIED,
     SUPPORT_READ_ONLY,
+    SUPPORT_SESSION_EXPIRED,
     SUPPORT_UNKNOWN,
     SUPPORT_UNAVAILABLE,
     ActivationRegion,
@@ -39,7 +43,7 @@ from custom_components.enphase_ev.grid_profile_runtime import (
     _coerce_bool,
     _group_matches_region,
 )
-from custom_components.enphase_ev.sensor import _retain_grid_profile_sensors
+from custom_components.enphase_ev.sensor import _grid_profile_sensor_discovery
 
 
 class _DefaultSession:
@@ -158,6 +162,64 @@ async def test_activation_auth_bootstrap_caches_settings_profile_labels() -> Non
     assert client._activation_headers(write=True)["Origin"] == (  # noqa: SLF001
         "https://activations-ui.enphaseenergy.com"
     )
+
+
+async def test_forced_bootstrap_keeps_tokenless_labels_after_cached_jwt_expires():
+    client = _make_api_client()
+    client._activation_token = "header.eyJleHAiOjF9.signature"
+    client._text = AsyncMock(
+        return_value=(
+            "<div><h4>Gateway - 122532006376</h4>"
+            "Grid Profile: Australia A Region <button>Change</button></div>"
+        )
+    )
+
+    assert not await client.async_prepare_activation_auth(force=True)
+    client._activation_headers()
+
+    assert client._activation_token is None
+    assert client.activation_settings_grid_profiles() == [
+        ("122532006376", "Australia A Region")
+    ]
+
+
+@pytest.mark.parametrize("case", ["renew-once", "renew-twice", "retired", "late-401"])
+async def test_settings_bootstrap_discards_stale_session_responses(case):
+    from custom_components.enphase_ev.api_client.common import runtime_read_scope
+
+    client = _make_api_client()
+    active = True
+
+    async def read_settings(*_args, **_kwargs):
+        nonlocal active
+        settings_read = client._text.await_count
+        if case == "retired":
+            active = False
+        elif settings_read == 1 or case == "renew-twice":
+            client.credential_revision += 1
+        if case == "late-401":
+            client._activation_token = "new.session.signature"
+            raise api.Unauthorized()
+        return (
+            f"<div><h4>Gateway - 122532006376</h4>Grid Profile: Profile {settings_read}"
+            " <button>Change</button></div>"
+        )
+
+    client._text = AsyncMock(side_effect=read_settings)
+    if case == "retired":
+        with pytest.raises(asyncio.CancelledError), runtime_read_scope(lambda: active):
+            await client.async_prepare_activation_auth(force=True)
+    else:
+        assert not await client.async_prepare_activation_auth(force=True)
+
+    if case == "renew-once":
+        assert client.activation_settings_grid_profiles() == [
+            ("122532006376", "Profile 2")
+        ]
+    else:
+        assert client.activation_settings_grid_profiles() == []
+    if case == "late-401":
+        assert client._activation_token == "new.session.signature"
 
 
 def test_activation_auth_parser_rejects_incomplete_cross_origin_template() -> None:
@@ -294,13 +356,16 @@ async def test_activation_auth_bootstrap_propagates_rate_limit() -> None:
 
     with pytest.raises(aiohttp.ClientResponseError) as caught:
         await client.async_prepare_activation_auth()
-    assert caught.value is error
+    assert caught.value.__cause__ is error
 
 
 async def test_grid_profile_bootstrap_throttling_preserves_profile(
-    coordinator_factory,
+    grid_profile_coordinator_factory,
 ) -> None:
-    coordinator = coordinator_factory()
+    from .test_control_updates import _set_grid_profile_gateway_inventory
+
+    coordinator = grid_profile_coordinator_factory(serials=[])
+    _set_grid_profile_gateway_inventory(coordinator, "122532006376")
     runtime = coordinator.grid_profile_runtime
     runtime.support_state = SUPPORT_CONFIRMED
     runtime.installer_access_ever_confirmed = True
@@ -314,7 +379,14 @@ async def test_grid_profile_bootstrap_throttling_preserves_profile(
             headers={"Retry-After": "7200"},
         )
     )
-    client.async_get_activation_device_list = AsyncMock()
+    fixture = _FakeGridProfileClient()
+    fixture.activation_record["envoys"][0]["grid_profile_name"] = "Australia A Region"
+    client.async_get_activation_record = AsyncMock(
+        return_value=fixture.activation_record
+    )
+    client.async_get_activation_device_list = AsyncMock(
+        side_effect=fixture.async_get_activation_device_list
+    )
 
     result = await runtime.async_refresh(force=True, load_profiles=False)
     await runtime.async_refresh(load_profiles=False)
@@ -322,10 +394,10 @@ async def test_grid_profile_bootstrap_throttling_preserves_profile(
     assert result.support_state == SUPPORT_CONFIRMED
     assert runtime.current_profile_display() == "Australia A Region"
     health = coordinator._endpoint_family_state(ACTIVATION_GRID_PROFILE_FAMILY)
-    assert health.last_status == 429
-    assert (health.next_retry_utc - health.last_request_utc).total_seconds() == 7200
+    assert not health.cooldown_active
+    assert client._activation_read_retry_until["settings"] > time.monotonic()
     client._text.assert_awaited_once()
-    client.async_get_activation_device_list.assert_not_awaited()
+    client.async_get_activation_device_list.assert_awaited_once()
 
 
 async def test_throttled_first_grid_profile_probe_recovers(coordinator_factory):
@@ -338,9 +410,14 @@ async def test_throttled_first_grid_profile_probe_recovers(coordinator_factory):
     runtime = coordinator.grid_profile_runtime
     assert runtime.support_state == SUPPORT_UNKNOWN
     client = coordinator.client
-    client._text = AsyncMock(
+    client._text = AsyncMock(return_value="")
+    client.async_get_activation_reference_data = AsyncMock(
+        return_value={"country_regions": {}}
+    )
+    client.async_get_activation_record = AsyncMock(return_value={})
+    client.async_get_activation_device_list = AsyncMock(
         side_effect=aiohttp.ClientResponseError(
-            SimpleNamespace(real_url="https://example.invalid/settings"),
+            SimpleNamespace(real_url="https://example.invalid/devices/list"),
             (),
             status=429,
             headers={"Retry-After": "600"},
@@ -352,13 +429,9 @@ async def test_throttled_first_grid_profile_probe_recovers(coordinator_factory):
     assert runtime.support_state == SUPPORT_UNAVAILABLE
     health = coordinator._endpoint_family_state(ACTIVATION_GRID_PROFILE_FAMILY)
     assert health.last_status == 429
-    client._text.side_effect = None
-    client._text.return_value = ""
-    client.async_get_activation_reference_data = AsyncMock(
-        return_value={"country_regions": {}}
-    )
-    client.async_get_activation_record = AsyncMock(return_value={})
-    client.async_get_activation_device_list = AsyncMock(return_value={})
+    client.async_get_activation_device_list.reset_mock()
+    client.async_get_activation_device_list.side_effect = None
+    client.async_get_activation_device_list.return_value = {}
 
     steady_refresh = SimpleNamespace(first_refresh=False)
     coordinator._schedule_grid_profile_metadata_refresh(steady_refresh)
@@ -374,7 +447,23 @@ async def test_throttled_first_grid_profile_probe_recovers(coordinator_factory):
 
 async def test_activation_api_helpers_use_cloud_payloads() -> None:
     client = _make_api_client()
+    client._activation_token = "TOKEN"  # noqa: SLF001
+    modern_referer = "https://activations-ui.enphaseenergy.com/?system_id=3381244"
+    client._activation_referer = modern_referer  # noqa: SLF001
     calls: list[tuple[str, str, dict[str, Any]]] = []
+    profile_catalog = {
+        "grid_profiles": {
+            "VIC, AU": [
+                {
+                    "profile_id": "agf:example",
+                    "name": "Australia A Region",
+                    "pel_enabled": False,
+                    "is_277v_compatible": False,
+                    "is_208v_compatible": False,
+                }
+            ],
+        },
+    }
 
     async def fake_json(method: str, url: str, **kwargs: Any) -> object:
         calls.append((method, url, kwargs))
@@ -389,6 +478,8 @@ async def test_activation_api_helpers_use_cloud_payloads() -> None:
                     "ensembleEnvoy": True,
                 }
             ]
+        if method == "POST" and url.endswith("/grid_profiles_filtered"):
+            return profile_catalog
         if method == "PUT":
             return [
                 {
@@ -407,11 +498,12 @@ async def test_activation_api_helpers_use_cloud_payloads() -> None:
     await client.async_get_activation_reference_data()
     await client.async_get_activation_record()
     devices_response = await client.async_get_activation_device_list()
-    await client.async_get_grid_profiles_filtered(
+    catalog_response = await client.async_get_grid_profiles_filtered(
         country="AU",
         state="VIC",
         commonly_used=False,
     )
+    assert catalog_response == profile_catalog
     apply_response = await client.async_apply_grid_profile(
         gateway_serial="122532006376",
         part_num="800-00555-r01",
@@ -445,10 +537,11 @@ async def test_activation_api_helpers_use_cloud_payloads() -> None:
 
     reference = calls[0]
     assert reference[0] == "GET"
-    assert reference[1].endswith(
-        "/service/activation_service/api/details/reference_data"
+    assert reference[1] == (
+        "https://api.enphaseenergy.com/api/v4/details/reference_data"
     )
     assert reference[2]["headers"]["enlm-token"] == "TOKEN"
+    assert reference[2]["allow_redirects"] is False
 
     activation_record = calls[1]
     assert activation_record[0] == "GET"
@@ -467,9 +560,9 @@ async def test_activation_api_helpers_use_cloud_payloads() -> None:
 
     profiles = calls[3]
     assert profiles[0] == "POST"
-    assert profiles[1].endswith(
-        "/service/activation_backend/api/gateway/v4/systems/"
-        "3381244/grid_profiles_filtered"
+    assert profiles[1] == (
+        "https://enlighten.enphaseenergy.com/service/activation_backend_ms/api/v4/"
+        "systems/3381244/grid_profiles_filtered"
     )
     assert profiles[2]["json"] == {
         "commonly_used": False,
@@ -477,6 +570,9 @@ async def test_activation_api_helpers_use_cloud_payloads() -> None:
         "state": "VIC",
     }
     assert profiles[2]["headers"]["Authorization"] == "Bearer TOKEN"
+    assert profiles[2]["headers"]["Origin"] == "https://enlighten.enphaseenergy.com"
+    assert profiles[2]["headers"]["Referer"] == modern_referer
+    assert profiles[2]["allow_redirects"] is False
 
     apply = calls[4]
     assert apply[0] == "PUT"
@@ -763,16 +859,32 @@ class _FakeGridProfileClient:
         return self.profile_payload
 
     async def async_apply_grid_profile(self, **kwargs: object) -> dict[str, object]:
+        before_write = kwargs.pop("before_write", None)
+        if callable(before_write):
+            before_write()
         self.apply_requests.append(kwargs)
         return {"accepted": True}
+
+
+class _FakeGridInventoryView(SimpleNamespace):
+    def verified_primary_fallback_gateway_identity(self) -> tuple[str | None, bool]:
+        return self.verified_primary_gateway_identity()
+
+    def verified_gateway_identity(self, _serial: str) -> tuple[str | None, bool]:
+        return self.verified_primary_gateway_identity()
 
 
 class _FakeCoordinator:
     def __init__(self, client: _FakeGridProfileClient) -> None:
         self.client = client
+        self.inventory_view = _FakeGridInventoryView(
+            verified_primary_gateway_identity=lambda: (None, False)
+        )
         self.battery_country_code = None
         self.battery_region = None
         self.successes: list[str] = []
+        self.record_successes: list[str] = []
+        self.catalog_successes: list[str] = []
         self.failures: list[tuple[str, Exception]] = []
         self.listener_updates = 0
 
@@ -785,13 +897,18 @@ class _FakeCoordinator:
         *,
         success_ttl_s: float | None = None,
     ) -> None:
-        self.successes.append(family)
+        if family == ACTIVATION_GRID_PROFILE_RECORD_FAMILY:
+            self.record_successes.append(family)
+        elif family == ACTIVATION_GRID_PROFILE_CATALOG_FAMILY:
+            self.catalog_successes.append(family)
+        else:
+            self.successes.append(family)
 
     def _note_endpoint_family_failure(self, family: str, err: Exception) -> bool:
         self.failures.append((family, err))
         return True
 
-    def async_update_listeners(self) -> None:
+    def publish_runtime_state_update(self, _topic: str) -> None:
         self.listener_updates += 1
 
 
@@ -803,6 +920,7 @@ async def test_runtime_scopes_regions_profiles_and_applies_exact_payload() -> No
     result = await runtime.async_refresh(force=True)
 
     assert result.support_state == SUPPORT_CONFIRMED
+    assert coord.record_successes == [ACTIVATION_GRID_PROFILE_RECORD_FAMILY]
     assert runtime.installer_access_ever_confirmed
     assert runtime.country_code == "AU"
     assert runtime.site_region_code == "VIC"
@@ -928,7 +1046,7 @@ async def test_coordinator_refreshes_grid_profile_metadata_after_first_poll() ->
             self.grid_profile_controls_enabled = True
             self.grid_profile_runtime = SimpleNamespace(
                 async_refresh=refresh,
-                support_state=SUPPORT_CONFIRMED,
+                metadata_refresh_ready=True,
             )
             self._grid_profile_metadata_task = None
             self._grid_profile_metadata_refresh_lock = asyncio.Lock()
@@ -957,11 +1075,11 @@ async def test_coordinator_refreshes_grid_profile_metadata_after_first_poll() ->
     assert coordinator._grid_profile_metadata_task is None
 
     refresh.reset_mock()
-    coordinator.grid_profile_runtime.support_state = SUPPORT_UNKNOWN
+    coordinator.grid_profile_runtime.metadata_refresh_ready = False
     coordinator._schedule_grid_profile_metadata_refresh(steady_refresh)
     refresh.assert_not_awaited()
 
-    coordinator.grid_profile_runtime.support_state = SUPPORT_DENIED
+    coordinator.grid_profile_runtime.metadata_refresh_ready = True
     coordinator._schedule_grid_profile_metadata_refresh(steady_refresh)
     task = coordinator._grid_profile_metadata_task
     assert task is not None
@@ -1226,6 +1344,7 @@ async def test_runtime_recovers_preserved_denied_state_from_settings() -> None:
     coordinator = _FakeCoordinator(client)
     runtime = GridProfileRuntime(coordinator)
     runtime.support_state = SUPPORT_DENIED
+    runtime._device_status_denied_revision = 0
 
     result = await runtime.async_refresh(force=False)
 
@@ -1265,7 +1384,6 @@ async def test_runtime_read_only_refresh_preserves_stale_profile_on_settings_fai
     prepare_failure: bool | Exception,
 ) -> None:
     client = _FakeGridProfileClient()
-    client.settings_grid_profiles = [("gateway", "Australia A Region")]
     client.async_prepare_activation_auth = AsyncMock(  # type: ignore[method-assign]
         side_effect=(
             prepare_failure if isinstance(prepare_failure, Exception) else None
@@ -1275,6 +1393,7 @@ async def test_runtime_read_only_refresh_preserves_stale_profile_on_settings_fai
     coordinator = _FakeCoordinator(client)
     runtime = GridProfileRuntime(coordinator)
     runtime.support_state = SUPPORT_READ_ONLY
+    runtime._device_status_denied_revision = 0
     runtime.current_profile_name = "Australia A Region"
 
     result = await runtime.async_refresh(force=False)
@@ -1298,6 +1417,9 @@ async def test_runtime_status_refresh_retains_read_only_settings_profile() -> No
 
     client.async_get_activation_device_list = denied_devices  # type: ignore[method-assign]
     coordinator = _FakeCoordinator(client)
+    coordinator.inventory_view = _FakeGridInventoryView(
+        verified_primary_gateway_identity=lambda: ("gateway-a", False)
+    )
     runtime = GridProfileRuntime(coordinator)
 
     result = await runtime.async_refresh_device_status(force=True)
@@ -1316,9 +1438,13 @@ async def test_runtime_status_refresh_retains_read_only_settings_profile() -> No
         ensemble_envoy=False,
         current_profile_name="Stale profile",
     )
-    assert runtime._sync_settings_profiles()  # noqa: SLF001
+    coordinator.inventory_view.verified_primary_gateway_identity = lambda: (
+        "replacement-gateway",
+        False,
+    )
+    assert not runtime._sync_settings_profiles()  # noqa: SLF001
     assert runtime.current_profile_display() is None
-    assert runtime.gateway_targets == {}
+    assert set(runtime.gateway_targets) == {"stale-gateway"}
 
 
 async def test_runtime_settings_profile_compatibility_edge_paths() -> None:
@@ -1341,10 +1467,15 @@ async def test_runtime_settings_profile_compatibility_edge_paths() -> None:
     assert not malformed._sync_settings_profiles()  # noqa: SLF001
 
 
-async def test_runtime_marks_optional_activation_failure_unavailable() -> None:
+@pytest.mark.parametrize("malformed_response", [False, True])
+async def test_reference_payload_failure_leaves_legacy_status_available(
+    malformed_response,
+) -> None:
     client = _FakeGridProfileClient()
 
     async def unavailable_reference() -> dict[str, object]:
+        if malformed_response:
+            return {"regions": []}
         raise OptionalEndpointUnavailable("invalid payload")
 
     client.async_get_activation_reference_data = unavailable_reference  # type: ignore[method-assign]
@@ -1352,8 +1483,9 @@ async def test_runtime_marks_optional_activation_failure_unavailable() -> None:
 
     result = await runtime.async_refresh(force=True)
 
-    assert result.support_state == SUPPORT_UNAVAILABLE
-    assert not runtime.installer_access_confirmed
+    assert result.support_state == SUPPORT_CONFIRMED
+    assert runtime.current_profile_available
+    assert runtime.reference_payload is None
 
 
 async def test_runtime_refreshes_device_status_during_partial_metadata_outage() -> None:
@@ -1453,6 +1585,730 @@ async def test_runtime_full_refresh_contains_device_status_failure() -> None:
     assert runtime.reference_payload is not None
 
 
+@pytest.mark.parametrize(
+    "metadata_method",
+    ["async_get_activation_reference_data", "async_get_activation_record"],
+)
+async def test_first_metadata_503_preserves_native_status_once_primary_is_verified(
+    monkeypatch, metadata_method: str
+) -> None:
+    client = _FakeGridProfileClient()
+    client.settings_grid_profiles = [("122532006376", "Read from Settings")]
+    coordinator = _FakeCoordinator(client)
+    runtime = GridProfileRuntime(coordinator)
+    error = aiohttp.ClientResponseError(None, (), status=503)
+    monkeypatch.setattr(client, metadata_method, AsyncMock(side_effect=error))
+
+    result = await runtime.async_refresh(force=True, load_profiles=False)
+
+    assert client.activation_device_requests == 1
+    assert client.activation_auth_prepare_forces == [True]
+    record_verified_primary = metadata_method == "async_get_activation_reference_data"
+    assert result.support_state == (
+        SUPPORT_CONFIRMED if record_verified_primary else SUPPORT_UNAVAILABLE
+    )
+    assert runtime.installer_access_ever_confirmed is record_verified_primary
+    assert runtime.settings_fallback_available is not record_verified_primary
+    assert runtime.current_profile_attributes()["profile_id"] == (
+        "agf:common" if record_verified_primary else None
+    )
+    assert runtime.gateway_targets["122532006376"].current_profile_id == "agf:common"
+    assert coordinator.successes == (
+        [ACTIVATION_GRID_PROFILE_FAMILY] if record_verified_primary else []
+    )
+    assert coordinator.failures == (
+        []
+        if record_verified_primary
+        else [(ACTIVATION_GRID_PROFILE_RECORD_FAMILY, error)]
+    )
+
+    await runtime.async_refresh_device_status(force=True)
+    result = await runtime.async_refresh(force=True, load_profiles=False)
+
+    assert result.support_state == (
+        SUPPORT_CONFIRMED if record_verified_primary else SUPPORT_UNAVAILABLE
+    )
+    assert not runtime.settings_fallback_available
+    assert runtime.current_profile_attributes()["profile_id"] == "agf:common"
+    assert coordinator.successes == [ACTIVATION_GRID_PROFILE_FAMILY] * (
+        3 if record_verified_primary else 1
+    )
+    assert coordinator.failures == (
+        []
+        if record_verified_primary
+        else [(ACTIVATION_GRID_PROFILE_RECORD_FAMILY, error)] * 2
+    )
+
+
+async def test_device_status_429_takes_precedence_over_record_503() -> None:
+    client = _FakeGridProfileClient()
+    client.settings_grid_profiles = [("122532006376", "Read from Settings")]
+    throttled = aiohttp.ClientResponseError(
+        None, (), status=429, headers={"Retry-After": "7200"}
+    )
+    unavailable = aiohttp.ClientResponseError(None, (), status=503)
+    client.async_get_activation_record = AsyncMock(side_effect=unavailable)
+    client.async_get_activation_device_list = AsyncMock(side_effect=throttled)
+    coordinator = _FakeCoordinator(client)
+    runtime = GridProfileRuntime(coordinator)
+
+    result = await runtime.async_refresh(force=True, load_profiles=False)
+
+    assert result.support_state == SUPPORT_UNAVAILABLE
+    assert not runtime.settings_fallback_available
+    assert not runtime.installer_access_ever_confirmed
+    assert client.activation_auth_prepare_forces == [True]
+    assert coordinator.successes == []
+    assert coordinator.failures == [(ACTIVATION_GRID_PROFILE_FAMILY, throttled)]
+
+
+@pytest.mark.parametrize("short_status", [429, 503])
+async def test_grid_metadata_uses_longest_retry_after(
+    grid_profile_coordinator_factory, short_status
+):
+    client = _FakeGridProfileClient()
+    client.settings_grid_profiles = [("122532006376", "Matching profile")]
+    coordinator = grid_profile_coordinator_factory(serials=[], client=client)
+    runtime = GridProfileRuntime(coordinator)
+    client.async_get_activation_reference_data = AsyncMock(
+        side_effect=OptionalEndpointUnavailable("Reference token unavailable")
+    )
+    client.async_get_activation_record = AsyncMock(
+        side_effect=aiohttp.ClientResponseError(
+            None, (), status=503, headers={"Retry-After": "7200"}
+        )
+    )
+    client.async_get_activation_device_list = AsyncMock(
+        side_effect=aiohttp.ClientResponseError(
+            None, (), status=short_status, headers={"Retry-After": "60"}
+        )
+    )
+
+    await runtime.async_refresh(force=True, load_profiles=False)
+
+    health = coordinator._endpoint_family_state(ACTIVATION_GRID_PROFILE_FAMILY)
+    assert (health.next_retry_utc - health.last_request_utc).total_seconds() == 7200
+    assert not runtime.settings_fallback_available
+    assert runtime.support_state == SUPPORT_UNAVAILABLE
+
+
+@pytest.mark.parametrize(
+    "reference_error",
+    [
+        OptionalEndpointUnavailable("Reference token unavailable"),
+        ActivationAccessDenied("Reference denied"),
+    ],
+)
+async def test_initial_record_outage_falls_back_when_reference_unavailable(
+    reference_error,
+):
+    client = _FakeGridProfileClient()
+    client.settings_grid_profiles = [("122532006376", "Matching profile")]
+    client.async_get_activation_reference_data = AsyncMock(side_effect=reference_error)
+    client.async_get_activation_record = AsyncMock(
+        side_effect=aiohttp.ClientResponseError(None, (), status=503)
+    )
+    client.activation_devices_payload = {
+        "devices": [
+            {
+                "serial_num": "122532006376",
+                "ensemble_envoy": True,
+                "grid_profile_id": "agf:common",
+            }
+        ]
+    }
+    runtime = GridProfileRuntime(_FakeCoordinator(client))
+
+    await runtime.async_refresh(force=True, load_profiles=False)
+
+    assert runtime.current_profile_display() == "Matching profile"
+    assert runtime.support_state == SUPPORT_UNAVAILABLE
+
+
+async def test_reference_denial_does_not_turn_device_outage_into_read_only_success():
+    client = _FakeGridProfileClient()
+    client.settings_grid_profiles = [("foreign-gateway", "Foreign profile")]
+    error = aiohttp.ClientResponseError(None, (), status=503)
+    client.async_get_activation_reference_data = AsyncMock(
+        side_effect=ActivationAccessDenied("reference unavailable")
+    )
+    client.async_get_activation_device_list = AsyncMock(side_effect=error)
+    coordinator = _FakeCoordinator(client)
+    runtime = GridProfileRuntime(coordinator)
+
+    await runtime.async_refresh(force=True, load_profiles=False)
+
+    assert runtime.support_state == SUPPORT_UNAVAILABLE
+    assert not runtime.settings_fallback_available
+    assert not coordinator.successes
+    assert coordinator.failures == [(ACTIVATION_GRID_PROFILE_FAMILY, error)]
+
+
+@pytest.mark.parametrize("force", [False, True])
+async def test_device_outage_with_reference_throttle_uses_fresh_settings_only(force):
+    client = _FakeGridProfileClient()
+    client.settings_grid_profiles = [("122532006376", "Matching profile")]
+    throttle = aiohttp.ClientResponseError(
+        None, (), status=429, headers={"Retry-After": "7200"}
+    )
+    outage = aiohttp.ClientResponseError(None, (), status=503)
+    client.async_get_activation_reference_data = AsyncMock(side_effect=throttle)
+    client.async_get_activation_device_list = AsyncMock(side_effect=outage)
+    coordinator = _FakeCoordinator(client)
+    runtime = GridProfileRuntime(coordinator)
+
+    await runtime.async_refresh(force=force, load_profiles=False)
+
+    assert runtime.settings_fallback_available
+    assert client.activation_auth_prepare_forces == ([True] if force else [False, True])
+    assert coordinator.failures == [(ACTIVATION_GRID_PROFILE_FAMILY, outage)]
+
+
+async def test_outage_recovery_waits_for_gateway_inventory_when_target_missing():
+    client = _FakeGridProfileClient()
+    client.activation_record = {}
+    coordinator = _FakeCoordinator(client)
+    runtime = GridProfileRuntime(coordinator)
+    status = client.async_get_activation_device_list
+    client.async_get_activation_device_list = AsyncMock(
+        side_effect=aiohttp.ClientResponseError(None, (), status=503)
+    )
+    await runtime.async_refresh_device_status(force=True)
+    client.async_get_activation_device_list = status
+    client.activation_devices_payload = {
+        "devices": [{"serial_num": "gateway", "grid_profile_id": "agf:common"}]
+    }
+
+    await runtime.async_refresh_device_status(force=True)
+
+    assert not runtime.installer_access_confirmed
+    assert runtime.current_profile_display() is None
+    coordinator.inventory_view = _FakeGridInventoryView(
+        verified_primary_gateway_identity=lambda: ("gateway", False)
+    )
+    await runtime.async_refresh_device_status(force=True)
+    assert runtime.installer_access_confirmed
+
+
+@pytest.mark.parametrize(
+    ("profiles", "expected_name"),
+    [
+        ([("gateway", "Settings profile")], "Settings profile"),
+        ([("other", "Foreign profile")], None),
+        ([("gateway", "First"), ("gateway", "Second")], None),
+        ([], None),
+    ],
+)
+async def test_status_503_uses_only_settings_profile_matching_inventory(
+    profiles: list[tuple[str, str]], expected_name: str | None
+) -> None:
+    client = _FakeGridProfileClient()
+    client.activation_record = {}
+    client.settings_grid_profiles = profiles
+    error = aiohttp.ClientResponseError(
+        SimpleNamespace(real_url="https://example.invalid/activation"),
+        (),
+        status=503,
+    )
+    client.async_get_activation_device_list = AsyncMock(side_effect=error)
+    coordinator = _FakeCoordinator(client)
+    inventory = _FakeGridInventoryView(
+        verified_primary_gateway_identity=lambda: (None, False)
+    )
+    coordinator.inventory_view = inventory
+    runtime = GridProfileRuntime(coordinator)
+
+    result = await runtime.async_refresh(force=True)
+
+    assert result.support_state == SUPPORT_UNAVAILABLE
+    assert runtime.current_profile_display() is None
+    assert not runtime.settings_fallback_available
+    assert not runtime.installer_access_ever_confirmed
+    assert coordinator.successes == []
+    assert coordinator.failures == [(ACTIVATION_GRID_PROFILE_FAMILY, error)]
+    assert client.activation_auth_prepare_forces == [True]
+    assert client.profile_requests == []
+
+    inventory.verified_primary_gateway_identity = lambda: ("gateway", False)
+    assert runtime.settings_fallback_available is (expected_name is not None)
+    assert runtime.current_profile_display() == expected_name
+    if expected_name is not None:
+        attributes = runtime.current_profile_attributes()
+        assert attributes["source"] == "enlighten_settings"
+        assert attributes["profile_id"] is None
+        assert runtime.current_profile_id is None
+        client.settings_grid_profiles = [("gateway", "Updated Settings profile")]
+        await runtime.async_refresh(force=True)
+        assert runtime.current_profile_display() == "Updated Settings profile"
+        runtime.gateway_targets["other"] = GatewayGridProfileTarget(
+            "other", None, False
+        )
+        assert runtime.settings_fallback_available
+        assert runtime.current_profile_display() == "Updated Settings profile"
+        runtime.gateway_targets["gateway"] = GatewayGridProfileTarget(
+            "gateway", None, False
+        )
+        assert runtime.settings_fallback_available
+        assert runtime.current_profile_display() == "Updated Settings profile"
+
+
+@pytest.mark.parametrize("recover_with_full_refresh", [False, True])
+async def test_status_503_preserves_accepted_write_until_device_recovery(
+    grid_profile_coordinator_factory, monkeypatch, recover_with_full_refresh: bool
+) -> None:
+    client = _FakeGridProfileClient()
+    healthy_status = client.async_get_activation_device_list
+    coordinator = grid_profile_coordinator_factory(serials=[], client=client)
+    runtime = GridProfileRuntime(coordinator)
+    coordinator.grid_profile_runtime = runtime
+    runtime._start_pending_refresh = lambda _profile_id: None
+    await runtime.async_refresh(force=True)
+    previous_gateway = runtime.gateway_targets["122532006376"]
+    monkeypatch.setattr(
+        coordinator.inventory_view,
+        "verified_primary_gateway_identity",
+        lambda: (previous_gateway.serial_num, False),
+    )
+    client.settings_grid_profiles = [
+        (previous_gateway.serial_num, "Read from Settings")
+    ]
+    error = aiohttp.ClientResponseError(
+        SimpleNamespace(real_url="https://example.invalid/activation"),
+        (),
+        status=503,
+        headers={"Retry-After": "7200"},
+    )
+    status = AsyncMock(side_effect=error)
+    client.async_get_activation_device_list = status
+
+    response = await runtime.async_apply_grid_profile("agf:export", region_code="VIC")
+
+    update = coordinator.control_updates.updates[("grid_profile", None)]
+    assert response["cloud_apply_status"] == "accepted"
+    assert response["selected_profile_id"] == "agf:common"
+    assert runtime.pending_profile_id == "agf:export"
+    assert runtime.pending_gateway_serial == previous_gateway.serial_num
+    assert runtime.gateway_targets[previous_gateway.serial_num] == previous_gateway
+    assert update.status == "pending"
+    assert update.observed is None
+    assert runtime.support_state == SUPPORT_UNAVAILABLE
+    assert not runtime.installer_access_confirmed
+    assert runtime.installer_access_ever_confirmed
+    assert runtime.current_profile_display() == "Read from Settings"
+    assert runtime.current_profile_attributes()["profile_id"] is None
+    assert runtime.current_profile_attributes()["source"] == "enlighten_settings"
+    health = coordinator._endpoint_family_state(ACTIVATION_GRID_PROFILE_FAMILY)
+    assert health.last_status == 503
+    assert (health.next_retry_utc - health.last_request_utc).total_seconds() == 7200
+
+    await runtime.async_refresh_device_status(force=True)
+    status.side_effect = OptionalEndpointUnavailable("device status still unavailable")
+    assert client.activation_auth_prepare_forces.count(True) == 2
+    if recover_with_full_refresh:
+        await runtime.async_refresh(force=True, load_profiles=False)
+    else:
+        await runtime.async_refresh_device_status(force=True)
+    assert runtime.support_state == SUPPORT_UNAVAILABLE
+    assert runtime.pending_profile_id == "agf:export"
+    assert update.status == "pending"
+    assert len(client.apply_requests) == 1
+
+    client.async_get_activation_device_list = healthy_status
+    status_row = {
+        "serial_num": previous_gateway.serial_num,
+        "envoyGridProfile": {
+            "selected_profile_id": "agf:export",
+            "requested_grid_profile_name": "Still pending",
+        },
+    }
+    client.activation_devices_payload = {"devices": [status_row]}
+    if recover_with_full_refresh:
+        await runtime.async_refresh(force=True, load_profiles=False)
+    else:
+        await runtime.async_refresh_device_status(force=True)
+    await runtime.async_refresh_device_status(force=True)
+    assert runtime.pending_profile_id == "agf:export"
+    assert update.status == "pending"
+
+    client.activation_devices_payload = {
+        "devices": [
+            {
+                "serial_num": previous_gateway.serial_num,
+                "envoyGridProfile": {
+                    "selected_profile_id": "agf:export",
+                    "selected_grid_profile_name": "Verified device profile",
+                    "requested_profile_id": None,
+                },
+            }
+        ]
+    }
+    if recover_with_full_refresh:
+        await runtime.async_refresh(force=True, load_profiles=False)
+    else:
+        await runtime.async_refresh_device_status(force=True)
+    assert not runtime.settings_fallback_available
+    assert runtime.installer_access_confirmed
+    assert runtime.pending_profile_id is None
+    assert update.status == "confirmed"
+    assert runtime.current_profile_display() == "Verified device profile"
+    assert runtime.current_profile_attributes()["profile_id"] == "agf:export"
+
+
+@pytest.mark.parametrize("full_refresh", [False, True])
+async def test_outage_recovery_requires_current_profile_for_the_target(full_refresh):
+    client = _FakeGridProfileClient()
+    client.activation_auth_revision = 1
+    coordinator = _FakeCoordinator(client)
+    runtime = GridProfileRuntime(coordinator)
+    await runtime.async_refresh(force=True)
+    gateway = "122532006376"
+    client.settings_grid_profiles = [(gateway, "Matching profile")]
+    healthy_status = client.async_get_activation_device_list
+    client.async_get_activation_device_list = AsyncMock(
+        side_effect=aiohttp.ClientResponseError(None, (), status=503)
+    )
+    await runtime.async_refresh_device_status(force=True)
+    assert runtime.current_profile_display() == "Matching profile"
+
+    async def refresh():
+        if full_refresh:
+            await runtime.async_refresh(force=True, load_profiles=False)
+        else:
+            await runtime.async_refresh_device_status(force=True)
+
+    client.async_get_activation_device_list = healthy_status
+    for row in (
+        {},
+        {"serial_num": "old-gateway", "grid_profile_id": "agf:export"},
+        {"grid_profile_id": "agf:export"},
+        {
+            "envoyCombiner": {"IQ Gateway": [gateway, "other-gateway"]},
+            "grid_profile_id": "agf:export",
+            "requested_profile_id": None,
+        },
+    ):
+        client.activation_devices_payload = {"devices": [row] if row else []}
+        await refresh()
+        assert runtime.current_profile_display() == "Matching profile"
+        with pytest.raises(ServiceValidationError) as error:
+            await runtime.async_apply_grid_profile("agf:export", region_code="VIC")
+        assert error.value.translation_key == "grid_profile_gateway_required"
+    assert not client.apply_requests
+
+    client.activation_devices_payload = {"devices": [{"serial_num": gateway}]}
+    await refresh()
+    assert runtime.current_profile_display() == "Matching profile"
+    response = await runtime.async_apply_grid_profile("agf:export", region_code="VIC")
+    assert response["cloud_apply_status"] == "accepted"
+    assert runtime.pending_profile_id == "agf:export"
+
+    client.activation_auth_revision += 1
+    assert not runtime.settings_fallback_available
+    client.activation_devices_payload = None
+    await refresh()
+    assert runtime.installer_access_confirmed
+
+
+async def test_conflicting_gateway_rows_do_not_replace_verified_target_metadata():
+    client = _FakeGridProfileClient()
+    runtime = GridProfileRuntime(_FakeCoordinator(client))
+    await runtime.async_refresh(force=True, load_profiles=False)
+    target = runtime.gateway_targets["122532006376"]
+    client.activation_devices_payload = {
+        "devices": [
+            {
+                "serial_num": "other",
+                "part_num": "foreign",
+                "grid_profile_id": "agf:export",
+            },
+            {"serial_num": "other", "part_num": "other", "grid_profile_id": "agf:old"},
+        ]
+    }
+
+    await runtime.async_refresh_device_status(force=True)
+
+    assert runtime.gateway_targets == {target.serial_num: target}
+    assert runtime.current_profile_id == target.current_profile_id
+
+    client.activation_devices_payload = {
+        "devices": [
+            {
+                "serial_num": target.serial_num,
+                "grid_profile_id": "agf:old",
+                "envoyGridProfile": {
+                    "selected_profile_id": "agf:export",
+                    "selected_grid_profile_name": "Unverified display name",
+                },
+            }
+        ]
+    }
+    await runtime.async_refresh_device_status(force=True)
+    assert runtime.gateway_targets == {target.serial_num: target}
+    assert runtime.current_profile_name == target.current_profile_name
+
+
+async def test_pending_poller_respects_activation_retry_after(
+    grid_profile_coordinator_factory,
+):
+    client = _FakeGridProfileClient()
+    coordinator = grid_profile_coordinator_factory(serials=[], client=client)
+    runtime = GridProfileRuntime(coordinator)
+    await runtime.async_refresh(force=True)
+    device_error = aiohttp.ClientResponseError(
+        None, (), status=503, headers={"Retry-After": "7200"}
+    )
+    settings_error = aiohttp.ClientResponseError(
+        None, (), status=429, headers={"Retry-After": "60"}
+    )
+    client.async_get_activation_device_list = AsyncMock(side_effect=device_error)
+    client.async_prepare_activation_auth = AsyncMock(side_effect=[True, settings_error])
+    runtime._set_pending_profile("agf:export", "122532006376", explicit=False)
+    await runtime.async_refresh_device_status(force=True)
+    health = coordinator._endpoint_family_state(ACTIVATION_GRID_PROFILE_FAMILY)
+    assert health.last_status == 503
+    assert (health.next_retry_utc - health.last_request_utc).total_seconds() == 7200
+
+    sleeps = 0
+
+    async def stop_after_one_poll(_delay):
+        nonlocal sleeps
+        sleeps += 1
+        if sleeps == 2:
+            raise asyncio.CancelledError
+
+    with patch(
+        "custom_components.enphase_ev.grid_profile_runtime.asyncio.sleep",
+        side_effect=stop_after_one_poll,
+    ), pytest.raises(asyncio.CancelledError):
+        await runtime._async_poll_pending_profile("agf:export")
+
+    client.async_get_activation_device_list.assert_awaited_once()
+    assert runtime.pending_profile_id == "agf:export"
+
+
+async def test_status_503_during_apply_preflight_allows_verified_gateway_write() -> (
+    None
+):
+    client = _FakeGridProfileClient()
+    coordinator = _FakeCoordinator(client)
+    coordinator.inventory_view = _FakeGridInventoryView(
+        verified_primary_gateway_identity=lambda: ("122532006376", False)
+    )
+    runtime = GridProfileRuntime(coordinator)
+    await runtime.async_refresh(force=True)
+    prepare_activation_auth = client.async_prepare_activation_auth
+    client.async_get_activation_device_list = AsyncMock(
+        side_effect=aiohttp.ClientResponseError(None, (), status=503)
+    )
+
+    async def detect_status_outage(*, force: bool = False) -> bool:
+        client.async_prepare_activation_auth = prepare_activation_auth
+        await runtime.async_refresh_device_status(force=True)
+        return True
+
+    client.async_prepare_activation_auth = detect_status_outage
+
+    result = await runtime.async_apply_grid_profile("agf:common", region_code="VIC")
+
+    assert result["cloud_apply_status"] == "accepted"
+    assert runtime.installer_access_ever_confirmed
+    assert runtime.support_state == SUPPORT_UNAVAILABLE
+    assert runtime.pending_profile_id == "agf:common"
+    assert len(client.apply_requests) == 1
+
+
+@pytest.mark.parametrize("retain_original_gateway", [False, True])
+async def test_gateway_change_during_activation_auth_blocks_apply(
+    retain_original_gateway: bool,
+) -> None:
+    client = _FakeGridProfileClient()
+    runtime = GridProfileRuntime(_FakeCoordinator(client))
+    await runtime.async_refresh(force=True)
+    prepare_activation_auth = client.async_prepare_activation_auth
+
+    async def refresh_gateway_targets(*, force: bool = False) -> bool:
+        client.async_prepare_activation_auth = prepare_activation_auth
+        original = client.activation_record["envoys"][0]
+        replacement = {**original, "serial_num": "replacement-gateway"}
+        client.activation_record["envoys"] = (
+            [original, replacement] if retain_original_gateway else [replacement]
+        )
+        await runtime.async_refresh(force=True, load_profiles=False)
+        return True
+
+    client.async_prepare_activation_auth = refresh_gateway_targets
+
+    with pytest.raises(ServiceValidationError) as caught:
+        await runtime.async_apply_grid_profile("agf:common", region_code="VIC")
+
+    assert caught.value.translation_key == "grid_profile_gateway_required"
+    assert client.apply_requests == []
+    assert runtime.pending_profile_id is None
+
+
+@pytest.mark.parametrize("phase", ["preflight", "put", "readback", "cancel"])
+async def test_grid_apply_honors_runtime_retirement_and_cancellation(phase):
+    client = _FakeGridProfileClient()
+    coordinator = _FakeCoordinator(client)
+    coordinator.runtime_active = True
+    runtime = GridProfileRuntime(coordinator)
+    await runtime.async_refresh(force=True)
+    runtime._start_pending_refresh = Mock()
+
+    async def retire(*_args, before_write=None, **_kwargs):
+        if before_write is not None:
+            before_write()
+        coordinator.runtime_active = False
+        return {}
+
+    client.async_apply_grid_profile = AsyncMock(
+        side_effect=retire if phase == "put" else client.async_apply_grid_profile
+    )
+    client.async_get_activation_device_list = AsyncMock(
+        side_effect=asyncio.CancelledError if phase == "cancel" else retire
+    )
+    if phase == "preflight":
+        client.async_prepare_activation_auth = retire
+        with pytest.raises(asyncio.CancelledError):
+            await runtime.async_apply_grid_profile("agf:common")
+        client.async_apply_grid_profile.assert_not_awaited()
+    elif phase == "cancel":
+        with pytest.raises(asyncio.CancelledError):
+            await runtime.async_apply_grid_profile("agf:common")
+        client.async_apply_grid_profile.assert_awaited_once()
+    else:
+        result = await runtime.async_apply_grid_profile("agf:common")
+        assert result["cloud_apply_status"] == "accepted"
+        client.async_apply_grid_profile.assert_awaited_once()
+    if phase in {"readback", "cancel"}:
+        runtime._start_pending_refresh.assert_called_once_with("agf:common")
+        client.async_get_activation_device_list.assert_awaited_once()
+    else:
+        runtime._start_pending_refresh.assert_not_called()
+        client.async_get_activation_device_list.assert_not_awaited()
+
+
+async def test_settings_permission_denial_invalidates_outage_fallback():
+    client = _FakeGridProfileClient()
+    client.settings_grid_profiles = [("122532006376", "Matching profile")]
+    client.async_get_activation_device_list = AsyncMock(
+        side_effect=aiohttp.ClientResponseError(None, (), status=503)
+    )
+    runtime = GridProfileRuntime(_FakeCoordinator(client))
+    await runtime.async_refresh(force=True, load_profiles=False)
+    assert runtime.settings_fallback_available
+
+    client.async_prepare_activation_auth = AsyncMock(
+        side_effect=ActivationAccessDenied("Settings denied")
+    )
+    await runtime.async_refresh(force=True, load_profiles=False)
+
+    assert runtime.support_state == SUPPORT_DENIED
+    assert not runtime.settings_fallback_available
+
+
+async def test_status_503_remains_reported_when_in_flight_catalog_succeeds() -> None:
+    client = _FakeGridProfileClient()
+    coordinator = _FakeCoordinator(client)
+    runtime = GridProfileRuntime(coordinator)
+    await runtime.async_refresh(force=True, load_profiles=False)
+    error = aiohttp.ClientResponseError(None, (), status=503)
+    client.async_get_activation_device_list = AsyncMock(side_effect=error)
+
+    async def load_catalog(**_kwargs: object) -> dict[str, object]:
+        await runtime.async_refresh_device_status(force=True)
+        return client.common_profile_payload
+
+    client.async_get_grid_profiles_filtered = load_catalog
+    profiles = await runtime.async_load_profiles(force=True)
+
+    assert profiles
+    assert coordinator.successes == [ACTIVATION_GRID_PROFILE_FAMILY]
+    assert coordinator.catalog_successes == [ACTIVATION_GRID_PROFILE_CATALOG_FAMILY]
+    assert coordinator.failures == [(ACTIVATION_GRID_PROFILE_FAMILY, error)]
+    assert runtime.support_state == SUPPORT_UNAVAILABLE
+
+
+@pytest.mark.parametrize("reauth", [False, True])
+async def test_activation_cooldown_survives_follow_on_failures(
+    grid_profile_coordinator_factory, reauth
+):
+    client = _FakeGridProfileClient()
+    coordinator = grid_profile_coordinator_factory(serials=[], client=client)
+    runtime = GridProfileRuntime(coordinator)
+    await runtime.async_refresh(force=True, load_profiles=False)
+    retry_after = 172800
+    client.async_get_activation_device_list = AsyncMock(
+        side_effect=aiohttp.ClientResponseError(
+            None, (), status=503, headers={"Retry-After": str(retry_after)}
+        )
+    )
+    health = coordinator._endpoint_family_state(ACTIVATION_GRID_PROFILE_FAMILY)
+
+    if reauth:
+        client.async_prepare_activation_auth = AsyncMock(
+            side_effect=[True, ActivationSessionExpired("expired")]
+        )
+        await runtime.async_refresh_device_status(force=True)
+        assert runtime.support_state == SUPPORT_SESSION_EXPIRED
+    else:
+
+        async def load_catalog(**_kwargs):
+            await runtime.async_refresh_device_status(force=True)
+            raise aiohttp.ClientResponseError(None, (), status=503)
+
+        client.async_get_grid_profiles_filtered = load_catalog
+        await runtime.async_load_profiles(force=True)
+        assert runtime.support_state == SUPPORT_UNAVAILABLE
+
+    assert (
+        health.next_retry_utc - health.last_request_utc
+    ).total_seconds() == pytest.approx(retry_after, abs=2)
+    await runtime.async_refresh_device_status()
+    client.async_get_activation_device_list.assert_awaited_once()
+
+
+@pytest.mark.parametrize(
+    ("settings_error", "expected_support", "reported_statuses"),
+    [
+        (ActivationSessionExpired("expired"), "session_expired", (503, None)),
+        (ActivationAccessDenied("denied"), SUPPORT_UNAVAILABLE, (503,)),
+        (
+            aiohttp.ClientResponseError(None, (), status=429),
+            SUPPORT_UNAVAILABLE,
+            (503,),
+        ),
+        (
+            aiohttp.ClientResponseError(
+                None, (), status=429, headers={"Retry-After": "7200"}
+            ),
+            SUPPORT_UNAVAILABLE,
+            (503, 429),
+        ),
+    ],
+)
+async def test_status_503_keeps_settings_authentication_outcomes_distinct(
+    settings_error: Exception,
+    expected_support: str,
+    reported_statuses: tuple[int | None, ...],
+) -> None:
+    client = _FakeGridProfileClient()
+    client.async_prepare_activation_auth = AsyncMock(side_effect=[True, settings_error])
+    client.async_get_activation_device_list = AsyncMock(
+        side_effect=aiohttp.ClientResponseError(None, (), status=503)
+    )
+    coordinator = _FakeCoordinator(client)
+    runtime = GridProfileRuntime(coordinator)
+
+    await runtime.async_refresh_device_status(force=True)
+
+    assert runtime.support_state == expected_support
+    assert not runtime.settings_fallback_available
+    assert tuple(
+        getattr(error, "status", None) for _, error in coordinator.failures
+    ) == (reported_statuses)
+
+
 async def test_runtime_contains_malformed_profile_catalog() -> None:
     client = _FakeGridProfileClient()
     client.common_profile_payload = {"unexpected": []}
@@ -1460,7 +2316,7 @@ async def test_runtime_contains_malformed_profile_catalog() -> None:
 
     result = await runtime.async_refresh(force=True)
 
-    assert result.support_state == SUPPORT_UNAVAILABLE
+    assert result.support_state == SUPPORT_CONFIRMED
     assert runtime.filtered_profiles() == []
 
 
@@ -1586,33 +2442,30 @@ async def test_current_profile_attributes_ignore_staged_region_filter() -> None:
 
 
 def test_grid_profile_sensor_survives_only_transient_unavailability() -> None:
-    runtime = SimpleNamespace(
-        installer_access_confirmed=False,
-        installer_access_ever_confirmed=True,
-        support_state=SUPPORT_UNAVAILABLE,
-        current_profile_display=lambda: None,
-    )
+    runtime = GridProfileRuntime(_FakeCoordinator(_FakeGridProfileClient()))
+    runtime.installer_access_ever_confirmed = True
+    runtime.support_state = SUPPORT_UNAVAILABLE
     coordinator = SimpleNamespace(
         grid_profile_controls_enabled=True,
         grid_profile_runtime=runtime,
     )
 
-    assert _retain_grid_profile_sensors(coordinator)
+    assert _grid_profile_sensor_discovery(coordinator) is True
 
     coordinator.grid_profile_runtime = None
-    assert not _retain_grid_profile_sensors(coordinator)
+    assert _grid_profile_sensor_discovery(coordinator) is False
     coordinator.grid_profile_runtime = runtime
 
     runtime.support_state = SUPPORT_DENIED
-    assert not _retain_grid_profile_sensors(coordinator)
+    assert _grid_profile_sensor_discovery(coordinator) is False
 
     runtime.support_state = SUPPORT_READ_ONLY
-    runtime.current_profile_display = lambda: "AS/NZS 4777.2"
-    assert _retain_grid_profile_sensors(coordinator)
+    runtime.current_profile_name = "AS/NZS 4777.2"
+    assert _grid_profile_sensor_discovery(coordinator) is True
 
     runtime.support_state = SUPPORT_UNAVAILABLE
     runtime.installer_access_ever_confirmed = False
-    assert not _retain_grid_profile_sensors(coordinator)
+    assert _grid_profile_sensor_discovery(coordinator) is None
 
 
 async def test_runtime_derives_country_from_explicit_site_fields_only() -> None:
@@ -1780,7 +2633,7 @@ async def test_runtime_prefers_activation_envoys_selected_profile() -> None:
         ]
     }
     runtime = GridProfileRuntime(_FakeCoordinator(client))
-    runtime.pending_profile_id = "agf:common"
+    runtime._set_pending_profile("agf:common", "122532006376", explicit=False)
 
     await runtime.async_refresh(force=True)
 
@@ -1840,6 +2693,7 @@ async def test_runtime_applies_with_activation_root_gateway_without_part_num() -
         "grid_profile": "agf:common",
         "requested_profile": "agf:common",
     }
+    client.activation_devices_payload = {"devices": [{"serial_num": "122532006376"}]}
     runtime = GridProfileRuntime(_FakeCoordinator(client))
 
     await runtime.async_refresh(force=True)
@@ -1863,6 +2717,7 @@ async def test_runtime_clears_pending_when_target_device_status_matches() -> Non
         "grid_profile": "agf:old",
         "requested_profile": "agf:old",
     }
+    client.activation_devices_payload = {"devices": [{"serial_num": "122532006376"}]}
     runtime = GridProfileRuntime(_FakeCoordinator(client))
 
     await runtime.async_refresh(force=True)
@@ -1922,6 +2777,7 @@ async def test_runtime_starts_and_cancels_pending_refresh_task() -> None:
         "grid_profile": "agf:old",
         "requested_profile": "agf:old",
     }
+    client.activation_devices_payload = {"devices": [{"serial_num": "122532006376"}]}
     coord = _FakeCoordinator(client)
     coord.hass = SimpleNamespace(
         async_create_task=lambda coro, name=None: asyncio.create_task(coro, name=name)
@@ -1943,59 +2799,106 @@ async def test_runtime_starts_and_cancels_pending_refresh_task() -> None:
     assert task.cancelled()
 
 
-async def test_runtime_serializes_grid_profile_writes() -> None:
+async def test_runtime_serializes_and_blocks_pending_grid_profile_writes() -> None:
     client = _FakeGridProfileClient()
     runtime = GridProfileRuntime(_FakeCoordinator(client))
     await runtime.async_refresh(force=True)
 
     first_started = asyncio.Event()
     release_first = asyncio.Event()
-    active_writes = 0
-    max_active_writes = 0
-    write_count = 0
 
-    async def _apply(**_kwargs) -> dict[str, object]:
-        nonlocal active_writes, max_active_writes, write_count
-        write_count += 1
-        active_writes += 1
-        max_active_writes = max(max_active_writes, active_writes)
-        if write_count == 1:
-            first_started.set()
-            await release_first.wait()
-        active_writes -= 1
+    async def _apply(*, before_write, **_kwargs) -> dict[str, object]:
+        before_write()
+        first_started.set()
+        await release_first.wait()
         return {}
 
-    client.async_apply_grid_profile = _apply  # type: ignore[method-assign]
-    first = asyncio.create_task(runtime.async_apply_grid_profile("agf:common"))
-    await first_started.wait()
+    write = AsyncMock(side_effect=_apply)
+    client.async_apply_grid_profile = write
+    first = asyncio.create_task(
+        runtime.async_apply_grid_profile("agf:export", region_code="VIC")
+    )
+    await asyncio.wait_for(first_started.wait(), timeout=2)
     second = asyncio.create_task(runtime.async_apply_grid_profile("agf:common"))
     await asyncio.sleep(0)
+    try:
+        write.assert_awaited_once()
+    finally:
+        release_first.set()
+        first_result, second_result = await asyncio.gather(
+            first, second, return_exceptions=True
+        )
 
-    assert write_count == 1
-    release_first.set()
-    await asyncio.gather(first, second)
+    assert first_result["cloud_apply_status"] == "accepted"
+    assert isinstance(second_result, ServiceValidationError)
+    assert second_result.translation_key == "control_change_pending"
+    assert runtime.pending_profile_id == "agf:export"
+    write.assert_awaited_once()
 
-    assert write_count == 2
-    assert max_active_writes == 1
+
+async def test_runtime_reads_grid_profile_after_write_acknowledgement() -> None:
+    client = _FakeGridProfileClient()
+    runtime = GridProfileRuntime(_FakeCoordinator(client))
+    await runtime.async_refresh(force=True)
+
+    write_started = asyncio.Event()
+    release_write = asyncio.Event()
+
+    async def apply(*, before_write, **_kwargs) -> dict[str, object]:
+        before_write()
+        write_started.set()
+        await release_write.wait()
+        return {"accepted": True}
+
+    client.async_apply_grid_profile = AsyncMock(side_effect=apply)
+    write = asyncio.create_task(
+        runtime.async_apply_grid_profile("agf:export", region_code="VIC")
+    )
+    await asyncio.wait_for(write_started.wait(), timeout=2)
+    status = AsyncMock(
+        return_value={
+            "devices": [
+                {
+                    "serial_num": "122532006376",
+                    "selected_profile_id": "agf:export",
+                    "requested_profile_id": None,
+                }
+            ]
+        }
+    )
+    client.async_get_activation_device_list = status
+    refresh = asyncio.create_task(runtime.async_refresh_device_status(force=True))
+    await asyncio.sleep(0)
+    try:
+        status.assert_not_awaited()
+    finally:
+        release_write.set()
+        result, _ = await asyncio.gather(write, refresh)
+
+    assert result["cloud_apply_status"] == "accepted"
+    assert runtime.current_profile_id == "agf:export"
+    assert runtime.pending_profile_id is None
 
 
-async def test_runtime_expires_unconfirmed_pending_profile() -> None:
+async def test_runtime_preserves_pending_after_fast_polling_expires() -> None:
     coordinator = _FakeCoordinator(_FakeGridProfileClient())
     runtime = GridProfileRuntime(coordinator)
-    runtime.support_state = SUPPORT_CONFIRMED
-    runtime.pending_profile_id = "agf:pending"
-    runtime.pending_gateway_serial = "gateway"
-    runtime.pending_started_mono = 1.0
+    await runtime.async_refresh(force=True)
+    runtime._set_pending_profile("agf:pending", "gateway", explicit=False)
+    started = runtime.pending_started_mono
     runtime._pending_poll_window_s = 0  # noqa: SLF001
     runtime._pending_refresh_task = asyncio.current_task()  # noqa: SLF001
 
     await runtime._async_poll_pending_profile("agf:pending")  # noqa: SLF001
 
-    assert runtime.pending_profile_id is None
-    assert runtime.pending_gateway_serial is None
-    assert runtime.pending_started_mono is None
+    assert runtime.pending_profile_id == "agf:pending"
+    assert runtime.pending_gateway_serial == "gateway"
+    assert runtime.pending_started_mono == started
     assert runtime._pending_refresh_task is None  # noqa: SLF001
-    assert coordinator.listener_updates == 1
+    with pytest.raises(ServiceValidationError) as caught:
+        await runtime.async_apply_grid_profile("agf:common")
+    assert caught.value.translation_key == "control_change_pending"
+    assert coordinator.client.apply_requests == []
 
 
 async def test_runtime_accepts_false_ensemble_envoy_metadata() -> None:
@@ -2084,7 +2987,12 @@ async def test_runtime_apply_response_uses_target_gateway_profile() -> None:
             },
         ],
     }
-    runtime = GridProfileRuntime(_FakeCoordinator(client))
+    coordinator = _FakeCoordinator(client)
+    coordinator.inventory_view = _FakeGridInventoryView(
+        verified_primary_gateway_identity=lambda: ("122532006376", False),
+        verified_gateway_identity=lambda serial: (serial, False),
+    )
+    runtime = GridProfileRuntime(coordinator)
     await runtime.async_refresh(force=True)
 
     response = await runtime.async_apply_grid_profile(
@@ -2159,9 +3067,9 @@ def test_grid_profile_runtime_helper_and_lookup_edge_paths() -> None:
     assert runtime.staged_region_label == "VIC, AU - Victoria"
     assert runtime.staged_profile_options == ["VIC, AU: Victoria profile"]
     assert runtime.status == "unknown"
-    runtime.pending_profile_id = "agf:pending"
+    runtime._set_pending_profile("agf:pending", "gateway", explicit=False)
     assert runtime.status == "pending"
-    runtime.pending_profile_id = None
+    runtime._clear_pending_profile()
     runtime.support_state = SUPPORT_CONFIRMED
     assert runtime.status == "available"
     runtime.support_state = SUPPORT_UNKNOWN
@@ -2197,26 +3105,21 @@ def test_grid_profile_runtime_helper_and_lookup_edge_paths() -> None:
 def test_grid_profile_runtime_parser_edge_paths() -> None:
     runtime = GridProfileRuntime(_FakeCoordinator(_FakeGridProfileClient()))
 
+    assert runtime._envoy_serials_from_record(  # noqa: SLF001
+        {"serial_num": "122532006376"}
+    ) == {"122532006376"}
+    assert runtime._envoy_serials_from_record(  # noqa: SLF001
+        {"envoyCombiner": {"IQ Gateway": "122532006376"}}
+    ) == {"122532006376"}
     assert (
-        runtime._envoy_serial_from_record(  # noqa: SLF001
-            {"serial_num": "122532006376"}
-        )
-        == "122532006376"
+        runtime._envoy_serials_from_record({"envoyCombiner": {}})
+        == set()  # noqa: SLF001
     )
     assert (
-        runtime._envoy_serial_from_record(  # noqa: SLF001
-            {"envoyCombiner": {"IQ Gateway": "122532006376"}}
-        )
-        == "122532006376"
-    )
-    assert (
-        runtime._envoy_serial_from_record({"envoyCombiner": {}}) is None  # noqa: SLF001
-    )
-    assert (
-        runtime._envoy_serial_from_record(  # noqa: SLF001
+        runtime._envoy_serials_from_record(  # noqa: SLF001
             {"envoyCombiner": {"IQ Gateway": []}}
         )
-        is None
+        == set()
     )
 
     with pytest.raises(ValueError, match="not an object"):
@@ -2249,7 +3152,8 @@ def test_grid_profile_runtime_parser_edge_paths() -> None:
             "grid_profile": "agf:current",
         }
     )
-    assert runtime.gateway_targets["122532006376"].current_profile_id == "agf:current"
+    assert runtime.gateway_targets == {}
+    assert runtime.current_profile_id == "agf:current"
     runtime._parse_activation_devices([None])  # noqa: SLF001
     runtime._parse_activation_devices("invalid")  # noqa: SLF001
     runtime._parse_activation_devices(  # noqa: SLF001
@@ -2298,7 +3202,7 @@ async def test_grid_profile_runtime_optional_and_browse_edge_paths() -> None:
     coordinator = _FakeCoordinator(client)
     runtime = GridProfileRuntime(coordinator)
 
-    runtime._mark_denied(  # noqa: SLF001
+    runtime._record_activation_failure(  # noqa: SLF001
         aiohttp.ClientResponseError(None, (), status=403)
     )
     assert runtime.support_state == SUPPORT_DENIED
@@ -2331,12 +3235,12 @@ async def test_grid_profile_runtime_pending_and_apply_error_paths() -> None:
 
     with pytest.raises(ServiceValidationError) as raised:
         await runtime.async_apply_grid_profile("agf:common")
-    assert raised.value.translation_key == "grid_profile_unavailable"
+    assert raised.value.translation_key == "grid_profile_profile_invalid"
 
-    runtime.support_state = SUPPORT_DENIED
+    runtime.support_state = SUPPORT_SESSION_EXPIRED
     with pytest.raises(ServiceValidationError) as raised:
         await runtime.async_apply_grid_profile("agf:common")
-    assert raised.value.translation_key == "grid_profile_installer_required"
+    assert raised.value.translation_key == "grid_profile_session_expired"
 
     await runtime.async_refresh(force=True)
     runtime.set_staged_profile("agf:common")
@@ -2346,11 +3250,11 @@ async def test_grid_profile_runtime_pending_and_apply_error_paths() -> None:
     await asyncio.sleep(0)
     assert task.cancelled()
 
-    runtime.pending_profile_id = "agf:pending"
+    runtime._set_pending_profile("agf:pending", "gateway", explicit=False)
     runtime._pending_poll_interval_s = 0  # noqa: SLF001
 
     async def clear_pending_after_refresh(*, force: bool = False) -> object:
-        runtime.pending_profile_id = None
+        runtime._clear_pending_profile()
         return runtime.browse()
 
     runtime.async_refresh_device_status = AsyncMock(  # type: ignore[method-assign]
@@ -2358,13 +3262,13 @@ async def test_grid_profile_runtime_pending_and_apply_error_paths() -> None:
     )
     runtime._pending_refresh_task = asyncio.current_task()  # noqa: SLF001
     await runtime._async_poll_pending_profile("agf:pending")  # noqa: SLF001
-    runtime.async_refresh_device_status.assert_awaited_once_with(force=True)
+    runtime.async_refresh_device_status.assert_awaited_once_with(force=False)
     assert runtime._pending_refresh_task is None  # noqa: SLF001
 
-    runtime.pending_profile_id = "agf:break"
+    runtime._set_pending_profile("agf:break", "gateway", explicit=False)
 
     async def clear_during_sleep(_delay: float) -> None:
-        runtime.pending_profile_id = None
+        runtime._clear_pending_profile()
 
     with patch(
         "custom_components.enphase_ev.grid_profile_runtime.asyncio.sleep",
@@ -2373,12 +3277,13 @@ async def test_grid_profile_runtime_pending_and_apply_error_paths() -> None:
         await runtime._async_poll_pending_profile("agf:break")  # noqa: SLF001
 
     runtime.async_refresh_device_status.reset_mock()
-    runtime.pending_profile_id = "agf:denied"
+    runtime._set_pending_profile("agf:denied", "gateway", explicit=False)
     runtime.support_state = SUPPORT_DENIED
     await runtime._async_poll_pending_profile("agf:denied")  # noqa: SLF001
-    runtime.async_refresh_device_status.assert_not_awaited()
+    runtime.async_refresh_device_status.assert_awaited_once_with(force=False)
 
-    runtime.pending_profile_id = "agf:denied-during-sleep"
+    runtime.async_refresh_device_status.reset_mock()
+    runtime._set_pending_profile("agf:denied-during-sleep", "gateway", explicit=False)
     runtime.support_state = SUPPORT_CONFIRMED
 
     async def deny_during_sleep(_delay: float) -> None:
@@ -2391,10 +3296,10 @@ async def test_grid_profile_runtime_pending_and_apply_error_paths() -> None:
         await runtime._async_poll_pending_profile(  # noqa: SLF001
             "agf:denied-during-sleep"
         )
-    runtime.async_refresh_device_status.assert_not_awaited()
+    runtime.async_refresh_device_status.assert_awaited_once_with(force=False)
     runtime.support_state = SUPPORT_CONFIRMED
 
-    runtime.pending_profile_id = "agf:cancel"
+    runtime._set_pending_profile("agf:cancel", "gateway", explicit=False)
     runtime._pending_poll_interval_s = 60  # noqa: SLF001
     poll_task = asyncio.create_task(
         runtime._async_poll_pending_profile("agf:cancel")  # noqa: SLF001
@@ -2403,6 +3308,7 @@ async def test_grid_profile_runtime_pending_and_apply_error_paths() -> None:
     poll_task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await poll_task
+    runtime._clear_pending_profile()  # noqa: SLF001
 
     runtime.async_refresh = AsyncMock(return_value=runtime.browse())  # type: ignore[method-assign]
     client.async_apply_grid_profile = AsyncMock(  # type: ignore[method-assign]
@@ -2414,10 +3320,7 @@ async def test_grid_profile_runtime_pending_and_apply_error_paths() -> None:
     client.async_apply_grid_profile = AsyncMock(  # type: ignore[method-assign]
         side_effect=RuntimeError("failed")
     )
-    with pytest.raises(ServiceValidationError) as raised:
-        await runtime.async_apply_staged()
-    assert raised.value.translation_key == "grid_profile_apply_failed"
-    with pytest.raises(ServiceValidationError):
+    with pytest.raises(RuntimeError, match="failed"):
         await runtime.async_apply_staged()
 
 
@@ -2498,7 +3401,7 @@ async def test_session_failure_takes_precedence_over_installer_denial() -> None:
 @pytest.mark.parametrize("during_sleep", [False, True])
 async def test_pending_poll_stops_after_session_rejection(during_sleep) -> None:
     runtime = GridProfileRuntime(_FakeCoordinator(_FakeGridProfileClient()))
-    runtime.pending_profile_id = "agf:pending"
+    runtime._set_pending_profile("agf:pending", "gateway", explicit=False)
     runtime.support_state = SUPPORT_CONFIRMED if during_sleep else "session_expired"
     runtime.async_refresh_device_status = AsyncMock()
 
@@ -2514,7 +3417,8 @@ async def test_pending_poll_stops_after_session_rejection(during_sleep) -> None:
     ):
         await runtime._async_poll_pending_profile("agf:pending")
     runtime.async_refresh_device_status.assert_not_awaited()
-    assert runtime.pending_profile_id is None
+    assert runtime.pending_profile_id == "agf:pending"
+    assert runtime.pending_gateway_serial == "gateway"
 
 
 async def test_settings_permission_denial_does_not_request_reauthentication():
@@ -2562,3 +3466,132 @@ async def test_activation_login_wall_recovery_never_replays_write(method):
             await client._activation_payload(method, "url", headers={})
         client.async_prepare_activation_auth.assert_not_awaited()
     assert client._json.await_count == (2 if method == "GET" else 1)
+
+
+@pytest.mark.parametrize(
+    "provider_error",
+    [Unauthorized(), aiohttp.ClientResponseError(None, (), status=401)],
+)
+async def test_activation_write_401_expires_session_without_replaying(provider_error):
+    client = _make_api_client()
+    client._json = AsyncMock(side_effect=provider_error)
+    client.async_prepare_activation_auth = AsyncMock(return_value=True)
+
+    with pytest.raises(ActivationSessionExpired) as expired:
+        await client._activation_payload("PUT", "url", headers={})
+
+    assert expired.value.__cause__ is provider_error
+    client._json.assert_awaited_once()
+    client.async_prepare_activation_auth.assert_not_awaited()
+
+
+@pytest.mark.parametrize("settings", [None, [("", "No gateway"), ("gateway", None)]])
+async def test_activation_outage_ignores_unusable_settings_labels(settings):
+    client = _FakeGridProfileClient()
+    client.activation_settings_grid_profiles = Mock(return_value=settings)
+    client.async_get_activation_device_list = AsyncMock(
+        side_effect=aiohttp.ClientResponseError(None, (), status=503)
+    )
+    runtime = GridProfileRuntime(_FakeCoordinator(client))
+
+    await runtime.async_refresh_device_status(force=True)
+
+    assert not runtime.settings_fallback_available
+    assert runtime.support_state == SUPPORT_UNAVAILABLE
+
+
+async def test_grid_owner_access_keeps_reference_retry_separate():
+    client = _FakeGridProfileClient()
+    client.settings_grid_profiles = [("122532006376", "Settings profile")]
+    rate_limit = aiohttp.ClientResponseError(
+        None, (), status=429, headers={"Retry-After": "600"}
+    )
+    client.async_get_activation_reference_data = AsyncMock(side_effect=rate_limit)
+    client.async_get_activation_record = AsyncMock(
+        side_effect=ActivationAccessDenied("Installer access required")
+    )
+    coordinator = _FakeCoordinator(client)
+    runtime = GridProfileRuntime(coordinator)
+
+    await runtime.async_refresh(force=True, load_profiles=False)
+
+    assert runtime.support_state == SUPPORT_READ_ONLY
+    assert runtime.current_profile_display() == "Settings profile"
+    assert coordinator.failures[0][0] == ACTIVATION_GRID_PROFILE_RECORD_FAMILY
+    assert coordinator.successes == [ACTIVATION_GRID_PROFILE_FAMILY]
+
+
+async def test_grid_status_rate_limit_preserves_pending_request():
+    client = _FakeGridProfileClient()
+    coordinator = _FakeCoordinator(client)
+    runtime = GridProfileRuntime(coordinator)
+    await runtime.async_refresh(force=True)
+    rate_limit = aiohttp.ClientResponseError(
+        None, (), status=429, headers={"Retry-After": "600"}
+    )
+
+    async def apply(**kwargs):
+        client.async_get_activation_device_list = AsyncMock(side_effect=rate_limit)
+        return await original_apply(**kwargs)
+
+    original_apply = client.async_apply_grid_profile
+    client.async_apply_grid_profile = apply
+
+    result = await runtime.async_apply_grid_profile("agf:export", region_code="VIC")
+
+    assert result["cloud_apply_status"] == "accepted"
+    assert runtime.pending_profile_id == "agf:export"
+    assert runtime.support_state == SUPPORT_UNAVAILABLE
+    assert coordinator.failures[-1] == (ACTIVATION_GRID_PROFILE_FAMILY, rate_limit)
+
+
+async def test_ambiguous_inventory_blocks_grid_settings_outage_fallback():
+    client = _FakeGridProfileClient()
+    client.settings_grid_profiles = [("122532006376", "Settings profile")]
+    client.async_get_activation_device_list = AsyncMock(
+        side_effect=aiohttp.ClientResponseError(None, (), status=503)
+    )
+    coordinator = _FakeCoordinator(client)
+    coordinator.inventory_view = _FakeGridInventoryView(
+        verified_primary_gateway_identity=lambda: (None, True)
+    )
+    runtime = GridProfileRuntime(coordinator)
+
+    await runtime.async_refresh_device_status(force=True)
+
+    assert runtime.support_state == SUPPORT_UNAVAILABLE
+    assert not runtime.settings_fallback_available
+    assert runtime.current_profile_display() is None
+
+
+async def test_grid_refresh_keeps_existing_settings_fallback_during_throttle():
+    client = _FakeGridProfileClient()
+    client.settings_grid_profiles = [("122532006376", "Settings profile")]
+    outage = aiohttp.ClientResponseError(None, (), status=503)
+    client.async_get_activation_device_list = AsyncMock(side_effect=outage)
+    coordinator = _FakeCoordinator(client)
+    coordinator.inventory_view = _FakeGridInventoryView(
+        verified_primary_gateway_identity=lambda: ("122532006376", False)
+    )
+    runtime = GridProfileRuntime(coordinator)
+    await runtime.async_refresh_device_status(force=True)
+    assert runtime.settings_fallback_available
+    rate_limit = aiohttp.ClientResponseError(
+        None, (), status=429, headers={"Retry-After": "600"}
+    )
+    client.async_get_activation_reference_data = AsyncMock(side_effect=rate_limit)
+
+    await runtime.async_refresh(load_profiles=False)
+
+    assert runtime.settings_fallback_available
+    assert runtime.current_profile_display() == "Settings profile"
+    assert coordinator.failures[-1] == (ACTIVATION_GRID_PROFILE_FAMILY, outage)
+
+
+async def test_grid_catalog_loads_an_uncached_region_without_force():
+    client = _FakeGridProfileClient()
+    runtime = GridProfileRuntime(_FakeCoordinator(client))
+    await runtime.async_refresh(force=True, load_profiles=False)
+
+    assert await runtime.async_load_profiles(region_code="VIC")
+    assert client.profile_requests == [("AU", "VIC", True)]

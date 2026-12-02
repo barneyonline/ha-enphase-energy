@@ -69,12 +69,7 @@ from .entity import (
 )
 from .log_redaction import redact_text
 from .export_limit_runtime import ExportLimitRuntime
-from .grid_profile_runtime import (
-    SUPPORT_READ_ONLY,
-    SUPPORT_UNKNOWN,
-    SUPPORT_UNAVAILABLE,
-    GridProfileRuntime,
-)
+from .grid_profile_runtime import GridProfileRuntime
 from .scalar_helpers import (
     coerce_snapshot_bool,
 )
@@ -270,19 +265,14 @@ CLOUD_ERROR_CODE_STATES: tuple[str, ...] = (
 SITE_SERVICE_STATUS_STATES: tuple[str, ...] = ("ok", "degraded", "unknown")
 
 
-def _retain_grid_profile_sensors(coord: EnphaseCoordinator) -> bool:
-    if not getattr(coord, "grid_profile_controls_enabled", False):
-        return False
-    runtime = getattr(coord, "grid_profile_runtime", None)
+def _grid_profile_sensor_discovery(coord: EnphaseCoordinator) -> bool | None:
+    """Return whether to add, remove, or preserve the Grid Profile sensor."""
+
+    runtime: GridProfileRuntime | None = getattr(coord, "grid_profile_runtime", None)
     if runtime is None:
         return False
-    if getattr(runtime, "installer_access_confirmed", False):
-        return True
-    if getattr(runtime, "support_state", None) == SUPPORT_READ_ONLY:
-        return bool(runtime.current_profile_display())
-    return bool(
-        getattr(runtime, "installer_access_ever_confirmed", False)
-        and getattr(runtime, "support_state", None) == SUPPORT_UNAVAILABLE
+    return runtime.current_profile_discovery(
+        enabled=getattr(coord, "grid_profile_controls_enabled", False)
     )
 
 
@@ -585,14 +575,13 @@ async def async_setup_entry(
             _add_site_entity("export_limit", EnphaseExportLimitSensor(coord))
         else:
             _async_remove_site_sensor_entity("export_limit")
-        if _retain_grid_profile_sensors(coord):
+        grid_profile_discovery = _grid_profile_sensor_discovery(coord)
+        if grid_profile_discovery is True:
             _add_site_entity(
                 "current_grid_profile",
                 EnphaseCurrentGridProfileSensor(coord),
             )
-        elif getattr(
-            getattr(coord, "grid_profile_runtime", None), "support_state", None
-        ) not in {SUPPORT_UNKNOWN, SUPPORT_UNAVAILABLE}:
+        elif grid_profile_discovery is False:
             _async_remove_site_sensor_entity("current_grid_profile")
         _async_remove_site_sensor_entity("grid_profile_status")
         _async_remove_site_sensor_entity("requested_grid_profile")
@@ -1237,6 +1226,7 @@ async def async_setup_entry(
             bool(getattr(vpp_runtime, "available", False)),
             _battery_schedule_inventory_supported(coord),
             _grid_control_site_applicable(coord),
+            _grid_profile_sensor_discovery(coord),
             getattr(coord, "tariff_billing", None) is not None,
             getattr(coord, "tariff_import_rate", None) is not None,
             getattr(coord, "tariff_export_rate", None) is not None,
@@ -3387,16 +3377,10 @@ class _GridProfileSensor(_SiteBaseEntity):
 
     @property
     def available(self) -> bool:
-        runtime = self._coord.grid_profile_runtime
-        return bool(
+        return (
             super().available
-            and (
-                runtime.installer_access_confirmed
-                or (
-                    runtime.support_state == SUPPORT_READ_ONLY
-                    and runtime.current_profile_display()
-                )
-            )
+            and self._coord.grid_profile_controls_enabled
+            and self._coord.grid_profile_runtime.current_profile_available
         )
 
 

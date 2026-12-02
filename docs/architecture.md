@@ -101,13 +101,20 @@ The runtime persists pending intent, never form tokens, and resumes readback
 after reload. It polls at the configured fast interval for ten minutes after a
 write, then at the standard interval; an unconfirmed-request repair survives
 reload and is cleared on matching readback, disabling the feature or entry removal.
-Background reads reuse successful Activation permission checks for up to five
-minutes, scoped to the current Activation session. Explicit checks and writes
-still validate permissions directly. Failed background reads use bounded
-backoff and honor longer provider Retry-After deadlines. The pending observation
-deadline still updates the repair during backoff. A provider retry deadline from
-an explicit check or post-write readback also delays the next background
-request. A throttled first Grid Profile probe can retry after cooldown.
+Reads use direct settings matched to the active gateway. Preparation and submission
+check the actual editable Enlighten form. Enphase decides permission on submission
+when the form and gateway checks pass. A definitive submission denial blocks
+further writes with the same credentials across config-entry reloads in the running
+Home Assistant instance. A successful form read can clear a form-only denial.
+The portal PEL summary runs in the background as a diagnostic. Failed background settings reads use
+bounded backoff and honor longer provider Retry-After deadlines. A dispatched
+write with a provider retry deadline saves the deadline with the unconfirmed
+intent when delivery is uncertain. A rejected write saves the deadline after
+clearing the intent. Both defer readback until that deadline, including after reload. The
+pending observation deadline still updates the repair during backoff. A provider
+retry deadline from an explicit check or post-write readback also delays the
+next background request. A throttled first Grid Profile probe can retry after
+cooldown.
 Export Limit settings and intent changes notify the associated entities.
 The Export Limit sensor also publishes successful readback timestamps for
 freshness consumers. Recorder excludes this timestamp from stored attributes.
@@ -149,7 +156,38 @@ entries skip both the startup Activation probe and steady metadata refreshes;
 config-entry migration enables the option only when an existing Current Grid
 Profile entity demonstrates prior use.
 When enabled, the Grid Profile Control menu remains visible during discovery
-failures. Rejected Settings-page sessions first use shared, bounded authentication recovery.
+failures. The current reference and catalog APIs supply region and discovery data.
+During an Activation device-status server failure or an initial Activation
+metadata server failure, the Current Grid Profile sensor can display a fresh
+classic Settings label matched to its gateway. Activation
+device status still supplies profile IDs and confirms pending changes. This
+fallback preserves the Activation failure and retry deadline. For a confirmed
+change, the existing write endpoint decides access when legacy installer status
+is inconclusive. Apply requires a verified active gateway and explicit ensemble
+metadata. If the legacy record is unavailable, expired dashboard inventory and
+phase-map preferences cannot establish the write target. The newer OAuth status
+route lacks a verified per-gateway pending marker.
+Grid Profile PUTs never follow redirects or replay. After a successful PUT, the
+request stays pending until a fresh Activation device-status record contains the
+same gateway serial and exact selected profile ID, with an explicit null
+requested profile ID. Ambiguous rows and conflicting inventory cannot settle a
+request. A dispatched PUT with a missing or unrecognized response or an HTTP 5xx
+stays pending for exact readback. Config-entry reloads carry the pending intent within the running
+Home Assistant instance. After fast polling expires, routine refreshes prioritize
+device status while the request remains pending. Cancellation after HTTP 403
+headers retains the provider retry deadline and clears the rejected intent. A local
+cooldown for a failing Activation record leaves a healthy device-status read
+available. Both legacy reads wait while a write is in flight and during a
+positive provider retry deadline, including during a manual refresh. An
+acknowledgement carrying this deadline keeps the change pending and defers the
+first readback.
+Catalog and reference availability failures and throttling confined to Settings leave
+device-status refresh and pending readback available. Legacy reads can use stored
+credentials during a Settings outage.
+An acknowledged HTTP response can establish pending state even when its JSON
+body cannot be read. A recognized login page still requires reauthentication.
+Rejected
+Settings-page sessions first use shared, bounded authentication recovery.
 Exhausted recovery produces `session_expired` and starts Home Assistant reauth
 without failing unrelated endpoint families; permission denial does not start reauth.
 Expected HTML pages require actual login controls for login-wall detection, rather
@@ -318,10 +356,11 @@ Keep new endpoint handling inside `api_client/` or narrow parser modules so
 coordinator and entity code remain normalized. Preserve compatibility exports
 from `api.py` when moving existing behavior.
 
-The shared Enlighten read budget covers the POST endpoints for session history
-and Export Limit settings readback. Optional enrichment and background Export
-Limit reads reserve core read capacity. Endpoint-family cooldowns
-use `cloud_retry.py` to interpret numeric and HTTP-date Retry-After headers.
+The shared Enlighten read budget includes the session history, Export Limit
+settings, and Grid Profile catalog POST requests, and the cross-origin Activation
+reference request. Optional enrichment and background Export Limit reads reserve
+core read capacity. Endpoint-family cooldowns use `cloud_retry.py` to interpret
+numeric and HTTP-date Retry-After headers.
 
 ### Weather child coordinator
 
@@ -343,10 +382,11 @@ retirement.
 Runtime managers keep endpoint-family behavior out of the main coordinator:
 
 - `export_limit_runtime.py` exposes guarded apply for Energy Planner recovery.
-  It compares the prepared gateway snapshot under the write lock and checks the
-  caller's authority after the HTTP connection is acquired and before request
-  headers are serialized. The runtime saves intent before connecting and clears
-  it only after storage acknowledges confirmation or rejection.
+  It compares the prepared gateway snapshot under the write lock. Every Export
+  Limit write checks that the entry is active after connection acquisition and
+  before header serialization. Guarded callers also recheck their authority at
+  that boundary. The runtime saves intent before connecting and clears it only
+  after storage acknowledges confirmation or rejection.
   The intent store acknowledges atomic writes, including during Core shutdown.
   A failed cleanup keeps the pending record blocked until a later refresh can
   clear it durably. Reload drains active Export Limit transactions before
@@ -529,7 +569,9 @@ Runtime managers keep endpoint-family behavior out of the main coordinator:
   failures, and write echoes. Diagnostic Update Status sensors report Pending,
   Unconfirmed, Failed, or Idle
   per owning device, with requested and confirmed values in their `updates`
-  attributes. Gateway controls include System Profile, Storm Guard, tariffs,
+  attributes. Pending includes submission and its fast confirmation window.
+  An unconfirmed Grid Profile update still needs exact readback before another
+  write. Gateway controls include System Profile, Storm Guard, tariffs,
   Grid Mode, installer Grid Profile, and Export Limit; battery
   reserve/settings/schedules belong to the battery system. The inventory model
   groups system controllers with gateways, so they share that device’s sensor.
@@ -541,12 +583,12 @@ Runtime managers keep endpoint-family behavior out of the main coordinator:
   follows the tariff number entities onto the cloud device while selected
   gateway metadata is absent; discovery moves it back to the gateway and removes
   the cloud-only diagnostic.
-  Timeout cancels extra polling after ten minutes and permits an explicit new
-  request; normal lookup caches resume and a new request retires older unresolved
-  progress in its conflict group. It never automatically retries a write. Export
-  Limit contributes its durable pending and repair status, while installer Grid
-  Profile contributes its
-  cloud readback status. Local draft entities retain immediate draft state.
+  For controls that use the generic timeout, extra polling ends after ten minutes
+  and a new explicit request can retire older unresolved progress in its conflict
+  group. Export Limit contributes its durable pending and repair status. Installer
+  Grid Profile retains its accepted intent and blocks another apply until matching
+  cloud readback. Writes are never replayed automatically. Local draft entities
+  retain immediate draft state.
   Start, Stop, and automatic resume share a per-charger command lock. Explicit
   intent is recorded before waiting, so a newer Stop follows an already-issued
   Start and obsolete retries or state updates cannot override it. A newer command

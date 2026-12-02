@@ -459,13 +459,13 @@
       "message": "Püsivara värskendused on ainult informatiivsed."
     },
     "grid_profile_installer_required": {
-      "message": "Võrguprofiili juhtimiseks on vaja Enphase Activationi paigaldaja juurdepääsu."
+      "message": "Enphase keeldus võrguprofiili muutmise loast."
     },
     "grid_profile_profile_invalid": {
       "message": "Valitud võrguprofiil ei ole selle asukoha riigi ja piirkonna jaoks saadaval."
     },
     "grid_profile_gateway_required": {
-      "message": "Võrguprofiili rakendamiseks on vaja Cloud Activation Gateway kirjet."
+      "message": "Võrguprofiili muutmiseks on vaja kontrollitud lüüsi ja teadaolevat süsteemikonfiguratsiooni."
     },
     "grid_profile_apply_failed": {
       "message": "Võrguprofiili rakendamine nurjus."
@@ -476,6 +476,9 @@
     "grid_profile_region_invalid": {
       "message": "Valitud võrguprofiili piirkond pole saadaval."
     },
+    "grid_profile_session_expired": {
+      "message": "Enlighteni seanss on aegunud või tagasi lükatud. Avage Autentimine, autentige uuesti ja proovige uuesti."
+    },
     "grid_profile_unavailable": {
       "message": "Võrguprofiili juhtimine pole saadaval."
     },
@@ -483,7 +486,7 @@
       "message": "Enne selle toimingu kasutamist lubage integratsiooni suvandites paigaldaja võrguprofiili juhtelemendid."
     },
     "export_limit_unavailable": {
-      "message": "Ekspordipiirang pole saadaval. Vaja on paigaldaja ligipääsu ja toetatud ühe lüüsiga seadistust."
+      "message": "Ekspordipiirang pole saadaval."
     },
     "export_limit_invalid": {
       "message": "Sisesta täisarv vatte vahemikus 0 kuni 100000."
@@ -723,8 +726,8 @@
         },
         "menu_option_descriptions": {
           "grid_toggle": "Seadista võrgurežiimi käsitsi juhtelemendid.",
-          "grid_profile": "Sirvi ja rakenda Activationi võrguprofiile ainult paigaldajatele.",
-          "export_limit": "Seadista süsteemi ekspordipiirangud."
+          "grid_profile": "Sirvige ja rakendage võrguprofiile.",
+          "export_limit": "Määra või lülita välja süsteemi elektrivõrku antava energia piirangud."
         }
       },
       "grid_toggle": {
@@ -762,7 +765,7 @@
       },
       "grid_profile_applied": {
         "title": "Võrguprofiili uuendus aktsepteeritud",
-        "description": "Enphase aktsepteeris võrguprofiili uuenduse profiilile **{selected_profile}**.\n\nTaotletud profiili ID: **{requested_profile_id}**\n\nPilve olek: **{cloud_apply_status}**\n\nUue profiili kuvamine praegusena võib võtta kuni **5 minutit**, kuni pilv ja Gateway töötlemise lõpetavad. Grid Profile andur uueneb pärast seda, kui Activation kirje teatab uuest praegusest profiilist."
+        "description": "Enphase aktsepteeris võrguprofiili uuenduse profiilile **{selected_profile}**.\n\nTaotletud profiili ID: **{requested_profile_id}**\n\nPilve olek: **{cloud_apply_status}**\n\nUuendus jääb ootele, kuni lüüsi olek kinnitab uue profiili. Võrguprofiili andur uueneb pärast kinnitamist."
       },
       "grid_toggle_otp": {
         "title": "Kinnitage võrgurežiimi muutmine",
@@ -815,9 +818,9 @@
               "export_limit_controls_enabled": "Luba ekspordipiirangu juhtimine"
             },
             "data_description": {
-              "grid_profile_controls_enabled": "Hangib ainult paigaldajale mõeldud võrguprofiili metaandmed ja lubab profiilitoimingud. Vaikimisi keelatud. Nõuab paigaldaja juurdepääsu. Vaikimisi: Keelatud.",
+              "grid_profile_controls_enabled": "Sirvige ja rakendage võrguprofiile. Vaikimisi: Keelatud.",
               "microinverter_power_enabled": "Lubab kõik iga mikroinverteri võimsusandurid, kui paigaldaja telemeetria on saadaval. Nõuab paigaldaja juurdepääsu. Vaikimisi: Keelatud.",
-              "export_limit_controls_enabled": "Seadista süsteemi ekspordipiirangud. Nõuab paigaldaja juurdepääsu. Vaikimisi: Keelatud."
+              "export_limit_controls_enabled": "Seadista süsteemi ekspordipiirangud. Vaikimisi: Keelatud."
             }
           }
         },
@@ -850,8 +853,8 @@
           "microinverter_lifetime_energy_enabled": "Lubab kõik iga mikroinverteri koguenergia andurid. Vaikimisi: Keelatud.",
           "microinverter_power_enabled": "Lubab kõik iga mikroinverteri võimsusandurid, kui paigaldaja telemeetria on saadaval. Nõuab paigaldaja juurdepääsu. Vaikimisi: Keelatud.",
           "vpp_events_enabled": "Hangib Enphaseist VPP/ELRP ajakavad ja loob sündmiolemid ainult liitunud asukohtadele. Vaikimisi välja lülitatud. Vaikimisi: Keelatud.",
-          "grid_profile_controls_enabled": "Hangib ainult paigaldajale mõeldud võrguprofiili metaandmed ja lubab profiilitoimingud. Vaikimisi keelatud. Nõuab paigaldaja juurdepääsu. Vaikimisi: Keelatud.",
-          "export_limit_controls_enabled": "Seadista süsteemi ekspordipiirangud. Nõuab paigaldaja juurdepääsu. Vaikimisi: Keelatud."
+          "grid_profile_controls_enabled": "Sirvige ja rakendage võrguprofiile. Vaikimisi: Keelatud.",
+          "export_limit_controls_enabled": "Seadista süsteemi ekspordipiirangud. Vaikimisi: Keelatud."
         }
       },
       "export_limit": {
@@ -892,7 +895,7 @@
       },
       "export_limit_readonly": {
         "title": "Ekspordipiirang",
-        "description": "Ekspordipiirang pole saadaval. Vaja on paigaldaja ligipääsu ja toetatud ühe lüüsiga seadistust.\n\nPraegune seadistus: **{current}**"
+        "description": "Ekspordipiirangut ei saa muuta.\n\nPraegune seadistus: **{current}**"
       },
       "export_limit_defaults": {
         "title": "Vaikeseaded",
@@ -905,6 +908,7 @@
       }
     },
     "error": {
+      "control_change_pending": "Juhtimise muudatus ootab kinnitust. Enne järgmise muudatuse saatmist värskenda selle olekut.",
       "serials_required": "Valige või sisestage vähemalt üks laadija.",
       "backup_required": "Enne jätkamist on tungivalt soovitatav luua täielik varukoopia.",
       "confirm_required": "Kinnita enne jätkamist, et valitud lähteolemite ID-d määratakse ümber.",
@@ -913,12 +917,12 @@
       "envoy_entry_loaded": "Envoy integratsiooni ei saanud migreerimiseks ajutiselt maha laadida.",
       "incompatible_energy_total": "Valitud üksused ei ole ühilduvad kumulatiivsed energiasummad.",
       "grid_profile_unavailable": "Võrguprofiili juhtimine pole saadaval.",
-      "grid_profile_installer_required": "Võrguprofiili juhtimine nõuab paigaldaja juurdepääsu Enphase Activationile.",
+      "grid_profile_installer_required": "Enphase keeldus võrguprofiili muutmise loast.",
       "grid_profile_no_regions": "Selle asukoha riigi jaoks pole võrguprofiili piirkondi saadaval.",
       "grid_profile_no_profiles": "Ükski võrguprofiil ei vasta valitud filtritele.",
       "grid_profile_region_invalid": "Valitud võrguprofiili piirkond pole saadaval.",
       "grid_profile_profile_invalid": "Valitud võrguprofiil pole selle asukoha riigi ja piirkonna jaoks saadaval.",
-      "grid_profile_gateway_required": "Võrguprofiili rakendamine nõuab pilve Activation Gateway kirjet.",
+      "grid_profile_gateway_required": "Võrguprofiili muutmiseks on vaja kontrollitud lüüsi ja teadaolevat süsteemikonfiguratsiooni.",
       "grid_profile_apply_failed": "Võrguprofiili rakendamine nurjus.",
       "grid_mode_invalid": "Valige On Grid või Off Grid.",
       "grid_mode_already_active": "Asukoht on juba valitud võrgurežiimis.",
@@ -929,8 +933,9 @@
       "grid_otp_invalid_format": "Ühekordne kood peab sisaldama täpselt nelja numbrit.",
       "grid_otp_invalid": "Ühekordne kood on kehtetu või aegunud.",
       "grid_envoy_serial_missing": "Selle asukoha väravat ei õnnestunud määrata.",
-      "export_limit_unavailable": "Ekspordipiirang pole saadaval. Vaja on paigaldaja ligipääsu ja toetatud ühe lüüsiga seadistust.",
+      "export_limit_unavailable": "Ekspordipiirang pole saadaval.",
       "export_limit_invalid": "Sisesta täisarv vatte vahemikus 0 kuni 100000.",
+      "grid_profile_selection_changed": "Seadistus muutus. Kontrolli uuendatud seadistust ja kinnita uuesti.",
       "export_limit_changed": "Seadistus muutus. Kontrolli uuendatud seadistust ja kinnita uuesti.",
       "export_limit_mismatch": "Enphase’i paigaldaja vorm ei vasta lüüsi seadistustele. Värskenda seadistusi ja proovi uuesti.",
       "export_limit_pending": "Oodatakse seadistuse kinnitamist. Enne uut muudatust värskenda olekut.",
@@ -945,7 +950,7 @@
       "migration_no_targets": "Ühtegi ühilduvat Enphase Energy andurit pole migratsiooniks saadaval.",
       "migration_partial_failure": "Migratsioon peatus pärast osalist lõpetamist.\n\nLõpetatud seosed:\n{completed_mappings}\n\nTõrge elemendi `{failed_entity_id}` töötlemisel: {failure_reason}\n\nKui tulemus ei sobi, taasta varukoopiast.",
       "grid_profile_unavailable": "Võrguprofiili juhtimine pole saadaval.",
-      "grid_profile_installer_required": "Võrguprofiili juhtimine nõuab paigaldaja juurdepääsu Enphase Activationile.",
+      "grid_profile_installer_required": "Enphase keeldus võrguprofiili muutmise loast.",
       "grid_profile_no_regions": "Selle asukoha riigi jaoks pole võrguprofiili piirkondi saadaval.",
       "grid_mode_unavailable": "Võrgurežiimi juhtimine pole selles asukohas saadaval.",
       "grid_mode_blocked": "Võrgurežiimi juhtimine on praegu blokeeritud: {reasons}.",

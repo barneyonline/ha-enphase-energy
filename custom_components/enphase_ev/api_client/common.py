@@ -28,6 +28,7 @@ from ..api_models import (
     SiteInfo,
 )
 from ..const import (
+    ACTIVATION_REFERENCE_DATA_URL,
     BASE_URL,
     GS_BASE_URL,
 )
@@ -186,6 +187,9 @@ _enlighten_read_can_dispatch: ContextVar[Callable[[], bool] | None] = ContextVar
 _enlighten_retired_rate_limit: ContextVar[
     Callable[[aiohttp.ClientResponseError], None] | None
 ] = ContextVar("enphase_ev_enlighten_retired_rate_limit", default=None)
+_enlighten_read_response_observer: ContextVar[
+    Callable[[aiohttp.ClientResponse], None] | None
+] = ContextVar("enphase_ev_enlighten_read_response_observer", default=None)
 _enlighten_read_allows_reauth: ContextVar[bool] = ContextVar(
     "enphase_ev_enlighten_read_allows_reauth", default=True
 )
@@ -750,6 +754,8 @@ def _should_limit_enlighten_read_request(method: object, url: object) -> bool:
         url_text = str(url).strip()
     except Exception:  # noqa: BLE001 - defensive casting
         return False
+    if url_text == ACTIVATION_REFERENCE_DATA_URL:
+        return method_text in {"GET", "HEAD"}
     if not url_text.startswith((f"{BASE_URL}/", f"{GS_BASE_URL}/")):
         return False
     # These endpoints use POST for reads and share the GET read budget.
@@ -757,7 +763,8 @@ def _should_limit_enlighten_read_request(method: object, url: object) -> bool:
         re.fullmatch(
             rf"{re.escape(BASE_URL)}/service/(?:enho_historical_events_ms/"
             r"[^/?#]+/sessions/[^/?#]+/history|site-device/api/v1/"
-            r"[^/?#]+/site-device-settings)(?:[?#].*)?",
+            r"[^/?#]+/site-device-settings|activation_backend_ms/api/v4/systems/"
+            r"[^/?#]+/grid_profiles_filtered)(?:[?#].*)?",
             url_text,
         )
     )
@@ -824,6 +831,35 @@ def guarded_read_scope(
 
 
 @contextmanager
+def narrow_read_scope(
+    is_current: Callable[[], bool] | None = None,
+    *,
+    can_dispatch: Callable[[], bool] | None = None,
+    allow_reauth: bool = True,
+) -> Iterator[None]:
+    """Add an acquisition guard while retaining any enclosing read scope."""
+    enclosing_current = _enlighten_read_is_current.get()
+    enclosing_dispatch = _enlighten_read_can_dispatch.get()
+    current_token = _enlighten_read_is_current.set(
+        lambda: (is_current is None or is_current())
+        and (enclosing_current is None or enclosing_current())
+    )
+    dispatch_token = _enlighten_read_can_dispatch.set(
+        lambda: (can_dispatch is None or can_dispatch())
+        and (enclosing_dispatch is None or enclosing_dispatch())
+    )
+    reauth_token = _enlighten_read_allows_reauth.set(
+        allow_reauth and _enlighten_read_allows_reauth.get()
+    )
+    try:
+        yield
+    finally:
+        _enlighten_read_allows_reauth.reset(reauth_token)
+        _enlighten_read_can_dispatch.reset(dispatch_token)
+        _enlighten_read_is_current.reset(current_token)
+
+
+@contextmanager
 def runtime_read_scope(is_active: Callable[[], bool]) -> Iterator[None]:
     """Fence the transport and cancel a retired runtime's results and errors."""
 
@@ -846,7 +882,20 @@ def has_guarded_read_scope() -> bool:
     return (
         _enlighten_read_is_current.get() is not None
         or _enlighten_read_can_dispatch.get() is not None
+        or _enlighten_read_response_observer.get() is not None
     )
+
+
+@contextmanager
+def observe_read_response(
+    observer: Callable[[aiohttp.ClientResponse], None],
+) -> Iterator[None]:
+    """Observe response headers before a stale acquisition drops its body."""
+    token = _enlighten_read_response_observer.set(observer)
+    try:
+        yield
+    finally:
+        _enlighten_read_response_observer.reset(token)
 
 
 def guarded_read_allows_reauth() -> bool:
@@ -865,6 +914,9 @@ def check_enlighten_read_current() -> None:
 
 def check_guarded_read_response(response: aiohttp.ClientResponse) -> None:
     """Handle opted-in rate limits at headers, before reading a potentially slow body."""
+    header_observer = _enlighten_read_response_observer.get()
+    if header_observer is not None:
+        header_observer(response)
     observer = _enlighten_retired_rate_limit.get()
     if observer is None or response.status != 429:
         check_enlighten_read_current()

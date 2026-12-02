@@ -37,7 +37,7 @@ from .log_redaction import redact_site_id
 from .repair_issues import legacy_issue_site_id
 from .parsing_helpers import coerce_optional_bool
 from .export_limit_runtime import ExportLimitRuntime, validate_watts, validate_slew_rate
-from .grid_profile_runtime import SUPPORT_DENIED, SUPPORT_READ_ONLY, GridProfileRuntime
+from .grid_profile_runtime import SUPPORT_SESSION_EXPIRED, GridProfileRuntime
 from .service_routing import ServiceRouter
 from .service_validation import raise_translated_service_validation
 
@@ -859,24 +859,12 @@ def async_setup_services(
         coord = await _resolve_single_site_coordinator(call)
         await coord.async_request_refresh()
 
-    def _require_grid_profile_installer(runtime: object) -> None:
-        if getattr(runtime, "installer_access_confirmed", False):
-            return
-        if getattr(runtime, "support_state", None) not in {
-            SUPPORT_DENIED,
-            SUPPORT_READ_ONLY,
-        }:
+    def _require_grid_profile_session(runtime: GridProfileRuntime) -> None:
+        if getattr(runtime, "support_state", None) == SUPPORT_SESSION_EXPIRED:
             _raise_service_validation(
-                "grid_profile_unavailable",
-                message="Grid profile control is unavailable.",
+                "grid_profile_session_expired",
+                message="The Enlighten session has expired or was rejected.",
             )
-        _raise_service_validation(
-            "grid_profile_installer_required",
-            message=(
-                "Grid profile control requires installer-level Enphase "
-                "Activation access."
-            ),
-        )
 
     def _require_grid_profile_controls_enabled(coord: object) -> None:
         if getattr(coord, "grid_profile_controls_enabled", False):
@@ -889,40 +877,30 @@ def async_setup_services(
             ),
         )
 
-    async def _svc_browse_grid_profiles(call: ServiceCall) -> dict[str, object]:
+    async def _async_grid_profile_catalog(
+        call: ServiceCall, *, force: bool
+    ) -> dict[str, object]:
         coord = await _resolve_single_site_coordinator(call)
         _require_grid_profile_controls_enabled(coord)
         runtime = cast(GridProfileRuntime, coord.grid_profile_runtime)
-        await runtime.async_refresh(force=False, load_profiles=False)
-        _require_grid_profile_installer(runtime)
+        region_code = call.data.get("region_code")
+        commonly_used = call.data.get("commonly_used", True)
+        await runtime.async_refresh(force=force, load_profiles=False)
+        _require_grid_profile_session(runtime)
         await runtime.async_load_profiles(
-            region_code=call.data.get("region_code"),
-            commonly_used=call.data.get("commonly_used", True),
-            force=False,
+            region_code=region_code, commonly_used=commonly_used, force=force
         )
-        _require_grid_profile_installer(runtime)
+        _require_grid_profile_session(runtime)
+        filters = {} if force else {"query": call.data.get("query")}
         return runtime.browse_dict(
-            region_code=call.data.get("region_code"),
-            query=call.data.get("query"),
-            commonly_used=call.data.get("commonly_used", True),
+            region_code=region_code, commonly_used=commonly_used, **filters
         )
 
+    async def _svc_browse_grid_profiles(call: ServiceCall) -> dict[str, object]:
+        return await _async_grid_profile_catalog(call, force=False)
+
     async def _svc_refresh_grid_profiles(call: ServiceCall) -> dict[str, object]:
-        coord = await _resolve_single_site_coordinator(call)
-        _require_grid_profile_controls_enabled(coord)
-        runtime = cast(GridProfileRuntime, coord.grid_profile_runtime)
-        await runtime.async_refresh(force=True, load_profiles=False)
-        _require_grid_profile_installer(runtime)
-        await runtime.async_load_profiles(
-            region_code=call.data.get("region_code"),
-            commonly_used=call.data.get("commonly_used", True),
-            force=True,
-        )
-        _require_grid_profile_installer(runtime)
-        return runtime.browse_dict(
-            region_code=call.data.get("region_code"),
-            commonly_used=call.data.get("commonly_used", True),
-        )
+        return await _async_grid_profile_catalog(call, force=True)
 
     async def _svc_set_export_limit(call: ServiceCall) -> dict[str, object]:
         coord = await _resolve_single_site_coordinator(call)
@@ -966,7 +944,7 @@ def async_setup_services(
         _require_grid_profile_controls_enabled(coord)
         runtime = cast(GridProfileRuntime, coord.grid_profile_runtime)
         await runtime.async_refresh(force=False, load_profiles=False)
-        _require_grid_profile_installer(runtime)
+        _require_grid_profile_session(runtime)
         region_code = call.data.get("region_code")
         if region_code:
             await runtime.async_load_profiles(

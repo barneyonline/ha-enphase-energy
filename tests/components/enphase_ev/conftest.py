@@ -449,6 +449,25 @@ def coordinator_factory(hass, mock_clientsession, mock_issue_registry, monkeypat
 
 
 @pytest.fixture
+def grid_profile_coordinator_factory(coordinator_factory):
+    """Build a coordinator with the default-off Grid Profile feature enabled."""
+    from custom_components.enphase_ev.const import OPT_GRID_PROFILE_CONTROLS_ENABLED
+
+    def create(**kwargs):
+        coordinator = coordinator_factory(**kwargs)
+        entry = MockConfigEntry(
+            domain=DOMAIN,
+            data={CONF_SITE_ID: str(coordinator.site_id)},
+            options={OPT_GRID_PROFILE_CONTROLS_ENABLED: True},
+        )
+        entry.add_to_hass(coordinator.hass)
+        coordinator.config_entry = entry
+        return coordinator
+
+    return create
+
+
+@pytest.fixture
 def setup_integration(
     hass: HomeAssistant,
     config_entry: MockConfigEntry,

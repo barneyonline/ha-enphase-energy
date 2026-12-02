@@ -6,14 +6,23 @@ import json
 import math
 import re
 from dataclasses import dataclass
+from html.parser import HTMLParser
 
 import aiohttp
+from aiohttp.http_exceptions import HttpProcessingError
+from yarl import URL
 
 from ..api_models import AuthTokens
 from ..cloud_retry import retry_after_seconds
+from ..const import BASE_URL
 from ..log_redaction import redact_text
 
 _ENPHASE_ERROR_STATUS_RE = re.compile(r"^[A-Z][A-Z0-9_]{0,63}$")
+
+
+def provider_status_received(error: aiohttp.ClientResponseError) -> bool:
+    """Distinguish a provider status from aiohttp's synthetic parser error."""
+    return not isinstance(error.__cause__, HttpProcessingError)
 
 
 class EnlightenReadSuperseded(Exception):
@@ -141,8 +150,33 @@ class ActivationAccessDenied(OptionalEndpointUnavailable):
     """Raised when Activation explicitly denies installer-level access."""
 
 
+class ActivationReadDeferred(OptionalEndpointUnavailable):
+    """An Activation read is waiting for a provider retry deadline."""
+
+
+class ActivationWriteOutcomeUnknown(OptionalEndpointUnavailable):
+    """An Activation write response did not establish its outcome."""
+
+
 class ActivationSessionExpired(ActivationAccessDenied):
     """Raised when the Enlighten session cannot bootstrap Activation access."""
+
+
+class ActivationSettingsRetryError(aiohttp.ClientResponseError):  # type: ignore[misc, unused-ignore]
+    """Settings bootstrap was rate-limited or supplied a provider retry deadline."""
+
+    def __init__(self, response_error: aiohttp.ClientResponseError) -> None:
+        super().__init__(
+            response_error.request_info,
+            response_error.history,
+            status=response_error.status,
+            message=response_error.message,
+            headers=response_error.headers,
+        )
+
+
+class UnclassifiedForbiddenResponse(aiohttp.ClientResponseError):  # type: ignore[misc, unused-ignore]
+    """The bounded response cannot distinguish forbidden access from a login wall."""
 
 
 @dataclass(slots=True, frozen=True)
@@ -368,6 +402,191 @@ def _is_scheduler_charging_mode_endpoint(endpoint: str | None) -> bool:
     return "/service/evse_scheduler/api/v1/iqevc/charging-mode/" in str(endpoint or "")
 
 
+@dataclass(slots=True)
+class _LoginElement:
+    tag: str
+    inactive: bool
+    disabled_fieldset: bool
+    has_legend: bool = False
+
+
+class _LoginControlsParser(HTMLParser):
+    """Identify active login controls without matching source text or comments."""
+
+    _INERT_TAGS = {
+        "template",
+        "script",
+        "style",
+        "textarea",
+        "title",
+        "noscript",
+        "iframe",
+        "xmp",
+        "noembed",
+        "noframes",
+        "plaintext",
+    }
+    _VOID_TAGS = {
+        "area",
+        "base",
+        "br",
+        "col",
+        "embed",
+        "hr",
+        "img",
+        "input",
+        "link",
+        "meta",
+        "param",
+        "source",
+        "track",
+        "wbr",
+    }
+    _OPTIONAL_END_TAGS = {
+        "colgroup",
+        "dd",
+        "dt",
+        "head",
+        "li",
+        "optgroup",
+        "option",
+        "p",
+        "rp",
+        "rt",
+        "tbody",
+        "td",
+        "tfoot",
+        "th",
+        "thead",
+        "tr",
+    }
+    _HEAD_CONTENT = frozenset(
+        "base basefont bgsound head html link meta noframes noscript script style template title".split()
+    )
+    _PARAGRAPH_CLOSERS = frozenset(
+        "address article aside blockquote details div dl fieldset figcaption figure "
+        "footer form h1 h2 h3 h4 h5 h6 header hgroup hr main menu nav ol p pre "
+        "search section summary table ul".split()
+    )
+    _IMPLIED_END_ON_START = {
+        **dict.fromkeys(_PARAGRAPH_CLOSERS, frozenset({"p"})),
+        "dd": frozenset({"p", "dd", "dt"}),
+        "dt": frozenset({"p", "dd", "dt"}),
+        "li": frozenset({"p", "li"}),
+        "optgroup": frozenset({"option", "optgroup"}),
+        "option": frozenset({"option"}),
+        "rp": frozenset({"rp", "rt"}),
+        "rt": frozenset({"rp", "rt"}),
+        "tbody": frozenset({"colgroup", "tbody", "td", "tfoot", "th", "thead", "tr"}),
+        "td": frozenset({"td", "th"}),
+        "tfoot": frozenset({"colgroup", "tbody", "td", "tfoot", "th", "thead", "tr"}),
+        "th": frozenset({"td", "th"}),
+        "thead": frozenset({"colgroup", "tbody", "td", "tfoot", "th", "thead", "tr"}),
+        "tr": frozenset({"colgroup", "td", "th", "tr"}),
+    }
+    _ELEMENT_SCOPE_BOUNDARIES = frozenset(
+        {"applet", "button", "caption", "html", "marquee", "object", "table"}
+    )
+    _IMPLIED_END_BOUNDARIES = {
+        "dd": frozenset({"dl"}),
+        "dt": frozenset({"dl"}),
+        "li": frozenset({"menu", "ol", "ul"}),
+        "optgroup": frozenset({"select"}),
+        "option": frozenset({"optgroup", "select"}),
+        "rp": frozenset({"ruby"}),
+        "rt": frozenset({"ruby"}),
+        "td": frozenset({"tr"}),
+        "th": frozenset({"tr"}),
+        "tr": frozenset({"tbody", "tfoot", "thead"}),
+    }
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.found = False
+        self._elements: list[_LoginElement] = []
+        self._form_accepts_password = True
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if self.found:
+            return
+        if (
+            self._elements
+            and self._elements[-1].tag == "head"
+            and tag not in self._HEAD_CONTENT
+        ):
+            self._elements.pop()
+        self._close_implied_elements(tag)
+        fields = dict(attrs)
+        parent = self._elements[-1] if self._elements else None
+        inherited_inactive = parent is not None and parent.inactive
+        if parent is not None and parent.disabled_fieldset:
+            if tag == "legend" and not parent.has_legend:
+                parent.has_legend = True
+            else:
+                inherited_inactive = True
+        inactive = (
+            inherited_inactive
+            or tag in self._INERT_TAGS
+            or tag == "head"
+            or "hidden" in fields
+            or "inert" in fields
+        )
+        if tag not in self._VOID_TAGS:
+            self._elements.append(
+                _LoginElement(tag, inactive, tag == "fieldset" and "disabled" in fields)
+            )
+        if inactive:
+            return
+        if tag == "form":
+            action = fields.get("action") or ""
+            self._form_accepts_password = not action
+            try:
+                origin = URL(BASE_URL)
+                target = origin.join(URL(action))
+                self.found = (
+                    target.path.rstrip("/")
+                    in {"/login", "/login/login", "/login/login.json"}
+                    and target.user is None
+                    and target.password is None
+                    and target.origin() == origin.origin()
+                )
+            except ValueError:
+                pass
+        elif tag == "input" and self._form_accepts_password:
+            self.found = (
+                fields.get("type") or ""
+            ).lower() == "password" and "disabled" not in fields
+
+    def _close_implied_elements(self, tag: str) -> None:
+        closes = self._IMPLIED_END_ON_START.get(tag)
+        if closes is None:
+            return
+        boundary = self._IMPLIED_END_BOUNDARIES.get(tag, frozenset())
+        end = len(self._elements)
+        for index in range(end - 1, -1, -1):
+            open_tag = self._elements[index].tag
+            if (
+                open_tag in self._ELEMENT_SCOPE_BOUNDARIES
+                or open_tag in self._INERT_TAGS
+                or open_tag in boundary
+            ):
+                break
+            if open_tag in closes:
+                end = index
+        del self._elements[end:]
+
+    def handle_endtag(self, tag: str) -> None:
+        for index in range(len(self._elements) - 1, -1, -1):
+            element = self._elements[index]
+            if element.tag == tag:
+                del self._elements[index:]
+                if tag == "form" and not element.inactive:
+                    self._form_accepts_password = True
+                return
+            if element.tag not in self._OPTIONAL_END_TAGS:
+                return
+
+
 def _is_enphase_login_wall(
     *,
     endpoint: str | None,
@@ -391,13 +610,11 @@ def _is_enphase_login_wall(
     if expected_html:
         # Normal authenticated pages share the Enphase branding and consent
         # scripts. Only actual login controls identify a login wall here.
-        return bool(
-            re.search(
-                r"<form\b[^>]*\baction\s*=\s*['\"][^'\"]*/login(?:[/'\"?])"
-                r"|<input\b[^>]*\btype\s*=\s*['\"]password['\"]",
-                preview,
-            )
-        )
+        if not body.lstrip("\ufeff \t\r\n\f").startswith("<"):
+            return False
+        parser = _LoginControlsParser()
+        parser.feed(body)
+        return parser.found
     markers = (
         "window.optanonwrapper",
         "var otlang",
@@ -441,11 +658,14 @@ def _is_hems_invalid_site_error(err: aiohttp.ClientResponseError) -> bool:
 
 
 def make_response_error(
-    response: aiohttp.ClientResponse, body_text: str | None
+    response: aiohttp.ClientResponse,
+    body_text: str | None,
+    *,
+    error_type: type[aiohttp.ClientResponseError] = aiohttp.ClientResponseError,
 ) -> aiohttp.ClientResponseError:
     """Preserve bounded backend status without retaining an unsafe response body."""
 
-    error = aiohttp.ClientResponseError(
+    error = error_type(
         response.request_info,
         response.history,
         status=response.status,

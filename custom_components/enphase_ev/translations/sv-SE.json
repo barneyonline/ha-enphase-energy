@@ -459,13 +459,13 @@
       "message": "Firmwareuppdateringar är endast rådgivande."
     },
     "grid_profile_installer_required": {
-      "message": "Styrning av nätprofil kräver installatörsåtkomst till Enphase Activation."
+      "message": "Enphase nekade behörighet att ändra nätprofilen."
     },
     "grid_profile_profile_invalid": {
       "message": "Den valda nätprofilen är inte tillgänglig för det här systemets land och region."
     },
     "grid_profile_gateway_required": {
-      "message": "För att använda nätprofilen krävs en Cloud Activation Gateway-post."
+      "message": "Ändring av nätprofilen kräver en verifierad gateway och en känd systemkonfiguration."
     },
     "grid_profile_apply_failed": {
       "message": "Det gick inte att använda nätprofilen."
@@ -476,6 +476,9 @@
     "grid_profile_region_invalid": {
       "message": "Den valda nätprofilregionen är inte tillgänglig."
     },
+    "grid_profile_session_expired": {
+      "message": "Enlighten-sessionen har gått ut eller avvisats. Öppna Autentisering, autentisera igen och försök sedan på nytt."
+    },
     "grid_profile_unavailable": {
       "message": "Nätprofilstyrning är inte tillgänglig."
     },
@@ -483,7 +486,7 @@
       "message": "Aktivera installatörskontroller för nätprofil i integrationsalternativen innan du använder den här åtgärden."
     },
     "export_limit_unavailable": {
-      "message": "Exportgränsen är inte tillgänglig. Installatörsåtkomst och en konfiguration som stöds med en enda gateway krävs."
+      "message": "Exportgränsen är inte tillgänglig."
     },
     "export_limit_invalid": {
       "message": "Ange hela watt från 0 till 100000."
@@ -723,8 +726,8 @@
         },
         "menu_option_descriptions": {
           "grid_toggle": "Konfigurera manuella kontroller för nätläge.",
-          "grid_profile": "Bläddra bland och tillämpa Activation-nätprofiler endast för installatörer.",
-          "export_limit": "Konfigurera systemets exportgränser."
+          "grid_profile": "Bläddra bland och tillämpa nätprofiler.",
+          "export_limit": "Ställ in eller inaktivera systemets exportgränser."
         }
       },
       "grid_toggle": {
@@ -762,7 +765,7 @@
       },
       "grid_profile_applied": {
         "title": "Nätprofiluppdatering accepterad",
-        "description": "Enphase har accepterat nätprofiluppdateringen för **{selected_profile}**.\n\nBegärt profil-ID: **{requested_profile_id}**\n\nMolnstatus: **{cloud_apply_status}**\n\nDet kan ta upp till **5 minuter** innan den nya profilen visas som aktuell medan molnet och Gateway slutför behandlingen. Sensorn Grid Profile uppdateras när Activation-posten rapporterar den nya aktuella profilen."
+        "description": "Enphase har accepterat nätprofiluppdateringen för **{selected_profile}**.\n\nBegärt profil-ID: **{requested_profile_id}**\n\nMolnstatus: **{cloud_apply_status}**\n\nUppdateringen väntar tills gatewayens status bekräftar den nya profilen. Nätprofilssensorn uppdateras efter bekräftelsen."
       },
       "grid_toggle_otp": {
         "title": "Bekräfta ändring av nätläge",
@@ -815,9 +818,9 @@
               "export_limit_controls_enabled": "Aktivera styrning av exportgränser"
             },
             "data_description": {
-              "grid_profile_controls_enabled": "Hämtar nätprofilmetadata som endast är tillgängliga för installatörer och aktiverar profilåtgärder. Inaktiverat som standard. Kräver installatörsåtkomst. Standard: Inaktiverat.",
+              "grid_profile_controls_enabled": "Bläddra bland och tillämpa nätprofiler. Standard: Inaktiverat.",
               "microinverter_power_enabled": "Aktiverar alla effektsensorer per mikroväxelriktare när installatörstelemetri är tillgänglig. Kräver installatörsåtkomst. Standard: Inaktiverat.",
-              "export_limit_controls_enabled": "Konfigurera systemets exportgränser. Kräver installatörsåtkomst. Standard: Inaktiverat."
+              "export_limit_controls_enabled": "Konfigurera systemets exportgränser. Standard: Inaktiverat."
             }
           }
         },
@@ -850,8 +853,8 @@
           "microinverter_lifetime_energy_enabled": "Aktiverar alla sensorer för livstidsenergi per mikroväxelriktare. Standard: Inaktiverat.",
           "microinverter_power_enabled": "Aktiverar alla effektsensorer per mikroväxelriktare när installatörstelemetri är tillgänglig. Kräver installatörsåtkomst. Standard: Inaktiverat.",
           "vpp_events_enabled": "Hämtar VPP/ELRP-scheman från Enphase och skapar endast händelseentiteter för anslutna anläggningar. Inaktiverat som standard. Standard: Inaktiverat.",
-          "grid_profile_controls_enabled": "Hämtar nätprofilmetadata som endast är tillgängliga för installatörer och aktiverar profilåtgärder. Inaktiverat som standard. Kräver installatörsåtkomst. Standard: Inaktiverat.",
-          "export_limit_controls_enabled": "Konfigurera systemets exportgränser. Kräver installatörsåtkomst. Standard: Inaktiverat."
+          "grid_profile_controls_enabled": "Bläddra bland och tillämpa nätprofiler. Standard: Inaktiverat.",
+          "export_limit_controls_enabled": "Konfigurera systemets exportgränser. Standard: Inaktiverat."
         }
       },
       "export_limit": {
@@ -892,7 +895,7 @@
       },
       "export_limit_readonly": {
         "title": "Exportgräns",
-        "description": "Exportgränsen är inte tillgänglig. Installatörsåtkomst och en konfiguration som stöds med en enda gateway krävs.\n\nAktuell inställning: **{current}**"
+        "description": "Exportgränsen kan inte ändras.\n\nAktuell inställning: **{current}**"
       },
       "export_limit_defaults": {
         "title": "Standardinställningar",
@@ -905,6 +908,7 @@
       }
     },
     "error": {
+      "control_change_pending": "En kontrolländring väntar på bekräftelse. Uppdatera dess status innan du skickar en ny ändring.",
       "serials_required": "Välj eller ange minst en laddare.",
       "backup_required": "Det rekommenderas starkt att skapa en fullständig säkerhetskopia innan du fortsätter.",
       "confirm_required": "Bekräfta att de valda källentitets-ID:na kommer att tilldelas om innan du fortsätter.",
@@ -913,12 +917,12 @@
       "envoy_entry_loaded": "Envoy-integrationen kunde inte avlastas tillfälligt för migreringen.",
       "incompatible_energy_total": "De valda entiteterna är inte kompatibla kumulativa energitotaler.",
       "grid_profile_unavailable": "Nätprofilstyrning är inte tillgänglig.",
-      "grid_profile_installer_required": "Nätprofilstyrning kräver installatörsåtkomst till Enphase Activation.",
+      "grid_profile_installer_required": "Enphase nekade behörighet att ändra nätprofilen.",
       "grid_profile_no_regions": "Inga nätprofilregioner är tillgängliga för platsens land.",
       "grid_profile_no_profiles": "Inga nätprofiler matchar valda filter.",
       "grid_profile_region_invalid": "Vald nätprofilregion är inte tillgänglig.",
       "grid_profile_profile_invalid": "Vald nätprofil är inte tillgänglig för platsens land och region.",
-      "grid_profile_gateway_required": "För att tillämpa nätprofil krävs en Gateway-post i molnets Activation-data.",
+      "grid_profile_gateway_required": "Ändring av nätprofilen kräver en verifierad gateway och en känd systemkonfiguration.",
       "grid_profile_apply_failed": "Det gick inte att tillämpa nätprofil.",
       "grid_mode_invalid": "Välj On Grid eller Off Grid.",
       "grid_mode_already_active": "Anläggningen är redan i det valda nätläget.",
@@ -929,8 +933,9 @@
       "grid_otp_invalid_format": "Engångskoden måste innehålla exakt fyra siffror.",
       "grid_otp_invalid": "Engångskoden är ogiltig eller har löpt ut.",
       "grid_envoy_serial_missing": "Gatewayen för den här anläggningen kunde inte fastställas.",
-      "export_limit_unavailable": "Exportgränsen är inte tillgänglig. Installatörsåtkomst och en konfiguration som stöds med en enda gateway krävs.",
+      "export_limit_unavailable": "Exportgränsen är inte tillgänglig.",
       "export_limit_invalid": "Ange hela watt från 0 till 100000.",
+      "grid_profile_selection_changed": "Konfigurationen har ändrats. Granska de uppdaterade inställningarna och bekräfta igen.",
       "export_limit_changed": "Konfigurationen har ändrats. Granska de uppdaterade inställningarna och bekräfta igen.",
       "export_limit_mismatch": "Enphases installatörsformulär stämmer inte överens med gatewayens inställningar. Uppdatera inställningarna och försök igen.",
       "export_limit_pending": "Väntar på bekräftelse av konfigurationen. Uppdatera status före en ny ändring.",
@@ -945,7 +950,7 @@
       "migration_no_targets": "Inga kompatibla Enphase Energy-sensorer är tillgängliga för migrering.",
       "migration_partial_failure": "Migreringen stoppade efter delvis slutförande.\n\nSlutförda mappningar:\n{completed_mappings}\n\nMisslyckades vid bearbetning av `{failed_entity_id}`: {failure_reason}\n\nÅterställ från säkerhetskopia om resultatet inte är acceptabelt.",
       "grid_profile_unavailable": "Nätprofilstyrning är inte tillgänglig.",
-      "grid_profile_installer_required": "Nätprofilstyrning kräver installatörsåtkomst till Enphase Activation.",
+      "grid_profile_installer_required": "Enphase nekade behörighet att ändra nätprofilen.",
       "grid_profile_no_regions": "Inga nätprofilregioner är tillgängliga för platsens land.",
       "grid_mode_unavailable": "Styrning av nätläge är inte tillgänglig för den här anläggningen.",
       "grid_mode_blocked": "Styrning av nätläge är för närvarande blockerad: {reasons}.",

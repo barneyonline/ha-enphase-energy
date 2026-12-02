@@ -28,7 +28,7 @@ from custom_components.enphase_ev.const import CONF_SITE_ID, CONF_SITE_ONLY, DOM
 from custom_components.enphase_ev.grid_profile_runtime import (
     SUPPORT_DENIED,
     SUPPORT_READ_ONLY,
-    SUPPORT_UNAVAILABLE,
+    SUPPORT_SESSION_EXPIRED,
 )
 from custom_components.enphase_ev.runtime_data import EnphaseRuntimeData
 from custom_components.enphase_ev.services import async_setup_services
@@ -492,7 +492,7 @@ def test_grid_mode_automation_blueprint_uses_config_entry_routing() -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("support_state", [SUPPORT_DENIED, SUPPORT_READ_ONLY])
-async def test_grid_profile_browse_services_require_installer_access(
+async def test_grid_profile_browse_services_use_catalog_despite_legacy_role(
     hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch, support_state: str
 ) -> None:
     handlers = _register_service_handlers(hass, monkeypatch)
@@ -501,6 +501,7 @@ async def test_grid_profile_browse_services_require_installer_access(
         support_state=support_state,
         async_refresh=AsyncMock(),
         async_load_profiles=AsyncMock(),
+        browse_dict=MagicMock(return_value={"profiles": []}),
     )
     coord = _fake_service_coordinator(site_id="grid-site", serials=set())
     coord.grid_profile_runtime = runtime
@@ -515,18 +516,17 @@ async def test_grid_profile_browse_services_require_installer_access(
     object.__setattr__(entry, "state", ConfigEntryState.LOADED)
 
     for service in ("browse_grid_profiles", "refresh_grid_profiles"):
-        with pytest.raises(ServiceValidationError) as err:
-            await handlers[(DOMAIN, service)](
-                SimpleNamespace(data={"site_id": "grid-site"})
-            )
-        assert err.value.translation_key == "grid_profile_installer_required"
+        result = await handlers[(DOMAIN, service)](
+            SimpleNamespace(data={"site_id": "grid-site"})
+        )
+        assert result == {"profiles": []}
 
     assert runtime.async_refresh.await_count == 2
     assert [awaited.kwargs for awaited in runtime.async_refresh.await_args_list] == [
         {"force": False, "load_profiles": False},
         {"force": True, "load_profiles": False},
     ]
-    runtime.async_load_profiles.assert_not_awaited()
+    assert runtime.async_load_profiles.await_count == 2
 
 
 @pytest.mark.asyncio
@@ -562,7 +562,7 @@ async def test_grid_profile_services_require_enabled_option(
 
 
 @pytest.mark.asyncio
-async def test_grid_profile_browse_services_recheck_access_after_catalog_load(
+async def test_grid_profile_browse_services_recheck_session_after_catalog_load(
     hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     handlers = _register_service_handlers(hass, monkeypatch)
@@ -572,12 +572,11 @@ async def test_grid_profile_browse_services_recheck_access_after_catalog_load(
         async_refresh=AsyncMock(),
     )
 
-    async def deny_catalog_access(**_kwargs: object) -> list[object]:
-        runtime.installer_access_confirmed = False
-        runtime.support_state = SUPPORT_DENIED
+    async def expire_catalog_session(**_kwargs: object) -> list[object]:
+        runtime.support_state = SUPPORT_SESSION_EXPIRED
         return []
 
-    runtime.async_load_profiles = AsyncMock(side_effect=deny_catalog_access)
+    runtime.async_load_profiles = AsyncMock(side_effect=expire_catalog_session)
     coord = _fake_service_coordinator(site_id="grid-site", serials=set())
     coord.grid_profile_runtime = runtime
     entry = MockConfigEntry(
@@ -591,24 +590,24 @@ async def test_grid_profile_browse_services_recheck_access_after_catalog_load(
     object.__setattr__(entry, "state", ConfigEntryState.LOADED)
 
     for service in ("browse_grid_profiles", "refresh_grid_profiles"):
-        runtime.installer_access_confirmed = True
+        runtime.support_state = SUPPORT_DENIED
         with pytest.raises(ServiceValidationError) as err:
             await handlers[(DOMAIN, service)](
                 SimpleNamespace(data={"site_id": "grid-site"})
             )
-        assert err.value.translation_key == "grid_profile_installer_required"
+        assert err.value.translation_key == "grid_profile_session_expired"
 
     assert runtime.async_load_profiles.await_count == 2
 
 
 @pytest.mark.asyncio
-async def test_grid_profile_services_report_activation_unavailable(
+async def test_grid_profile_services_report_expired_session(
     hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     handlers = _register_service_handlers(hass, monkeypatch)
     runtime = SimpleNamespace(
         installer_access_confirmed=False,
-        support_state=SUPPORT_UNAVAILABLE,
+        support_state=SUPPORT_SESSION_EXPIRED,
         async_refresh=AsyncMock(),
         async_load_profiles=AsyncMock(),
     )
@@ -634,7 +633,8 @@ async def test_grid_profile_services_report_activation_unavailable(
             data.update({"profile_id": "agf:test", "confirm": True})
         with pytest.raises(ServiceValidationError) as err:
             await handlers[(DOMAIN, service)](SimpleNamespace(data=data))
-        assert err.value.translation_key == "grid_profile_unavailable"
+        assert err.value.translation_key == "grid_profile_session_expired"
+    runtime.async_load_profiles.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -703,7 +703,8 @@ async def test_set_grid_profile_service_uses_metadata_only_preflight(
 ) -> None:
     handlers = _register_service_handlers(hass, monkeypatch)
     runtime = SimpleNamespace(
-        installer_access_confirmed=True,
+        installer_access_confirmed=False,
+        support_state=SUPPORT_READ_ONLY,
         async_refresh=AsyncMock(),
         async_load_profiles=AsyncMock(),
         profile_for_id=MagicMock(return_value=object() if known_profile else None),

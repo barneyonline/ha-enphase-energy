@@ -10,6 +10,8 @@ from datetime import timezone as _tz
 from .labels import friendly_status_text, status_label
 from .runtime_helpers import coerce_optional_text as coerce_optional_text
 
+ENVOY_SERIAL_KEYS = ("serial_number", "serialNumber", "serial", "device_sn", "sn")
+
 
 def coerce_optional_float(value: object) -> float | None:
     if value is None:
@@ -49,6 +51,13 @@ def type_member_text(member: dict[str, object] | None, *keys: str) -> str | None
         if text:
             return text
     return None
+
+
+def envoy_serial_claims(member: dict[str, object]) -> set[str]:
+    """Collect distinct serial claims from a Dashboard inventory member."""
+    return {
+        serial for key in ENVOY_SERIAL_KEYS if (serial := type_member_text(member, key))
+    }
 
 
 def heatpump_member_device_type(member: dict[str, object] | None) -> str | None:

@@ -56,6 +56,8 @@ from .entity_cleanup import (
     iter_device_registry_entries,
     iter_entity_registry_entries,
 )
+from .export_limit_runtime import clear_export_limit_entry_access
+from .grid_profile_runtime import clear_grid_profile_entry_writes
 from .log_redaction import redact_site_id, redact_text
 from .runtime_data import EnphaseConfigEntry, EnphaseRuntimeData, get_runtime_data
 from .reload_snapshot import ReloadSnapshot
@@ -488,7 +490,7 @@ async def _async_setup_entry_impl(
             hass,
             auto_cleanup=True,
             cookie_jar=aiohttp.DummyCookieJar(),
-            trace_configs=[guarded_write_trace()],
+            trace_configs=[guarded_read_trace(), guarded_write_trace()],
         )
         sessions.callback(cookie_header_session.detach)
         coord = EnphaseCoordinator(
@@ -820,7 +822,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: EnphaseConfigEntry) -> b
 
 
 async def async_remove_entry(hass: HomeAssistant, entry: EnphaseConfigEntry) -> None:
-    """Clean up legacy Repairs only when the config entry is removed."""
+    """Clean up retained control state and Repairs on entry removal."""
+    clear_export_limit_entry_access(hass, entry.entry_id)
+    clear_grid_profile_entry_writes(hass, entry.entry_id)
     async_remove_entry_issues(hass, entry)
 
 

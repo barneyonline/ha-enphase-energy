@@ -57,5 +57,7 @@ def retry_after_delay(
                 or current.headers.get("retry-after"),
                 now=now,
             )
+        if isinstance(retry_after := getattr(current, "retry_after", None), str):
+            return retry_after_seconds(retry_after, now=now)
         current = current.__cause__
     return None

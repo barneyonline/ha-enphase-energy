@@ -459,13 +459,13 @@
       "message": "Actualizările de firmware sunt doar informative."
     },
     "grid_profile_installer_required": {
-      "message": "Controlul profilului de rețea necesită acces de instalator la Enphase Activation."
+      "message": "Enphase a refuzat permisiunea de a modifica profilul rețelei."
     },
     "grid_profile_profile_invalid": {
       "message": "Profilul de rețea selectat nu este disponibil pentru țara și regiunea acestei locații."
     },
     "grid_profile_gateway_required": {
-      "message": "Aplicarea profilului de rețea necesită o înregistrare Gateway Cloud Activation."
+      "message": "Modificarea profilului de rețea necesită un gateway verificat și o configurație de sistem cunoscută."
     },
     "grid_profile_apply_failed": {
       "message": "Aplicarea profilului de rețea a eșuat."
@@ -476,6 +476,9 @@
     "grid_profile_region_invalid": {
       "message": "Regiunea selectată a profilului de rețea nu este disponibilă."
     },
+    "grid_profile_session_expired": {
+      "message": "Sesiunea Enlighten a expirat sau a fost respinsă. Deschideți Autentificare, autentificați-vă din nou și reîncercați."
+    },
     "grid_profile_unavailable": {
       "message": "Controlul profilului de rețea nu este disponibil."
     },
@@ -483,7 +486,7 @@
       "message": "Activează comenzile profilului de rețea pentru instalator în opțiunile integrării înainte de a utiliza această acțiune."
     },
     "export_limit_unavailable": {
-      "message": "Limita de injecție nu este disponibilă. Sunt necesare acces de instalator și o configurație acceptată cu un singur gateway."
+      "message": "Limita de injecție nu este disponibilă."
     },
     "export_limit_invalid": {
       "message": "Introduceți wați întregi între 0 și 100000."
@@ -723,8 +726,8 @@
         },
         "menu_option_descriptions": {
           "grid_toggle": "Configurează comenzile manuale pentru modul de rețea.",
-          "grid_profile": "Răsfoiește și aplică profiluri de rețea Activation disponibile doar pentru instalatori.",
-          "export_limit": "Configurați limitele de injecție ale sistemului."
+          "grid_profile": "Răsfoiți și aplicați profiluri de rețea.",
+          "export_limit": "Setați sau dezactivați limitele de injectare în rețea pentru sistem."
         }
       },
       "grid_toggle": {
@@ -762,7 +765,7 @@
       },
       "grid_profile_applied": {
         "title": "Actualizarea profilului de rețea a fost acceptată",
-        "description": "Enphase a acceptat actualizarea profilului de rețea pentru **{selected_profile}**.\n\nID profil solicitat: **{requested_profile_id}**\n\nStare cloud: **{cloud_apply_status}**\n\nPoate dura până la **5 minute** până când noul profil apare ca profil curent, în timp ce cloudul și Gateway finalizează procesarea. Senzorul Grid Profile se va actualiza după ce înregistrarea Activation raportează noul profil curent."
+        "description": "Enphase a acceptat actualizarea profilului de rețea pentru **{selected_profile}**.\n\nID profil solicitat: **{requested_profile_id}**\n\nStare cloud: **{cloud_apply_status}**\n\nActualizarea rămâne în așteptare până când starea gateway-ului confirmă noul profil. Senzorul profilului de rețea se actualizează după confirmare."
       },
       "grid_toggle_otp": {
         "title": "Confirmați schimbarea modului de rețea",
@@ -815,9 +818,9 @@
               "export_limit_controls_enabled": "Activați comenzile pentru limita de injecție"
             },
             "data_description": {
-              "grid_profile_controls_enabled": "Preia metadatele profilului de rețea disponibile numai instalatorului și activează acțiunile profilului. Dezactivat implicit. Necesită acces de instalator. Implicit: Dezactivat.",
+              "grid_profile_controls_enabled": "Răsfoiți și aplicați profiluri de rețea. Implicit: Dezactivat.",
               "microinverter_power_enabled": "Activează toți senzorii de putere pentru fiecare microinvertor când telemetria instalatorului este disponibilă. Necesită acces de instalator. Implicit: Dezactivat.",
-              "export_limit_controls_enabled": "Configurați limitele de injecție ale sistemului. Necesită acces de instalator. Implicit: Dezactivat."
+              "export_limit_controls_enabled": "Configurați limitele de injecție ale sistemului. Implicit: Dezactivat."
             }
           }
         },
@@ -850,8 +853,8 @@
           "microinverter_lifetime_energy_enabled": "Activează toți senzorii de energie totală pentru fiecare microinvertor. Implicit: Dezactivat.",
           "microinverter_power_enabled": "Activează toți senzorii de putere pentru fiecare microinvertor când telemetria instalatorului este disponibilă. Necesită acces de instalator. Implicit: Dezactivat.",
           "vpp_events_enabled": "Preia programările VPP/ELRP de la Enphase și creează entități de eveniment numai pentru locațiile înscrise. Dezactivat în mod implicit. Implicit: Dezactivat.",
-          "grid_profile_controls_enabled": "Preia metadatele profilului de rețea disponibile numai instalatorului și activează acțiunile profilului. Dezactivat implicit. Necesită acces de instalator. Implicit: Dezactivat.",
-          "export_limit_controls_enabled": "Configurați limitele de injecție ale sistemului. Necesită acces de instalator. Implicit: Dezactivat."
+          "grid_profile_controls_enabled": "Răsfoiți și aplicați profiluri de rețea. Implicit: Dezactivat.",
+          "export_limit_controls_enabled": "Configurați limitele de injecție ale sistemului. Implicit: Dezactivat."
         }
       },
       "export_limit": {
@@ -892,7 +895,7 @@
       },
       "export_limit_readonly": {
         "title": "Limită de injecție",
-        "description": "Limita de injecție nu este disponibilă. Sunt necesare acces de instalator și o configurație acceptată cu un singur gateway.\n\nSetare actuală: **{current}**"
+        "description": "Limita de injecție nu poate fi modificată.\n\nSetare actuală: **{current}**"
       },
       "export_limit_defaults": {
         "title": "Setări implicite",
@@ -905,6 +908,7 @@
       }
     },
     "error": {
+      "control_change_pending": "O modificare a comenzii așteaptă confirmarea. Actualizați starea înainte de a trimite altă modificare.",
       "serials_required": "Selectați sau introduceți cel puțin un încărcător.",
       "backup_required": "Este recomandat insistent să creați un backup complet înainte de a continua.",
       "confirm_required": "Confirmați că ID-urile entităților sursă selectate vor fi realocate înainte de a continua.",
@@ -913,12 +917,12 @@
       "envoy_entry_loaded": "Integrarea Envoy nu a putut fi descărcată temporar pentru migrare.",
       "incompatible_energy_total": "Entitățile selectate nu sunt totaluri cumulative de energie compatibile.",
       "grid_profile_unavailable": "Controlul profilului de rețea nu este disponibil.",
-      "grid_profile_installer_required": "Controlul profilului de rețea necesită acces de instalator la Enphase Activation.",
+      "grid_profile_installer_required": "Enphase a refuzat permisiunea de a modifica profilul rețelei.",
       "grid_profile_no_regions": "Nu există regiuni de profil de rețea disponibile pentru țara acestui amplasament.",
       "grid_profile_no_profiles": "Niciun profil de rețea nu corespunde filtrelor selectate.",
       "grid_profile_region_invalid": "Regiunea profilului de rețea selectată nu este disponibilă.",
       "grid_profile_profile_invalid": "Profilul de rețea selectat nu este disponibil pentru țara și regiunea acestui amplasament.",
-      "grid_profile_gateway_required": "Aplicarea profilului de rețea necesită o înregistrare Gateway din Activation în cloud.",
+      "grid_profile_gateway_required": "Modificarea profilului de rețea necesită un gateway verificat și o configurație de sistem cunoscută.",
       "grid_profile_apply_failed": "Aplicarea profilului de rețea a eșuat.",
       "grid_mode_invalid": "Selectați On Grid sau Off Grid.",
       "grid_mode_already_active": "Instalația este deja în modul de rețea selectat.",
@@ -929,8 +933,9 @@
       "grid_otp_invalid_format": "Codul unic trebuie să conțină exact patru cifre.",
       "grid_otp_invalid": "Codul unic este invalid sau a expirat.",
       "grid_envoy_serial_missing": "Gateway-ul pentru această instalație nu a putut fi determinat.",
-      "export_limit_unavailable": "Limita de injecție nu este disponibilă. Sunt necesare acces de instalator și o configurație acceptată cu un singur gateway.",
+      "export_limit_unavailable": "Limita de injecție nu este disponibilă.",
       "export_limit_invalid": "Introduceți wați întregi între 0 și 100000.",
+      "grid_profile_selection_changed": "Configurația s-a schimbat. Verificați setările actualizate și confirmați din nou.",
       "export_limit_changed": "Configurația s-a schimbat. Verificați setările actualizate și confirmați din nou.",
       "export_limit_mismatch": "Formularul de instalare Enphase nu corespunde setărilor gateway-ului. Reîmprospătați setările și încercați din nou.",
       "export_limit_pending": "Se așteaptă confirmarea configurației. Actualizați starea înainte de altă modificare.",
@@ -945,7 +950,7 @@
       "migration_no_targets": "Nu există senzori Enphase Energy compatibili disponibili pentru migrare.",
       "migration_partial_failure": "Migrarea s-a oprit după finalizare parțială.\n\nMapări finalizate:\n{completed_mappings}\n\nEroare la procesarea `{failed_entity_id}`: {failure_reason}\n\nRestaurați din backup dacă rezultatul nu este acceptabil.",
       "grid_profile_unavailable": "Controlul profilului de rețea nu este disponibil.",
-      "grid_profile_installer_required": "Controlul profilului de rețea necesită acces de instalator la Enphase Activation.",
+      "grid_profile_installer_required": "Enphase a refuzat permisiunea de a modifica profilul rețelei.",
       "grid_profile_no_regions": "Nu există regiuni de profil de rețea disponibile pentru țara acestui amplasament.",
       "grid_mode_unavailable": "Controlul modului de rețea nu este disponibil pentru această instalație.",
       "grid_mode_blocked": "Controlul modului de rețea este blocat în prezent: {reasons}.",

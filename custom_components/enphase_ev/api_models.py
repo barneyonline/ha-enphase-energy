@@ -42,3 +42,10 @@ class TextResponse:
     url: str
     headers: HeaderMap
     location: str | None = None
+
+
+@dataclass(slots=True, frozen=True)
+class GridProfileApplyAcknowledgement:
+    """An accepted Grid Profile write that requests deferred readback."""
+
+    retry_after_s: float

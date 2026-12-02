@@ -16,7 +16,7 @@ from .device_types import (
     type_identifier,
 )
 from .inventory_runtime import InventoryRuntime
-from .parsing_helpers import type_member_text
+from .parsing_helpers import ENVOY_SERIAL_KEYS, envoy_serial_claims, type_member_text
 
 if TYPE_CHECKING:  # pragma: no cover
     from .coordinator import EnphaseCoordinator
@@ -375,14 +375,17 @@ class InventoryView:
 
     @staticmethod
     def _envoy_member_serial(member: dict[str, object]) -> str | None:
-        return InventoryView._type_member_text(
-            member,
-            "serial_number",
-            "serialNumber",
-            "serial",
-            "device_sn",
-            "sn",
-        )
+        return InventoryView._type_member_text(member, *ENVOY_SERIAL_KEYS)
+
+    def _has_unambiguous_gateway(
+        self, members: list[dict[str, object]], serial: str
+    ) -> bool:
+        matching_claims = [
+            claims
+            for member in members
+            if serial in (claims := envoy_serial_claims(member))
+        ]
+        return matching_claims == [{serial}]
 
     def _envoy_system_controller_member(self) -> dict[str, object] | None:
         for member in self._type_bucket_members("envoy"):
@@ -390,7 +393,9 @@ class InventoryView:
                 return member
         return None
 
-    def _envoy_member_looks_like_gateway(self, member: dict[str, object]) -> bool:
+    def _envoy_member_looks_like_gateway(
+        self, member: dict[str, object], *, use_phase_map: bool = True
+    ) -> bool:
         if self._envoy_member_kind(member) in (
             "production",
             "consumption",
@@ -403,7 +408,7 @@ class InventoryView:
             "gateway_phase_map_for_serial",
             None,
         )
-        if serial and callable(phase_map_for_serial):
+        if use_phase_map and serial and callable(phase_map_for_serial):
             if phase_map_for_serial(serial) is not None:
                 return True
         if any(
@@ -421,12 +426,19 @@ class InventoryView:
         name = (self._type_member_text(member, "name") or "").lower()
         return "gateway" in name
 
-    def _envoy_primary_gateway_member(self) -> dict[str, object] | None:
-        members = [
+    def _envoy_gateway_candidates(
+        self, *, use_phase_map: bool = True
+    ) -> list[dict[str, object]]:
+        return [
             member
             for member in self._type_bucket_members("envoy")
-            if self._envoy_member_looks_like_gateway(member)
+            if self._envoy_member_looks_like_gateway(
+                member, use_phase_map=use_phase_map
+            )
         ]
+
+    def _envoy_primary_gateway_member(self) -> dict[str, object] | None:
+        members = self._envoy_gateway_candidates()
         preferred_serial_getter = getattr(
             self.coordinator.inventory_runtime,
             "gateway_phase_map_preferred_serial",
@@ -439,9 +451,7 @@ class InventoryView:
             for member in members:
                 if self._envoy_member_serial(member) == preferred_serial:
                     return member
-        if members:
-            return members[0]
-        return None
+        return next(iter(members), None)
 
     def primary_gateway_serial(self) -> str | None:
         """Return the phase-map-preferred active gateway serial."""
@@ -450,6 +460,60 @@ class InventoryView:
         if member is None:
             return None
         return self._envoy_member_serial(member)
+
+    def verified_primary_gateway_identity(
+        self, *, use_phase_map: bool = True
+    ) -> tuple[str | None, bool]:
+        """Identify a preferred or sole gateway and flag unresolved inventory."""
+        runtime = self.coordinator.inventory_runtime
+        if runtime.gateway_inventory_empty:
+            return None, True
+        if not runtime.gateway_inventory_ready:
+            return None, bool(runtime.unverified_gateway_serials)
+        members = self._envoy_gateway_candidates(use_phase_map=use_phase_map)
+        preferred, ambiguous = (
+            runtime.gateway_phase_map_explicit_preference()
+            if use_phase_map
+            else (None, False)
+        )
+        unsafe = runtime.unverified_gateway_serials
+        if ambiguous:
+            return None, True
+        if preferred is not None:
+            return (
+                (preferred, False)
+                if preferred not in unsafe
+                and self._has_unambiguous_gateway(members, preferred)
+                else (None, True)
+            )
+        claims = envoy_serial_claims(members[0]) if len(members) == 1 else set()
+        serial = next(iter(claims)) if len(claims) == 1 else None
+        if serial in unsafe:
+            return None, True
+        return serial, serial is None
+
+    def verified_primary_fallback_gateway_identity(self) -> tuple[str | None, bool]:
+        """Use current dashboard topology when legacy Grid Profile metadata fails."""
+        runtime = self.coordinator.inventory_runtime
+        if runtime.gateway_inventory_expired:
+            return None, True
+        return self.verified_primary_gateway_identity(
+            use_phase_map=not runtime.gateway_phase_map_expired
+        )
+
+    def verified_gateway_identity(self, serial: str) -> tuple[str | None, bool]:
+        """Identify an explicitly selected active gateway or flag a mismatch."""
+        runtime = self.coordinator.inventory_runtime
+        if (
+            runtime.gateway_inventory_empty
+            or serial in runtime.unverified_gateway_serials
+        ):
+            return None, True
+        if not runtime.gateway_inventory_ready:
+            return None, False
+        if self._has_unambiguous_gateway(self._envoy_gateway_candidates(), serial):
+            return serial, False
+        return None, True
 
     def _envoy_preferred_member(self) -> dict[str, object] | None:
         gateway = self._envoy_primary_gateway_member()

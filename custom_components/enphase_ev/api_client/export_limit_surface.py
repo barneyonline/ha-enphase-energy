@@ -5,15 +5,20 @@ from __future__ import annotations
 from collections.abc import Callable
 from html.parser import HTMLParser
 from typing import TYPE_CHECKING, Any
-from urllib.parse import urlencode, urljoin, urlsplit
+from urllib.parse import urlencode, urljoin
+
+import aiohttp
 
 from ..const import BASE_URL
 from .common import authorize_write_headers, guarded_write_trace
-from .errors import ActivationSessionExpired, Unauthorized
+from .errors import ActivationSessionExpired, Unauthorized, make_response_error
+from .request_surface import is_login_redirect
 
 if TYPE_CHECKING:
     from ..api import EnphaseEVClient
 
+
+_RETRY_RESPONSE_STATUSES = (429, *range(500, 600))
 
 authorize_export_limit_headers = authorize_write_headers
 export_limit_write_trace = guarded_write_trace
@@ -26,8 +31,13 @@ class InvalidExportLimitForm(ValueError):
 class _FormParser(HTMLParser):
     """Collect successful controls without flattening repeated field names."""
 
+    _FOREIGN_ROOTS = frozenset({"math", "svg"})
+    _FORM_ASSOCIATED_TAGS = frozenset(
+        {"button", "fieldset", "input", "object", "output", "select", "textarea"}
+    )
+
     def __init__(self, action: str) -> None:
-        super().__init__(convert_charrefs=True)
+        super().__init__(scripting=True)
         self.action = action
         self.matches = 0
         self.inside = False
@@ -40,14 +50,40 @@ class _FormParser(HTMLParser):
         self.options: list[tuple[str, bool, bool]] = []
         self.option: dict[str, str | None] | None = None
         self.invalid = False
+        self._form_open = False
+        self.form_id: str | None = None
+        self.explicit_owners: set[str] = set()
+        self._inactive_elements: list[str] = []
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag == "template" or tag in self._FOREIGN_ROOTS:
+            self._inactive_elements.append(tag)
+        if "template" in self._inactive_elements:
+            return
         attr = dict(attrs)
+        if tag in self._FORM_ASSOCIATED_TAGS and (owner := attr.get("form")):
+            self.explicit_owners.add(owner)
+        if self._inactive_elements:
+            if self.inside:
+                # Foreign content can re-enter HTML and introduce successful controls.
+                self.invalid |= tag == "form" or tag in self._FORM_ASSOCIATED_TAGS
+            return
+        if tag == "select" and not self.inside:
+            self._inactive_elements.append(tag)
+            return
         if tag == "form":
-            self.invalid |= self.inside
-            self.inside = urljoin(BASE_URL, attr.get("action") or "") == self.action
+            try:
+                matches = urljoin(BASE_URL, attr.get("action") or "") == self.action
+            except ValueError as err:
+                raise InvalidExportLimitForm("Export Limit form unavailable") from err
+            if self._form_open:
+                self.invalid |= self.inside or matches
+                return
+            self._form_open = True
+            self.inside = matches
             if self.inside:
                 self.matches += 1
+                self.form_id = attr.get("id")
             return
         if not self.inside:
             return
@@ -98,13 +134,30 @@ class _FormParser(HTMLParser):
         elif tag == "optgroup" and disabled:
             self.invalid = True
 
+    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        # In HTML the trailing slash does not close non-void HTML elements.
+        if tag in self._FOREIGN_ROOTS:
+            return
+        self.handle_starttag(tag, attrs)
+        if tag in self.RCDATA_CONTENT_ELEMENTS:
+            self.set_cdata_mode(tag, escapable=True)
+        elif tag in self.CDATA_CONTENT_ELEMENTS or tag in {"noscript", "plaintext"}:
+            self.set_cdata_mode(tag)
+
     def handle_data(self, data: str) -> None:
-        if self.textarea is not None or self.option is not None:
+        if not self._inactive_elements and (
+            self.textarea is not None or self.option is not None
+        ):
             self.text += data
 
     def handle_endtag(self, tag: str) -> None:
+        if self._inactive_elements:
+            if tag == self._inactive_elements[-1]:
+                self._inactive_elements.pop()
+            return
         if tag == "form":
             self.invalid |= self.textarea is not None or self.select is not None
+            self._form_open = False
             self.inside = False
         elif tag == "textarea" and self.textarea is not None:
             self.fields.append((self.textarea, self.text))
@@ -188,19 +241,54 @@ def parse_form(html: str, site_id: str) -> list[tuple[str, str]]:
     parser = _FormParser(f"{BASE_URL}/site_pel_settings/{site_id}")
     parser.feed(html)
     fields = parser.fields
-    if parser.matches != 1 or parser.inside or parser.invalid:
+    if (
+        parser.matches != 1
+        or parser.inside
+        or parser.invalid
+        or parser.form_id in parser.explicit_owners
+    ):
         raise InvalidExportLimitForm("Export Limit form unavailable")
     _required_fields(fields)
     return fields
 
 
+async def _reject_settings_retry_response(response: aiohttp.ClientResponse) -> None:
+    if response.status in _RETRY_RESPONSE_STATUSES:
+        raise make_response_error(response, None)
+
+
 async def read_settings(client: EnphaseEVClient) -> object:
     """Read settings using the authenticated Enlighten session."""
+    try:
+        return await client._json(
+            "POST",
+            f"{BASE_URL}/service/site-device/api/v1/{client._site}/site-device-settings",
+            json={},
+            headers=client._system_dashboard_headers,
+            check_forbidden_login=True,
+            raise_for_status=_reject_settings_retry_response,
+        )
+    except Unauthorized as err:
+        raise ActivationSessionExpired("PEL session rejected") from err
+
+
+async def read_summary(client: EnphaseEVClient) -> object:
+    """Read the portal's site-level PEL summary for diagnostics."""
     return await client._json(
-        "POST",
-        f"{BASE_URL}/service/site-device/api/v1/{client._site}/site-device-settings",
-        json={},
-        headers=client._system_dashboard_headers,
+        "GET",
+        f"{BASE_URL}/app-api/{client._site}/get_pel_details",
+        headers={
+            "Authorization": None,
+            "e-auth-token": None,
+            "X-CSRF-Token": None,
+            "X-Requested-With": None,
+        },
+        allow_redirects=False,
+        allow_reauth=False,
+        use_cookie_header_only=True,
+        mark_payload_success=False,
+        log_invalid_payload=False,
+        sensitive_response=True,
     )
 
 
@@ -217,11 +305,14 @@ async def read_form(client: EnphaseEVClient) -> list[tuple[str, str]]:
             allow_redirects=False,
             use_cookie_header_only=True,
             mark_payload_success=False,
+            check_forbidden_login=True,
+            reject_statuses_from_headers=_RETRY_RESPONSE_STATUSES,
+            raise_on_retry_after=True,
         )
     except Unauthorized as err:
         raise ActivationSessionExpired("PEL session rejected") from err
 
-    if response.location and urlsplit(response.location).path.startswith("/login"):
+    if is_login_redirect(response.status, response.location, BASE_URL):
         raise ActivationSessionExpired("PEL form redirected to login")
     if response.status != 200:
         raise InvalidExportLimitForm("Export Limit form unavailable")
@@ -271,7 +362,9 @@ async def write_settings(
             allow_redirects=False,
             allow_reauth=False,
             allow_replay=False,
-            reject_statuses_from_headers=(400, 403, 422),
+            check_forbidden_login=True,
+            reject_statuses_from_headers=range(400, 600),
+            raise_on_retry_after=True,
             use_cookie_header_only=True,
             mark_payload_success=False,
             **request_options,
@@ -279,5 +372,5 @@ async def write_settings(
     except Unauthorized as err:
         raise ActivationSessionExpired("PEL session rejected") from err
 
-    if response.location and urlsplit(response.location).path.startswith("/login"):
+    if is_login_redirect(response.status, response.location, BASE_URL):
         raise ActivationSessionExpired("PEL form redirected to login")

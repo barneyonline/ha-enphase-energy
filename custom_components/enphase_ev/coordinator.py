@@ -172,8 +172,9 @@ from .evse_runtime import (
 from .evse_power import build_evse_power_snapshot
 from .export_limit_runtime import ExportLimitRuntime
 from .grid_profile_runtime import (
+    ACTIVATION_GRID_PROFILE_CATALOG_FAMILY,
     ACTIVATION_GRID_PROFILE_FAMILY,
-    SUPPORT_UNKNOWN,
+    ACTIVATION_GRID_PROFILE_RECORD_FAMILY,
     GridProfileRuntime,
 )
 from .heatpump_runtime import HeatpumpRuntime
@@ -1722,6 +1723,12 @@ class EnphaseCoordinator(
         )
         if not grid_profile_enabled or not grid_profile_was_enabled:
             self._endpoint_family_health.pop(ACTIVATION_GRID_PROFILE_FAMILY, None)
+            self._endpoint_family_health.pop(
+                ACTIVATION_GRID_PROFILE_RECORD_FAMILY, None
+            )
+            self._endpoint_family_health.pop(
+                ACTIVATION_GRID_PROFILE_CATALOG_FAMILY, None
+            )
         if not grid_profile_enabled:
             metadata_task = self._grid_profile_metadata_task
             if metadata_task is not None and not metadata_task.done():
@@ -2035,6 +2042,12 @@ class EnphaseCoordinator(
         retry_after_delay = self._retry_after_delay(err)
         if retry_after_delay is not None:
             delay = max(delay, retry_after_delay)
+        if (
+            policy.preserve_failure_cooldown
+            and health.cooldown_active
+            and health.next_retry_mono is not None
+        ):
+            delay = max(delay, health.next_retry_mono - now_mono)
         if policy.suppress_after_failures is not None and (
             health.consecutive_failures >= int(policy.suppress_after_failures)
         ):
@@ -2737,6 +2750,11 @@ class EnphaseCoordinator(
         return mode, source
 
     def startup_migrations_ready(self) -> bool:
+        return self.device_inventory_ready
+
+    @property
+    def device_inventory_ready(self) -> bool:
+        """Return whether the device inventory has been acquired."""
         return bool(getattr(self, "_devices_inventory_ready", False))
 
     def _publish_internal_state_update(self) -> None:
@@ -3964,7 +3982,16 @@ class EnphaseCoordinator(
                 )
                 stack.enter_context(request_metrics_scope("grid_profile_metadata"))
                 stack.enter_context(enlighten_optional_read_scope())
-                await refresh(force=force, load_profiles=True)
+                if (
+                    isinstance(runtime, GridProfileRuntime)
+                    and runtime.pending_profile_id is not None
+                ):
+                    if self.endpoint_family_should_run(
+                        ACTIVATION_GRID_PROFILE_FAMILY, force=force
+                    ):
+                        await runtime.async_refresh_device_status(force=force)
+                else:
+                    await refresh(force=force, load_profiles=True)
         except TimeoutError:
             _LOGGER.debug(
                 "Stopped optional grid-profile metadata refresh for site %s after %.1f seconds",
@@ -3986,7 +4013,7 @@ class EnphaseCoordinator(
         if context.first_refresh or not self.grid_profile_controls_enabled:
             return
         runtime = self.grid_profile_runtime
-        if getattr(runtime, "support_state", SUPPORT_UNKNOWN) == SUPPORT_UNKNOWN:
+        if not getattr(runtime, "metadata_refresh_ready", False):
             return
         task = self._grid_profile_metadata_task
         if task is not None and not task.done():

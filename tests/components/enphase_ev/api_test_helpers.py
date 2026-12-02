@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import inspect
 import json
+from io import BytesIO
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -36,11 +37,27 @@ def make_cre(status: int, message: str = "error") -> aiohttp.ClientResponseError
     )
 
 
+class ResponseContent:
+    """Serve test response bytes through the stream reader interface."""
+
+    def __init__(self, text: str) -> None:
+        body = text.encode()
+        self._body = BytesIO(body)
+        self._size = len(body)
+
+    async def read(self, size: int) -> bytes:
+        return self._body.read(size)
+
+    def at_eof(self) -> bool:
+        return self._body.tell() == self._size
+
+
 class FakeResponse:
     def __init__(self, *, status: int, json_body: object, text_body: str = "") -> None:
         self.status = status
         self._json_body = json_body
         self._text_body = text_body
+        self.content = ResponseContent(text_body if isinstance(text_body, str) else "")
         self.request_info = SimpleNamespace(real_url="https://example.test/path")
         self.url = URL("https://example.test/path")
         self.history: tuple = ()

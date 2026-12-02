@@ -44,12 +44,9 @@ def test_sparse_activation_records_and_optional_settings() -> None:
     runtime = GridProfileRuntime(_FakeCoordinator(client))
     assert runtime._find_country_code([{}]) is None
     assert runtime._find_region_code([{}]) is None
-    assert (
-        runtime._envoy_serial_from_record(
-            {"envoyCombiner": {"empty": [" "], "missing": None, "valid": ["GW"]}}
-        )
-        == "GW"
-    )
+    assert runtime._envoy_serials_from_record(
+        {"envoyCombiner": {"empty": [" "], "missing": None, "valid": ["GW"]}}
+    ) == {"GW"}
     runtime._parse_activation_devices([{}])
     assert not runtime.gateway_targets
     client.activation_settings_grid_profiles = lambda: None

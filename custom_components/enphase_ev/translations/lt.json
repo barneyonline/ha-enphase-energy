@@ -459,13 +459,13 @@
       "message": "Programinės aparatinės įrangos naujiniai yra tik informaciniai."
     },
     "grid_profile_installer_required": {
-      "message": "Tinklo profilio valdymui reikalinga Enphase Activation montuotojo prieiga."
+      "message": "„Enphase“ nesuteikė leidimo pakeisti tinklo profilio."
     },
     "grid_profile_profile_invalid": {
       "message": "Pasirinktas tinklo profilis nepasiekiamas šios vietos šalyje ir regione."
     },
     "grid_profile_gateway_required": {
-      "message": "Norint taikyti tinklo profilį, reikalingas Cloud Activation Gateway įrašas."
+      "message": "Norint pakeisti tinklo profilį, reikia patvirtinto šliuzo ir žinomos sistemos konfigūracijos."
     },
     "grid_profile_apply_failed": {
       "message": "Nepavyko pritaikyti tinklo profilio."
@@ -476,6 +476,9 @@
     "grid_profile_region_invalid": {
       "message": "Pasirinktas tinklo profilio regionas nepasiekiamas."
     },
+    "grid_profile_session_expired": {
+      "message": "Enlighten seansas baigėsi arba buvo atmestas. Atidarykite Autentifikavimas, autentifikuokitės iš naujo ir bandykite dar kartą."
+    },
     "grid_profile_unavailable": {
       "message": "Tinklo profilio valdymas nepasiekiamas."
     },
@@ -483,7 +486,7 @@
       "message": "Prieš naudodami šį veiksmą integracijos parinktyse įjunkite montuotojo tinklo profilio valdiklius."
     },
     "export_limit_unavailable": {
-      "message": "Eksporto riba nepasiekiama. Reikalinga montuotojo prieiga ir palaikoma konfigūracija su vienu šliuzu."
+      "message": "Eksporto riba nepasiekiama."
     },
     "export_limit_invalid": {
       "message": "Įveskite sveikąjį vatų skaičių nuo 0 iki 100000."
@@ -723,8 +726,8 @@
         },
         "menu_option_descriptions": {
           "grid_toggle": "Konfigūruoti rankinius tinklo režimo valdiklius.",
-          "grid_profile": "Naršykite ir taikykite tik diegėjams skirtus Activation tinklo profilius.",
-          "export_limit": "Konfigūruokite sistemos eksporto ribas."
+          "grid_profile": "Naršykite ir taikykite tinklo profilius.",
+          "export_limit": "Nustatyti arba išjungti sistemos energijos tiekimo į tinklą apribojimus."
         }
       },
       "grid_toggle": {
@@ -762,7 +765,7 @@
       },
       "grid_profile_applied": {
         "title": "Tinklo profilio naujinimas priimtas",
-        "description": "Enphase priėmė tinklo profilio naujinimą profiliui **{selected_profile}**.\n\nPrašomo profilio ID: **{requested_profile_id}**\n\nDebesies būsena: **{cloud_apply_status}**\n\nGali praeiti iki **5 minučių**, kol naujas profilis bus rodomas kaip dabartinis, kol debesis ir Gateway baigs apdorojimą. Grid Profile jutiklis bus atnaujintas, kai Activation įrašas praneš apie naują dabartinį profilį."
+        "description": "Enphase priėmė tinklo profilio naujinimą profiliui **{selected_profile}**.\n\nPrašomo profilio ID: **{requested_profile_id}**\n\nDebesies būsena: **{cloud_apply_status}**\n\nAtnaujinimas laukia, kol sąsajos būsena patvirtins naują profilį. Tinklo profilio jutiklis atnaujinamas po patvirtinimo."
       },
       "grid_toggle_otp": {
         "title": "Patvirtinkite tinklo režimo pakeitimą",
@@ -815,9 +818,9 @@
               "export_limit_controls_enabled": "Įjungti eksporto ribos valdymą"
             },
             "data_description": {
-              "grid_profile_controls_enabled": "Gauna tik montuotojui skirtus tinklo profilio metaduomenis ir įjungia profilio veiksmus. Pagal numatytuosius nustatymus išjungta. Reikalinga montuotojo prieiga. Numatytoji reikšmė: Išjungta.",
+              "grid_profile_controls_enabled": "Naršykite ir taikykite tinklo profilius. Numatytoji reikšmė: Išjungta.",
               "microinverter_power_enabled": "Įjungia visus kiekvieno mikroinverterio galios jutiklius, kai pasiekiama montuotojo telemetrija. Reikalinga montuotojo prieiga. Numatytoji reikšmė: Išjungta.",
-              "export_limit_controls_enabled": "Konfigūruokite sistemos eksporto ribas. Reikalinga montuotojo prieiga. Numatytoji reikšmė: Išjungta."
+              "export_limit_controls_enabled": "Konfigūruokite sistemos eksporto ribas. Numatytoji reikšmė: Išjungta."
             }
           }
         },
@@ -850,8 +853,8 @@
           "microinverter_lifetime_energy_enabled": "Įjungia visus kiekvieno mikroinverterio viso veikimo energijos jutiklius. Numatytoji reikšmė: Išjungta.",
           "microinverter_power_enabled": "Įjungia visus kiekvieno mikroinverterio galios jutiklius, kai pasiekiama montuotojo telemetrija. Reikalinga montuotojo prieiga. Numatytoji reikšmė: Išjungta.",
           "vpp_events_enabled": "Gauna VPP/ELRP tvarkaraščius iš „Enphase“ ir kuria įvykių esybes tik užregistruotoms vietoms. Pagal numatytuosius nustatymus išjungta. Numatytoji reikšmė: Išjungta.",
-          "grid_profile_controls_enabled": "Gauna tik montuotojui skirtus tinklo profilio metaduomenis ir įjungia profilio veiksmus. Pagal numatytuosius nustatymus išjungta. Reikalinga montuotojo prieiga. Numatytoji reikšmė: Išjungta.",
-          "export_limit_controls_enabled": "Konfigūruokite sistemos eksporto ribas. Reikalinga montuotojo prieiga. Numatytoji reikšmė: Išjungta."
+          "grid_profile_controls_enabled": "Naršykite ir taikykite tinklo profilius. Numatytoji reikšmė: Išjungta.",
+          "export_limit_controls_enabled": "Konfigūruokite sistemos eksporto ribas. Numatytoji reikšmė: Išjungta."
         }
       },
       "export_limit": {
@@ -892,7 +895,7 @@
       },
       "export_limit_readonly": {
         "title": "Eksporto riba",
-        "description": "Eksporto riba nepasiekiama. Reikalinga montuotojo prieiga ir palaikoma konfigūracija su vienu šliuzu.\n\nDabartinis nustatymas: **{current}**"
+        "description": "Eksporto ribos pakeisti negalima.\n\nDabartinis nustatymas: **{current}**"
       },
       "export_limit_defaults": {
         "title": "Numatytieji nustatymai",
@@ -905,6 +908,7 @@
       }
     },
     "error": {
+      "control_change_pending": "Valdymo pakeitimas laukia patvirtinimo. Prieš pateikdami kitą pakeitimą atnaujinkite jo būseną.",
       "serials_required": "Pasirinkite arba įveskite bent vieną įkroviklį.",
       "backup_required": "Prieš tęsiant labai rekomenduojama sukurti pilną atsarginę kopiją.",
       "confirm_required": "Prieš tęsdami patvirtinkite, kad pasirinkti šaltinio objektų identifikatoriai bus priskirti iš naujo.",
@@ -913,12 +917,12 @@
       "envoy_entry_loaded": "Envoy integracijos nepavyko laikinai iškrauti migracijai.",
       "incompatible_energy_total": "Pasirinkti objektai nėra suderinami kaupiamosios energijos kiekiai.",
       "grid_profile_unavailable": "Tinklo profilio valdymas nepasiekiamas.",
-      "grid_profile_installer_required": "Tinklo profilio valdymui reikia diegėjo prieigos prie Enphase Activation.",
+      "grid_profile_installer_required": "„Enphase“ nesuteikė leidimo pakeisti tinklo profilio.",
       "grid_profile_no_regions": "Šios vietos šaliai nėra tinklo profilio regionų.",
       "grid_profile_no_profiles": "Nė vienas tinklo profilis neatitinka pasirinktų filtrų.",
       "grid_profile_region_invalid": "Pasirinktas tinklo profilio regionas nepasiekiamas.",
       "grid_profile_profile_invalid": "Pasirinktas tinklo profilis nepasiekiamas šios vietos šaliai ir regionui.",
-      "grid_profile_gateway_required": "Tinklo profilio taikymui reikia debesies Activation Gateway įrašo.",
+      "grid_profile_gateway_required": "Norint pakeisti tinklo profilį, reikia patvirtinto šliuzo ir žinomos sistemos konfigūracijos.",
       "grid_profile_apply_failed": "Tinklo profilio taikyti nepavyko.",
       "grid_mode_invalid": "Pasirinkite On Grid arba Off Grid.",
       "grid_mode_already_active": "Vietoje jau veikia pasirinktas tinklo režimas.",
@@ -929,8 +933,9 @@
       "grid_otp_invalid_format": "Vienkartinį kodą turi sudaryti tiksliai keturi skaitmenys.",
       "grid_otp_invalid": "Vienkartinis kodas neteisingas arba pasibaigęs.",
       "grid_envoy_serial_missing": "Nepavyko nustatyti šios vietos vartų.",
-      "export_limit_unavailable": "Eksporto riba nepasiekiama. Reikalinga montuotojo prieiga ir palaikoma konfigūracija su vienu šliuzu.",
+      "export_limit_unavailable": "Eksporto riba nepasiekiama.",
       "export_limit_invalid": "Įveskite sveikąjį vatų skaičių nuo 0 iki 100000.",
+      "grid_profile_selection_changed": "Konfigūracija pasikeitė. Peržiūrėkite atnaujintus nustatymus ir patvirtinkite dar kartą.",
       "export_limit_changed": "Konfigūracija pasikeitė. Peržiūrėkite atnaujintus nustatymus ir patvirtinkite dar kartą.",
       "export_limit_mismatch": "Enphase montuotojo forma neatitinka šliuzo nustatymų. Atnaujinkite nustatymus ir bandykite dar kartą.",
       "export_limit_pending": "Laukiama konfigūracijos patvirtinimo. Prieš kitą pakeitimą atnaujinkite būseną.",
@@ -945,7 +950,7 @@
       "migration_no_targets": "Nėra suderinamų Enphase Energy jutiklių, kuriuos būtų galima migruoti.",
       "migration_partial_failure": "Migracija sustojo po dalinio užbaigimo.\n\nUžbaigti susiejimai:\n{completed_mappings}\n\nNepavyko apdoroti `{failed_entity_id}`: {failure_reason}\n\nJei rezultatas netenkina, atkurkite atsarginę kopiją.",
       "grid_profile_unavailable": "Tinklo profilio valdymas nepasiekiamas.",
-      "grid_profile_installer_required": "Tinklo profilio valdymui reikia diegėjo prieigos prie Enphase Activation.",
+      "grid_profile_installer_required": "„Enphase“ nesuteikė leidimo pakeisti tinklo profilio.",
       "grid_profile_no_regions": "Šios vietos šaliai nėra tinklo profilio regionų.",
       "grid_mode_unavailable": "Šioje vietoje tinklo režimo valdymas nepasiekiamas.",
       "grid_mode_blocked": "Tinklo režimo valdymas šiuo metu užblokuotas: {reasons}.",

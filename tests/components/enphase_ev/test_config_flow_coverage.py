@@ -124,8 +124,11 @@ from custom_components.enphase_ev.grid_profile_runtime import (
     SUPPORT_CONFIRMED,
     SUPPORT_DENIED,
     SUPPORT_READ_ONLY,
+    SUPPORT_SESSION_EXPIRED,
     SUPPORT_UNAVAILABLE,
 )
+
+from .test_grid_profile_runtime import _FakeGridInventoryView
 
 
 @pytest.fixture(autouse=True)
@@ -3244,7 +3247,7 @@ def _options_flow_grid_profile_runtime(
 ) -> GridProfileRuntime:
     coordinator = SimpleNamespace(
         client=SimpleNamespace(),
-        async_update_listeners=Mock(),
+        publish_runtime_state_update=Mock(),
     )
     runtime = GridProfileRuntime(coordinator)
     runtime.support_state = support_state
@@ -3273,6 +3276,12 @@ def _options_flow_grid_profile_runtime(
         return_value=runtime.filtered_profiles()
     )
     if with_gateway:
+        coordinator.inventory_view = _FakeGridInventoryView(
+            verified_primary_gateway_identity=lambda: (
+                next(iter(runtime.gateway_targets), None),
+                False,
+            )
+        )
         runtime.gateway_targets = {
             "122532006376": GatewayGridProfileTarget(
                 serial_num="122532006376",
@@ -3280,6 +3289,7 @@ def _options_flow_grid_profile_runtime(
                 ensemble_envoy=True,
             )
         }
+        runtime._activation_gateway_ensembles = {"122532006376": {True}}
     return runtime
 
 
@@ -3322,36 +3332,118 @@ async def test_options_flow_grid_profile_aborts_without_runtime(hass) -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("support_state", [SUPPORT_DENIED, SUPPORT_READ_ONLY])
-async def test_options_flow_grid_profile_aborts_without_installer_access(
+async def test_options_flow_grid_profile_allows_attempt_despite_legacy_role(
     hass, support_state: str
 ) -> None:
     entry = MockConfigEntry(domain=DOMAIN, data={CONF_SITE_ID: "12345"})
+    runtime = _options_flow_grid_profile_runtime(
+        support_state=support_state, with_gateway=True
+    )
+    runtime.coordinator.inventory_view = _FakeGridInventoryView(
+        verified_primary_gateway_identity=lambda: ("122532006376", False)
+    )
+
+    async def reject_write(*_args: object, **_kwargs: object) -> None:
+        runtime._write_denied_until = float("inf")  # noqa: SLF001
+        raise ServiceValidationError(translation_key="grid_profile_installer_required")
+
+    runtime.async_apply_grid_profile = AsyncMock(side_effect=reject_write)
     entry.runtime_data = SimpleNamespace(
-        coordinator=SimpleNamespace(
-            grid_profile_runtime=_options_flow_grid_profile_runtime(
-                support_state=support_state
-            )
-        )
+        coordinator=SimpleNamespace(grid_profile_runtime=runtime)
     )
     handler = OptionsFlowHandler(entry)
     handler.hass = hass
 
     result = await handler.async_step_grid_profile()
 
-    assert result["type"] is FlowResultType.ABORT
-    assert result["reason"] == "grid_profile_installer_required"
-    entry.runtime_data.coordinator.grid_profile_runtime.async_refresh.assert_awaited_once_with(
-        force=False,
-        load_profiles=False,
+    assert result["step_id"] == "grid_profile"
+    runtime.async_refresh.assert_not_awaited()
+
+    result = await handler.async_step_grid_profile_select(
+        {CONF_GRID_PROFILE_ID: "agf:test"}
+    )
+    assert result["step_id"] == "grid_profile_confirm"
+    assert CONF_GRID_PROFILE_CONFIRM_APPLY in {
+        key.schema for key in result["data_schema"].schema
+    }
+
+    result = await handler.async_step_grid_profile_confirm(
+        {CONF_GRID_PROFILE_CONFIRM_APPLY: True}
+    )
+    assert result["errors"] == {"base": "grid_profile_installer_required"}
+    result = await handler.async_step_grid_profile_confirm(
+        {CONF_GRID_PROFILE_CONFIRM_APPLY: True}
+    )
+    assert result["errors"] == {"base": "grid_profile_installer_required"}
+    runtime.async_apply_grid_profile.assert_awaited_once_with(
+        "agf:test", region_code="ACT", expected_primary_serial="122532006376"
     )
 
-    result = await handler.async_step_grid_profile_select()
-    assert result["type"] is FlowResultType.ABORT
-    assert result["reason"] == "grid_profile_installer_required"
 
-    result = await handler.async_step_grid_profile_confirm()
-    assert result["type"] is FlowResultType.ABORT
-    assert result["reason"] == "grid_profile_installer_required"
+@pytest.mark.asyncio
+@pytest.mark.parametrize("changed", ["gateway", "profile"])
+async def test_options_grid_profile_reconfirms_changed_selection(hass, changed):
+    runtime = _options_flow_grid_profile_runtime(with_gateway=True)
+    runtime.async_apply_grid_profile = AsyncMock(return_value={})
+    entry = MockConfigEntry(domain=DOMAIN, data={CONF_SITE_ID: "12345"})
+    entry.runtime_data = SimpleNamespace(
+        coordinator=SimpleNamespace(grid_profile_runtime=runtime)
+    )
+    handler = OptionsFlowHandler(entry)
+    handler.hass = hass
+    result = await handler.async_step_grid_profile_select(
+        {CONF_GRID_PROFILE_ID: "agf:test"}
+    )
+    assert result["step_id"] == "grid_profile_confirm"
+
+    gateway = "122532006376"
+    profile_id = "agf:test"
+    if changed == "gateway":
+        gateway = "replacement-gateway"
+        runtime.gateway_targets = {
+            gateway: GatewayGridProfileTarget(gateway, "replacement", True)
+        }
+        runtime._activation_gateway_ensembles = {gateway: {True}}
+    else:
+        profile_id = "agf:new"
+        runtime.catalog_cache[("AU", "ACT", True)][1].append(
+            GridProfile(profile_id, "New Grid Profile", "ACT, AU", "AU", "ACT")
+        )
+        runtime.set_staged_profile(profile_id)
+
+    result = await handler.async_step_grid_profile_confirm(
+        {CONF_GRID_PROFILE_CONFIRM_APPLY: True}
+    )
+    assert result["errors"] == {"base": "grid_profile_selection_changed"}
+    runtime.async_apply_grid_profile.assert_not_awaited()
+
+    result = await handler.async_step_grid_profile_confirm(
+        {CONF_GRID_PROFILE_CONFIRM_APPLY: True}
+    )
+    assert result["step_id"] == "grid_profile_applied"
+    runtime.async_apply_grid_profile.assert_awaited_once_with(
+        profile_id, region_code="ACT", expected_primary_serial=gateway
+    )
+
+
+@pytest.mark.asyncio
+async def test_options_flow_grid_profile_reports_expired_session(hass) -> None:
+    runtime = _options_flow_grid_profile_runtime(support_state=SUPPORT_SESSION_EXPIRED)
+    entry = MockConfigEntry(domain=DOMAIN, data={CONF_SITE_ID: "12345"})
+    entry.runtime_data = SimpleNamespace(
+        coordinator=SimpleNamespace(grid_profile_runtime=runtime)
+    )
+    handler = OptionsFlowHandler(entry)
+    handler.hass = hass
+
+    for step in (
+        handler.async_step_grid_profile,
+        handler.async_step_grid_profile_select,
+        handler.async_step_grid_profile_confirm,
+    ):
+        result = await step()
+        assert result["type"] is FlowResultType.ABORT
+        assert result["reason"] == "grid_profile_session_expired"
 
 
 @pytest.mark.asyncio
@@ -3360,6 +3452,7 @@ async def test_options_flow_grid_profile_reports_activation_unavailable(hass) ->
         support_state=SUPPORT_UNAVAILABLE,
         with_profiles=False,
     )
+    runtime.regions_by_country = {}
     entry = MockConfigEntry(domain=DOMAIN, data={CONF_SITE_ID: "12345"})
     entry.runtime_data = SimpleNamespace(
         coordinator=SimpleNamespace(grid_profile_runtime=runtime)
@@ -3376,7 +3469,7 @@ async def test_options_flow_grid_profile_reports_activation_unavailable(hass) ->
     assert advanced["menu_options"] == ["grid_toggle", "export_limit", "grid_profile"]
     for result in (grid_profile, select, confirm):
         assert result["type"] is FlowResultType.ABORT
-        assert result["reason"] == "grid_profile_unavailable"
+        assert result["reason"] == "grid_profile_no_regions"
 
 
 @pytest.mark.asyncio
@@ -3465,7 +3558,7 @@ async def test_options_flow_grid_profile_empty_and_stale_selection_paths(hass) -
 async def test_options_flow_grid_profile_reports_translated_apply_failure(hass) -> None:
     runtime = _options_flow_grid_profile_runtime(with_gateway=True)
     runtime.set_staged_profile("agf:test")
-    runtime.async_apply_staged = AsyncMock(  # type: ignore[method-assign]
+    runtime.async_apply_grid_profile = AsyncMock(  # type: ignore[method-assign]
         side_effect=ServiceValidationError(
             "apply failed",
             translation_key="grid_profile_apply_failed",
@@ -3478,12 +3571,35 @@ async def test_options_flow_grid_profile_reports_translated_apply_failure(hass) 
     handler = OptionsFlowHandler(entry)
     handler.hass = hass
 
+    await handler.async_step_grid_profile_confirm()
     result = await handler.async_step_grid_profile_confirm(
         {CONF_GRID_PROFILE_CONFIRM_APPLY: True}
     )
 
     assert result["type"] is FlowResultType.FORM
     assert result["errors"] == {"base": "grid_profile_apply_failed"}
+
+
+@pytest.mark.asyncio
+async def test_options_grid_profile_session_expires_while_loading_labels(hass) -> None:
+    runtime = _options_flow_grid_profile_runtime(with_gateway=True)
+    entry = MockConfigEntry(domain=DOMAIN, data={CONF_SITE_ID: "12345"})
+    entry.runtime_data = SimpleNamespace(
+        coordinator=SimpleNamespace(grid_profile_runtime=runtime)
+    )
+    handler = OptionsFlowHandler(entry)
+    handler.hass = hass
+
+    async def load_labels() -> None:
+        runtime.support_state = SUPPORT_SESSION_EXPIRED
+
+    with patch.object(handler, "_async_prime_grid_profile_labels", load_labels):
+        result = await handler.async_step_grid_profile_confirm(
+            {CONF_GRID_PROFILE_CONFIRM_APPLY: True}
+        )
+
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "grid_profile_session_expired"
 
 
 @pytest.mark.asyncio
@@ -3597,13 +3713,22 @@ async def test_options_flow_grid_profile_available_apply_requires_confirmation(
     hass,
 ) -> None:
     runtime = _options_flow_grid_profile_runtime(with_gateway=True)
-    runtime.async_apply_grid_profile = AsyncMock(  # type: ignore[method-assign]
-        return_value={
+    runtime.catalog_cache[("AU", "ACT", True)][1].append(
+        GridProfile("agf:alternative", "Other profile", "ACT, AU", "AU", "ACT")
+    )
+
+    async def apply_and_restage(*_args, **_kwargs):
+        runtime.set_staged_profile("agf:alternative")
+        entry.runtime_data = None
+        return {
             "success": True,
             "profile_id": "agf:test",
             "requested_profile_id": "agf:requested",
             "cloud_apply_status": "accepted",
         }
+
+    runtime.async_apply_grid_profile = AsyncMock(  # type: ignore[method-assign]
+        side_effect=apply_and_restage
     )
     entry = MockConfigEntry(domain=DOMAIN, data={CONF_SITE_ID: "12345"})
     entry.runtime_data = SimpleNamespace(
@@ -3631,6 +3756,26 @@ async def test_options_flow_grid_profile_available_apply_requires_confirmation(
     assert result["type"] is FlowResultType.FORM
     assert result["errors"] == {"base": "confirm_required"}
 
+    runtime._set_pending_profile("agf:requested", "gateway", explicit=False)
+    result = await handler.async_step_grid_profile_confirm(
+        {CONF_GRID_PROFILE_CONFIRM_APPLY: True}
+    )
+    assert result["type"] is FlowResultType.FORM
+    assert result["errors"] == {"base": "control_change_pending"}
+    runtime.async_apply_grid_profile.assert_not_awaited()
+    runtime._clear_pending_profile()
+
+    runtime._entry_writes().write_retry_at = float("inf")
+    result = await handler.async_step_grid_profile_confirm(
+        {CONF_GRID_PROFILE_CONFIRM_APPLY: True}
+    )
+    assert result["errors"] == {"base": "grid_profile_apply_failed"}
+    assert CONF_GRID_PROFILE_CONFIRM_APPLY not in {
+        key.schema for key in result["data_schema"].schema
+    }
+    runtime.async_apply_grid_profile.assert_not_awaited()
+    runtime._entry_writes().write_retry_at = 0.0
+
     result = await handler.async_step_grid_profile_confirm(
         {CONF_GRID_PROFILE_CONFIRM_APPLY: True}
     )
@@ -3645,6 +3790,7 @@ async def test_options_flow_grid_profile_available_apply_requires_confirmation(
     runtime.async_apply_grid_profile.assert_awaited_once_with(
         "agf:test",
         region_code="ACT",
+        expected_primary_serial="122532006376",
     )
 
     result = await handler.async_step_grid_profile_applied({})
@@ -3676,16 +3822,16 @@ async def test_options_flow_grid_profile_reports_empty_filter(hass) -> None:
 
 
 @pytest.mark.asyncio
-async def test_options_flow_grid_profile_aborts_when_catalog_denies_access(
+async def test_options_flow_grid_profile_aborts_when_catalog_session_expires(
     hass,
 ) -> None:
     runtime = _options_flow_grid_profile_runtime(with_profiles=False)
 
-    async def deny_catalog_access(**_kwargs: object) -> list[object]:
-        runtime.support_state = SUPPORT_DENIED
+    async def expire_catalog_session(**_kwargs: object) -> list[object]:
+        runtime.support_state = SUPPORT_SESSION_EXPIRED
         return []
 
-    runtime.async_load_profiles = AsyncMock(side_effect=deny_catalog_access)  # type: ignore[method-assign]
+    runtime.async_load_profiles = AsyncMock(side_effect=expire_catalog_session)  # type: ignore[method-assign]
     entry = MockConfigEntry(domain=DOMAIN, data={CONF_SITE_ID: "12345"})
     entry.runtime_data = SimpleNamespace(
         coordinator=SimpleNamespace(grid_profile_runtime=runtime)
@@ -3701,7 +3847,7 @@ async def test_options_flow_grid_profile_aborts_when_catalog_denies_access(
     )
 
     assert result["type"] is FlowResultType.ABORT
-    assert result["reason"] == "grid_profile_installer_required"
+    assert result["reason"] == "grid_profile_session_expired"
 
 
 @pytest.mark.asyncio
@@ -3727,8 +3873,9 @@ async def test_options_flow_grid_profile_reports_catalog_outage(hass) -> None:
         }
     )
 
-    assert result["type"] is FlowResultType.ABORT
-    assert result["reason"] == "grid_profile_unavailable"
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "grid_profile"
+    assert result["errors"] == {"base": "grid_profile_no_profiles"}
 
 
 @pytest.mark.asyncio
@@ -3882,7 +4029,7 @@ async def test_options_flow_device_section_translations_load_at_runtime(hass) ->
         translations[
             f"component.{DOMAIN}.options.step.features.sections.advanced_features.data_description.grid_profile_controls_enabled"
         ]
-        == "Fetch installer-only grid profile details and enable controls to browse and apply profiles. Requires installer access. Default: Disabled."
+        == "Browse and apply grid profiles. Default: Disabled."
     )
     assert (
         translations[

@@ -459,13 +459,13 @@
       "message": "Aktualizace firmwaru jsou pouze informativní."
     },
     "grid_profile_installer_required": {
-      "message": "Ovládání síťového profilu vyžaduje installer přístup k Enphase Activation."
+      "message": "Enphase zamítla oprávnění ke změně síťového profilu."
     },
     "grid_profile_profile_invalid": {
       "message": "Vybraný síťový profil není dostupný pro zemi a region tohoto místa."
     },
     "grid_profile_gateway_required": {
-      "message": "Použití síťového profilu vyžaduje cloudový záznam Activation Gateway."
+      "message": "Změna profilu sítě vyžaduje ověřenou bránu a známou konfiguraci systému."
     },
     "grid_profile_apply_failed": {
       "message": "Použití síťového profilu selhalo."
@@ -476,6 +476,9 @@
     "grid_profile_region_invalid": {
       "message": "Vybraný region síťového profilu není dostupný."
     },
+    "grid_profile_session_expired": {
+      "message": "Relace Enlighten vypršela nebo byla odmítnuta. Otevřete Ověřování, spusťte nové ověření a zkuste to znovu."
+    },
     "grid_profile_unavailable": {
       "message": "Ovládání síťového profilu není dostupné."
     },
@@ -483,7 +486,7 @@
       "message": "Před použitím této akce povolte v možnostech integrace instalační ovládání síťového profilu."
     },
     "export_limit_unavailable": {
-      "message": "Limit přetoků není dostupný. Je vyžadován přístup instalátora a podporovaná konfigurace s jedinou bránou."
+      "message": "Limit přetoků není dostupný."
     },
     "export_limit_invalid": {
       "message": "Zadejte celé watty od 0 do 100000."
@@ -723,8 +726,8 @@
         },
         "menu_option_descriptions": {
           "grid_toggle": "Nastavit ruční ovládání režimu sítě.",
-          "grid_profile": "Procházení a použití síťových profilů Activation pouze pro instalátory.",
-          "export_limit": "Nastavit limity přetoků systému."
+          "grid_profile": "Procházejte a používejte síťové profily.",
+          "export_limit": "Nastavte nebo vypněte omezení přetoků do sítě."
         }
       },
       "grid_toggle": {
@@ -762,7 +765,7 @@
       },
       "grid_profile_applied": {
         "title": "Aktualizace síťového profilu přijata",
-        "description": "Enphase přijal aktualizaci síťového profilu pro **{selected_profile}**.\n\nID požadovaného profilu: **{requested_profile_id}**\n\nStav cloudu: **{cloud_apply_status}**\n\nMůže trvat až **5 minut**, než se nový profil zobrazí jako aktuální, zatímco cloud a Gateway dokončí zpracování. Senzor Grid Profile se aktualizuje, jakmile záznam Activation nahlásí nový aktuální profil."
+        "description": "Enphase přijal aktualizaci síťového profilu pro **{selected_profile}**.\n\nID požadovaného profilu: **{requested_profile_id}**\n\nStav cloudu: **{cloud_apply_status}**\n\nAktualizace čeká na potvrzení nového profilu ve stavu brány. Senzor síťového profilu se aktualizuje po potvrzení."
       },
       "grid_toggle_otp": {
         "title": "Potvrďte změnu režimu sítě",
@@ -815,9 +818,9 @@
               "export_limit_controls_enabled": "Povolit ovládání limitu přetoků"
             },
             "data_description": {
-              "grid_profile_controls_enabled": "Načte metadata síťového profilu dostupná pouze instalačnímu technikovi a povolí akce s profily. Ve výchozím nastavení je vypnuto. Vyžaduje přístup instalátora. Výchozí: Vypnuto.",
+              "grid_profile_controls_enabled": "Procházejte a používejte síťové profily. Výchozí: Vypnuto.",
               "microinverter_power_enabled": "Povolí všechny senzory výkonu jednotlivých mikrostřídačů, když je dostupná telemetrie instalačního technika. Vyžaduje přístup instalátora. Výchozí: Vypnuto.",
-              "export_limit_controls_enabled": "Nastavit limity přetoků systému. Vyžaduje přístup instalátora. Výchozí: Vypnuto."
+              "export_limit_controls_enabled": "Nastavit limity přetoků systému. Výchozí: Vypnuto."
             }
           }
         },
@@ -850,8 +853,8 @@
           "microinverter_lifetime_energy_enabled": "Povolí všechny senzory celoživotní energie jednotlivých mikrostřídačů. Výchozí: Vypnuto.",
           "microinverter_power_enabled": "Povolí všechny senzory výkonu jednotlivých mikrostřídačů, když je dostupná telemetrie instalačního technika. Vyžaduje přístup instalátora. Výchozí: Vypnuto.",
           "vpp_events_enabled": "Načítá plány VPP/ELRP ze služby Enphase a vytváří entity událostí jen pro zapojené lokality. Ve výchozím nastavení vypnuto. Výchozí: Vypnuto.",
-          "grid_profile_controls_enabled": "Načte metadata síťového profilu dostupná pouze instalačnímu technikovi a povolí akce s profily. Ve výchozím nastavení je vypnuto. Vyžaduje přístup instalátora. Výchozí: Vypnuto.",
-          "export_limit_controls_enabled": "Nastavit limity přetoků systému. Vyžaduje přístup instalátora. Výchozí: Vypnuto."
+          "grid_profile_controls_enabled": "Procházejte a používejte síťové profily. Výchozí: Vypnuto.",
+          "export_limit_controls_enabled": "Nastavit limity přetoků systému. Výchozí: Vypnuto."
         }
       },
       "export_limit": {
@@ -892,7 +895,7 @@
       },
       "export_limit_readonly": {
         "title": "Limit přetoků",
-        "description": "Limit přetoků není dostupný. Je vyžadován přístup instalátora a podporovaná konfigurace s jedinou bránou.\n\nAktuální nastavení: **{current}**"
+        "description": "Limit přetoků nelze změnit.\n\nAktuální nastavení: **{current}**"
       },
       "export_limit_defaults": {
         "title": "Výchozí nastavení",
@@ -905,6 +908,7 @@
       }
     },
     "error": {
+      "control_change_pending": "Změna ovládání čeká na potvrzení. Před odesláním další změny obnovte její stav.",
       "serials_required": "Vyberte nebo zadejte alespoň jednu nabíječku.",
       "backup_required": "Před pokračováním důrazně doporučujeme vytvořit úplnou zálohu.",
       "confirm_required": "Před pokračováním potvrďte, že vybraná ID zdrojových entit budou znovu přiřazena.",
@@ -913,12 +917,12 @@
       "envoy_entry_loaded": "Integraci Envoy se nepodařilo pro migraci dočasně odpojit.",
       "incompatible_energy_total": "Vybrané entity nejsou kompatibilní kumulativní energetické hodnoty.",
       "grid_profile_unavailable": "Ovládání síťového profilu není dostupné.",
-      "grid_profile_installer_required": "Ovládání síťového profilu vyžaduje instalační přístup k Enphase Activation.",
+      "grid_profile_installer_required": "Enphase zamítla oprávnění ke změně síťového profilu.",
       "grid_profile_no_regions": "Pro zemi tohoto místa nejsou dostupné žádné oblasti síťových profilů.",
       "grid_profile_no_profiles": "Žádné síťové profily neodpovídají vybraným filtrům.",
       "grid_profile_region_invalid": "Vybraná oblast síťového profilu není dostupná.",
       "grid_profile_profile_invalid": "Vybraný síťový profil není dostupný pro zemi a oblast tohoto místa.",
-      "grid_profile_gateway_required": "Použití síťového profilu vyžaduje cloudový záznam Gateway v Activation.",
+      "grid_profile_gateway_required": "Změna profilu sítě vyžaduje ověřenou bránu a známou konfiguraci systému.",
       "grid_profile_apply_failed": "Použití síťového profilu se nezdařilo.",
       "grid_mode_invalid": "Vyberte možnost Zapnuto nebo Vypnuto.",
       "grid_mode_already_active": "Systém je již ve vybraném režimu sítě.",
@@ -929,8 +933,9 @@
       "grid_otp_invalid_format": "Jednorázový kód musí obsahovat přesně čtyři číslice.",
       "grid_otp_invalid": "Jednorázový kód je neplatný nebo jeho platnost vypršela.",
       "grid_envoy_serial_missing": "Bránu pro tento systém nelze určit.",
-      "export_limit_unavailable": "Limit přetoků není dostupný. Je vyžadován přístup instalátora a podporovaná konfigurace s jedinou bránou.",
+      "export_limit_unavailable": "Limit přetoků není dostupný.",
       "export_limit_invalid": "Zadejte celé watty od 0 do 100000.",
+      "grid_profile_selection_changed": "Konfigurace se změnila. Zkontrolujte aktualizované nastavení a znovu potvrďte.",
       "export_limit_changed": "Konfigurace se změnila. Zkontrolujte aktualizované nastavení a znovu potvrďte.",
       "export_limit_mismatch": "Instalační formulář Enphase neodpovídá nastavení brány. Obnovte nastavení a zkuste to znovu.",
       "export_limit_pending": "Čeká se na potvrzení konfigurace. Před další změnou obnovte stav.",
@@ -945,7 +950,7 @@
       "migration_no_targets": "Nejsou k dispozici žádné kompatibilní senzory Enphase Energy pro migraci.",
       "migration_partial_failure": "Migrace se zastavila po částečném dokončení.\n\nDokončená mapování:\n{completed_mappings}\n\nSelhalo při zpracování `{failed_entity_id}`: {failure_reason}\n\nPokud výsledek nevyhovuje, obnovte zálohu.",
       "grid_profile_unavailable": "Ovládání síťového profilu není dostupné.",
-      "grid_profile_installer_required": "Ovládání síťového profilu vyžaduje instalační přístup k Enphase Activation.",
+      "grid_profile_installer_required": "Enphase zamítla oprávnění ke změně síťového profilu.",
       "grid_profile_no_regions": "Pro zemi tohoto místa nejsou dostupné žádné oblasti síťových profilů.",
       "grid_mode_unavailable": "Ovládání režimu sítě není pro tento systém k dispozici.",
       "grid_mode_blocked": "Ovládání režimu sítě je aktuálně zablokováno: {reasons}.",

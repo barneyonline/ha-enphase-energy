@@ -459,13 +459,13 @@
       "message": "Les mises à jour du firmware sont fournies à titre indicatif uniquement."
     },
     "grid_profile_installer_required": {
-      "message": "Le contrôle du profil réseau nécessite un accès installateur Enphase Activation."
+      "message": "Enphase a refusé l’autorisation de modifier le profil réseau."
     },
     "grid_profile_profile_invalid": {
       "message": "Le profil réseau sélectionné n’est pas disponible pour le pays et la région de ce site."
     },
     "grid_profile_gateway_required": {
-      "message": "L’application du profil réseau nécessite un enregistrement Cloud Activation Gateway."
+      "message": "La modification du profil réseau nécessite une passerelle vérifiée et une configuration système connue."
     },
     "grid_profile_apply_failed": {
       "message": "Échec de l’application du profil réseau."
@@ -476,6 +476,9 @@
     "grid_profile_region_invalid": {
       "message": "La région du profil réseau sélectionnée n’est pas disponible."
     },
+    "grid_profile_session_expired": {
+      "message": "La session Enlighten a expiré ou a été refusée. Ouvrez Authentification, relancez l’authentification, puis réessayez."
+    },
     "grid_profile_unavailable": {
       "message": "Le contrôle du profil réseau est indisponible."
     },
@@ -483,7 +486,7 @@
       "message": "Activez les contrôles du profil réseau installateur dans les options de l'intégration avant d'utiliser cette action."
     },
     "export_limit_unavailable": {
-      "message": "Limite d’injection indisponible. Un accès installateur et une configuration compatible avec une seule passerelle sont requis."
+      "message": "Limite d’injection indisponible."
     },
     "export_limit_invalid": {
       "message": "Saisissez un nombre entier de watts entre 0 et 100000."
@@ -723,8 +726,8 @@
         },
         "menu_option_descriptions": {
           "grid_toggle": "Configurer les commandes manuelles du mode réseau.",
-          "grid_profile": "Parcourir et appliquer les profils réseau Activation réservés aux installateurs.",
-          "export_limit": "Configurer les limites d’injection du système."
+          "grid_profile": "Parcourir et appliquer les profils réseau.",
+          "export_limit": "Définir ou désactiver les limites d’injection du système."
         }
       },
       "grid_toggle": {
@@ -762,7 +765,7 @@
       },
       "grid_profile_applied": {
         "title": "Mise à jour du profil réseau acceptée",
-        "description": "Enphase a accepté la mise à jour du profil réseau pour **{selected_profile}**.\n\nID du profil demandé : **{requested_profile_id}**\n\nÉtat cloud : **{cloud_apply_status}**\n\nLe nouveau profil peut prendre jusqu’à **5 minutes** pour apparaître comme profil actuel pendant que le cloud et la Gateway terminent le traitement. Le capteur Grid Profile sera mis à jour lorsque l’enregistrement Activation indiquera le nouveau profil actuel."
+        "description": "Enphase a accepté la mise à jour du profil réseau pour **{selected_profile}**.\n\nID du profil demandé : **{requested_profile_id}**\n\nÉtat cloud : **{cloud_apply_status}**\n\nLa mise à jour reste en attente jusqu’à ce que l’état de la passerelle confirme le nouveau profil. Le capteur de profil réseau est mis à jour après confirmation."
       },
       "grid_toggle_otp": {
         "title": "Confirmer le changement de mode réseau",
@@ -815,9 +818,9 @@
               "export_limit_controls_enabled": "Activer les commandes de limite d’injection"
             },
             "data_description": {
-              "grid_profile_controls_enabled": "Récupère les métadonnées du profil réseau réservées aux installateurs et active les actions de profil. Désactivé par défaut. Nécessite un accès installateur. Par défaut: Désactivé.",
+              "grid_profile_controls_enabled": "Parcourir et appliquer les profils réseau. Par défaut: Désactivé.",
               "microinverter_power_enabled": "Active tous les capteurs de puissance par micro-onduleur lorsque la télémétrie installateur est disponible. Nécessite un accès installateur. Par défaut: Désactivé.",
-              "export_limit_controls_enabled": "Configurer les limites d’injection du système. Nécessite un accès installateur. Par défaut: Désactivé."
+              "export_limit_controls_enabled": "Configurer les limites d’injection du système. Par défaut: Désactivé."
             }
           }
         },
@@ -850,8 +853,8 @@
           "microinverter_lifetime_energy_enabled": "Active tous les capteurs d’énergie totale par micro-onduleur. Par défaut: Désactivé.",
           "microinverter_power_enabled": "Active tous les capteurs de puissance par micro-onduleur lorsque la télémétrie installateur est disponible. Nécessite un accès installateur. Par défaut: Désactivé.",
           "vpp_events_enabled": "Récupère les calendriers VPP/ELRP auprès d’Enphase et crée des entités d’événement uniquement pour les sites inscrits. Désactivé par défaut. Par défaut: Désactivé.",
-          "grid_profile_controls_enabled": "Récupère les métadonnées du profil réseau réservées aux installateurs et active les actions de profil. Désactivé par défaut. Nécessite un accès installateur. Par défaut: Désactivé.",
-          "export_limit_controls_enabled": "Configurer les limites d’injection du système. Nécessite un accès installateur. Par défaut: Désactivé."
+          "grid_profile_controls_enabled": "Parcourir et appliquer les profils réseau. Par défaut: Désactivé.",
+          "export_limit_controls_enabled": "Configurer les limites d’injection du système. Par défaut: Désactivé."
         }
       },
       "export_limit": {
@@ -892,7 +895,7 @@
       },
       "export_limit_readonly": {
         "title": "Limite d’injection",
-        "description": "Limite d’injection indisponible. Un accès installateur et une configuration compatible avec une seule passerelle sont requis.\n\nRéglage actuel: **{current}**"
+        "description": "La limite d’injection ne peut pas être modifiée.\n\nRéglage actuel: **{current}**"
       },
       "export_limit_defaults": {
         "title": "Valeurs par défaut",
@@ -905,6 +908,7 @@
       }
     },
     "error": {
+      "control_change_pending": "Une modification de commande attend une confirmation. Actualisez son état avant de soumettre une autre modification.",
       "serials_required": "Sélectionnez ou saisissez au moins un chargeur.",
       "backup_required": "Il est fortement recommandé de créer une sauvegarde complète avant de continuer.",
       "confirm_required": "Confirmez que les identifiants d’entité source sélectionnés seront réattribués avant de continuer.",
@@ -913,12 +917,12 @@
       "envoy_entry_loaded": "L’intégration Envoy n’a pas pu être temporairement déchargée pour la migration.",
       "incompatible_energy_total": "Les entités sélectionnées ne sont pas des totaux d’énergie compatibles.",
       "grid_profile_unavailable": "Le contrôle du profil réseau est indisponible.",
-      "grid_profile_installer_required": "Le contrôle du profil réseau nécessite un accès installateur à Enphase Activation.",
+      "grid_profile_installer_required": "Enphase a refusé l’autorisation de modifier le profil réseau.",
       "grid_profile_no_regions": "Aucune région de profil réseau n'est disponible pour le pays de ce site.",
       "grid_profile_no_profiles": "Aucun profil réseau ne correspond aux filtres sélectionnés.",
       "grid_profile_region_invalid": "La région de profil réseau sélectionnée est indisponible.",
       "grid_profile_profile_invalid": "Le profil réseau sélectionné n’est pas disponible pour le pays et la région de ce site.",
-      "grid_profile_gateway_required": "L’application du profil réseau nécessite un enregistrement Gateway Activation cloud.",
+      "grid_profile_gateway_required": "La modification du profil réseau nécessite une passerelle vérifiée et une configuration système connue.",
       "grid_profile_apply_failed": "Échec de l’application du profil réseau.",
       "grid_mode_invalid": "Sélectionnez Sur le réseau ou Hors réseau.",
       "grid_mode_already_active": "Le site est déjà dans le mode Réseau sélectionné.",
@@ -929,8 +933,9 @@
       "grid_otp_invalid_format": "Le code à usage unique doit contenir exactement quatre chiffres.",
       "grid_otp_invalid": "Le code à usage unique est invalide ou a expiré.",
       "grid_envoy_serial_missing": "La passerelle de ce site n'a pas pu être déterminée.",
-      "export_limit_unavailable": "Limite d’injection indisponible. Un accès installateur et une configuration compatible avec une seule passerelle sont requis.",
+      "export_limit_unavailable": "Limite d’injection indisponible.",
       "export_limit_invalid": "Saisissez un nombre entier de watts entre 0 et 100000.",
+      "grid_profile_selection_changed": "Configuration modifiée. Vérifiez les réglages actualisés et confirmez à nouveau.",
       "export_limit_changed": "Configuration modifiée. Vérifiez les réglages actualisés et confirmez à nouveau.",
       "export_limit_mismatch": "Le formulaire installateur Enphase ne correspond pas aux réglages de la passerelle. Actualisez les réglages et réessayez.",
       "export_limit_pending": "En attente de confirmation de la configuration. Actualisez l’état avant une autre modification.",
@@ -945,7 +950,7 @@
       "migration_no_targets": "Aucun capteur Enphase Energy compatible n’est disponible pour la migration.",
       "migration_partial_failure": "La migration s’est arrêtée après une réalisation partielle.\n\nAssociations terminées :\n{completed_mappings}\n\nÉchec lors du traitement de `{failed_entity_id}` : {failure_reason}\n\nRestaurez la sauvegarde si le résultat n’est pas acceptable.",
       "grid_profile_unavailable": "Le contrôle du profil réseau est indisponible.",
-      "grid_profile_installer_required": "Le contrôle du profil réseau nécessite un accès installateur à Enphase Activation.",
+      "grid_profile_installer_required": "Enphase a refusé l’autorisation de modifier le profil réseau.",
       "grid_profile_no_regions": "Aucune région de profil réseau n'est disponible pour le pays de ce site.",
       "grid_mode_unavailable": "Le contrôle du mode réseau n’est pas disponible pour ce site.",
       "grid_mode_blocked": "Le contrôle du mode réseau est actuellement bloqué : {reasons}.",

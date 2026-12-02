@@ -7,7 +7,7 @@ import time
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -1553,6 +1553,46 @@ async def test_config_entry_diagnostics_captures_grid_profile_runtime(
     diag = await diagnostics.async_get_config_entry_diagnostics(hass, config_entry)
 
     assert diag["coordinator"]["grid_profile"] == {}
+
+
+@pytest.mark.asyncio
+async def test_config_entry_diagnostics_reads_export_limit_cache_only(
+    hass, config_entry
+) -> None:
+    from custom_components.enphase_ev.export_limit_runtime import (
+        ExportLimitRuntime,
+        ExportLimitSnapshot,
+    )
+
+    coord = DummyCoordinator()
+    coord.hass = hass
+    coord.config_entry = config_entry
+    coord.client.async_get_export_limit_summary = AsyncMock()
+    config_entry.runtime_data = EnphaseRuntimeData(coordinator=coord)
+
+    diag = await diagnostics.async_get_config_entry_diagnostics(hass, config_entry)
+    assert "export_limit" not in diag["coordinator"]
+
+    runtime = ExportLimitRuntime(coord)
+    runtime.snapshot = ExportLimitSnapshot(
+        "private-gateway-test", True, True, False, 3.0, 1234.0, 567.0
+    )
+    runtime.pending = {"gateway": "private-pending-test", "watts": 4321}
+    runtime._portal_summary = "not_configured"
+    coord.export_limit_runtime = runtime
+    diag = await diagnostics.async_get_config_entry_diagnostics(hass, config_entry)
+    assert diag["coordinator"]["export_limit"] == {
+        "gateway_identity_verified": True,
+        "portal_summary": "not_configured",
+    }
+    serialized = json.dumps(diag, default=str)
+    assert "private-gateway-test" not in serialized
+    assert "private-pending-test" not in serialized
+
+    runtime.diagnostics = Mock(side_effect=RuntimeError("Unavailable"))
+    diag = await diagnostics.async_get_config_entry_diagnostics(hass, config_entry)
+    assert "export_limit" not in diag["coordinator"]
+    coord.client.async_get_export_limit_summary.assert_not_awaited()
 
 
 @pytest.mark.asyncio

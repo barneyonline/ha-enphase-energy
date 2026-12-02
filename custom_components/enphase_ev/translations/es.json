@@ -459,13 +459,13 @@
       "message": "Las actualizaciones de firmware son solo informativas."
     },
     "grid_profile_installer_required": {
-      "message": "El control de perfil de red requiere acceso de instalador de Enphase Activation."
+      "message": "Enphase denegó el permiso para cambiar el perfil de red."
     },
     "grid_profile_profile_invalid": {
       "message": "El perfil de red seleccionado no está disponible para el país y la región de este sitio."
     },
     "grid_profile_gateway_required": {
-      "message": "Aplicar el perfil de red requiere un registro Cloud Activation Gateway."
+      "message": "Para cambiar el perfil de red, se necesita una puerta de enlace verificada y conocer la configuración del sistema."
     },
     "grid_profile_apply_failed": {
       "message": "Error al aplicar el perfil de red."
@@ -476,6 +476,9 @@
     "grid_profile_region_invalid": {
       "message": "La región del perfil de red seleccionada no está disponible."
     },
+    "grid_profile_session_expired": {
+      "message": "La sesión de Enlighten ha caducado o ha sido rechazada. Abra Autenticación, vuelva a autenticarse e inténtelo de nuevo."
+    },
     "grid_profile_unavailable": {
       "message": "El control de perfil de red no está disponible."
     },
@@ -483,7 +486,7 @@
       "message": "Activa los controles de perfil de red para instaladores en las opciones de la integración antes de usar esta acción."
     },
     "export_limit_unavailable": {
-      "message": "Límite de vertido no disponible. Se requiere acceso de instalador y una configuración compatible con una sola pasarela."
+      "message": "Límite de vertido no disponible."
     },
     "export_limit_invalid": {
       "message": "Introduzca vatios enteros entre 0 y 100000."
@@ -723,8 +726,8 @@
         },
         "menu_option_descriptions": {
           "grid_toggle": "Configura los controles manuales del modo de red.",
-          "grid_profile": "Explorar y aplicar perfiles de red de Activation solo para instaladores.",
-          "export_limit": "Configurar los límites de vertido del sistema."
+          "grid_profile": "Consulta y aplica perfiles de red.",
+          "export_limit": "Configura o desactiva los límites de vertido a la red del sistema."
         }
       },
       "grid_toggle": {
@@ -762,7 +765,7 @@
       },
       "grid_profile_applied": {
         "title": "Actualización del perfil de red aceptada",
-        "description": "Enphase aceptó la actualización del perfil de red para **{selected_profile}**.\n\nID del perfil solicitado: **{requested_profile_id}**\n\nEstado en la nube: **{cloud_apply_status}**\n\nEl nuevo perfil puede tardar hasta **5 minutos** en aparecer como actual mientras la nube y el Gateway terminan de procesarlo. El sensor Grid Profile se actualizará cuando el registro de Activation informe el nuevo perfil actual."
+        "description": "Enphase aceptó la actualización del perfil de red para **{selected_profile}**.\n\nID del perfil solicitado: **{requested_profile_id}**\n\nEstado en la nube: **{cloud_apply_status}**\n\nLa actualización queda pendiente hasta que el estado de la pasarela confirme el nuevo perfil. El sensor de perfil de red se actualiza tras la confirmación."
       },
       "grid_toggle_otp": {
         "title": "Confirmar cambio de modo de red",
@@ -815,9 +818,9 @@
               "export_limit_controls_enabled": "Activar controles del límite de vertido"
             },
             "data_description": {
-              "grid_profile_controls_enabled": "Obtiene metadatos del perfil de red exclusivos para instaladores y activa las acciones de perfil. Desactivado de forma predeterminada. Requiere acceso de instalador. Valor predeterminado: Desactivado.",
+              "grid_profile_controls_enabled": "Consulta y aplica perfiles de red. Valor predeterminado: Desactivado.",
               "microinverter_power_enabled": "Activa todos los sensores de potencia de cada microinversor cuando la telemetría del instalador está disponible. Requiere acceso de instalador. Valor predeterminado: Desactivado.",
-              "export_limit_controls_enabled": "Configurar los límites de vertido del sistema. Requiere acceso de instalador. Valor predeterminado: Desactivado."
+              "export_limit_controls_enabled": "Configurar los límites de vertido del sistema. Valor predeterminado: Desactivado."
             }
           }
         },
@@ -850,8 +853,8 @@
           "microinverter_lifetime_energy_enabled": "Activa todos los sensores de energía de por vida de cada microinversor. Valor predeterminado: Desactivado.",
           "microinverter_power_enabled": "Activa todos los sensores de potencia de cada microinversor cuando la telemetría del instalador está disponible. Requiere acceso de instalador. Valor predeterminado: Desactivado.",
           "vpp_events_enabled": "Obtiene los horarios VPP/ELRP de Enphase y crea entidades de eventos solo para sitios inscritos. Desactivado de forma predeterminada. Valor predeterminado: Desactivado.",
-          "grid_profile_controls_enabled": "Obtiene metadatos del perfil de red exclusivos para instaladores y activa las acciones de perfil. Desactivado de forma predeterminada. Requiere acceso de instalador. Valor predeterminado: Desactivado.",
-          "export_limit_controls_enabled": "Configurar los límites de vertido del sistema. Requiere acceso de instalador. Valor predeterminado: Desactivado."
+          "grid_profile_controls_enabled": "Consulta y aplica perfiles de red. Valor predeterminado: Desactivado.",
+          "export_limit_controls_enabled": "Configurar los límites de vertido del sistema. Valor predeterminado: Desactivado."
         }
       },
       "export_limit": {
@@ -892,7 +895,7 @@
       },
       "export_limit_readonly": {
         "title": "Límite de vertido",
-        "description": "Límite de vertido no disponible. Se requiere acceso de instalador y una configuración compatible con una sola pasarela.\n\nConfiguración actual: **{current}**"
+        "description": "No se puede cambiar el límite de vertido.\n\nConfiguración actual: **{current}**"
       },
       "export_limit_defaults": {
         "title": "Valores predeterminados",
@@ -905,6 +908,7 @@
       }
     },
     "error": {
+      "control_change_pending": "Un cambio de control está pendiente de confirmación. Actualiza su estado antes de enviar otro cambio.",
       "serials_required": "Seleccione o introduzca al menos un cargador.",
       "backup_required": "Se recomienda encarecidamente crear una copia de seguridad completa antes de continuar.",
       "confirm_required": "Confirma que los identificadores de entidad de origen seleccionados se reasignarán antes de continuar.",
@@ -913,12 +917,12 @@
       "envoy_entry_loaded": "No se pudo descargar temporalmente la integración Envoy para la migración.",
       "incompatible_energy_total": "Las entidades seleccionadas no son totales de energía compatibles.",
       "grid_profile_unavailable": "El control de perfil de red no está disponible.",
-      "grid_profile_installer_required": "El control de perfil de red requiere acceso de instalador a Enphase Activation.",
+      "grid_profile_installer_required": "Enphase denegó el permiso para cambiar el perfil de red.",
       "grid_profile_no_regions": "No hay regiones de perfil de red disponibles para el país de este sitio.",
       "grid_profile_no_profiles": "Ningún perfil de red coincide con los filtros seleccionados.",
       "grid_profile_region_invalid": "La región de perfil de red seleccionada no está disponible.",
       "grid_profile_profile_invalid": "El perfil de red seleccionado no está disponible para el país y la región de este sitio.",
-      "grid_profile_gateway_required": "Aplicar el perfil de red requiere un registro de Gateway de Activation en la nube.",
+      "grid_profile_gateway_required": "Para cambiar el perfil de red, se necesita una puerta de enlace verificada y conocer la configuración del sistema.",
       "grid_profile_apply_failed": "No se pudo aplicar el perfil de red.",
       "grid_mode_invalid": "Seleccione En la red o Fuera de la red.",
       "grid_mode_already_active": "El sitio ya está en el modo de red seleccionado.",
@@ -929,8 +933,9 @@
       "grid_otp_invalid_format": "El código de un solo uso debe contener exactamente cuatro dígitos.",
       "grid_otp_invalid": "El código de un solo uso no es válido o ha caducado.",
       "grid_envoy_serial_missing": "No se pudo determinar la puerta de enlace para este sitio.",
-      "export_limit_unavailable": "Límite de vertido no disponible. Se requiere acceso de instalador y una configuración compatible con una sola pasarela.",
+      "export_limit_unavailable": "Límite de vertido no disponible.",
       "export_limit_invalid": "Introduzca vatios enteros entre 0 y 100000.",
+      "grid_profile_selection_changed": "La configuración ha cambiado. Revise los ajustes y confirme de nuevo.",
       "export_limit_changed": "La configuración ha cambiado. Revise los ajustes y confirme de nuevo.",
       "export_limit_mismatch": "El formulario del instalador de Enphase no coincide con los ajustes de la puerta de enlace. Actualiza los ajustes e inténtalo de nuevo.",
       "export_limit_pending": "Esperando confirmación de la configuración. Actualice el estado antes de otro cambio.",
@@ -945,7 +950,7 @@
       "migration_no_targets": "No hay sensores compatibles de Enphase Energy disponibles para migrar.",
       "migration_partial_failure": "La migración se detuvo tras completarse parcialmente.\n\nAsignaciones completadas:\n{completed_mappings}\n\nFalló al procesar `{failed_entity_id}`: {failure_reason}\n\nRestaura desde la copia de seguridad si el resultado no es aceptable.",
       "grid_profile_unavailable": "El control de perfil de red no está disponible.",
-      "grid_profile_installer_required": "El control de perfil de red requiere acceso de instalador a Enphase Activation.",
+      "grid_profile_installer_required": "Enphase denegó el permiso para cambiar el perfil de red.",
       "grid_profile_no_regions": "No hay regiones de perfil de red disponibles para el país de este sitio.",
       "grid_mode_unavailable": "El control del modo de red no está disponible para este sitio.",
       "grid_mode_blocked": "El control del modo de red está bloqueado actualmente: {reasons}.",

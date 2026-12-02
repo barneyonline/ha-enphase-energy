@@ -459,13 +459,13 @@
       "message": "A firmware-frissítések csak tájékoztató jellegűek."
     },
     "grid_profile_installer_required": {
-      "message": "A hálózati profil vezérléséhez Enphase Activation telepítői hozzáférés szükséges."
+      "message": "Az Enphase nem engedélyezte a hálózati profil módosítását."
     },
     "grid_profile_profile_invalid": {
       "message": "A kiválasztott hálózati profil nem érhető el a helyszín országában és régiójában."
     },
     "grid_profile_gateway_required": {
-      "message": "A hálózati profil alkalmazásához Cloud Activation Gateway-rekord szükséges."
+      "message": "A hálózati profil módosításához ellenőrzött átjáró és ismert rendszerkonfiguráció szükséges."
     },
     "grid_profile_apply_failed": {
       "message": "A hálózati profil alkalmazása sikertelen."
@@ -476,6 +476,9 @@
     "grid_profile_region_invalid": {
       "message": "A kiválasztott hálózati profil régiója nem érhető el."
     },
+    "grid_profile_session_expired": {
+      "message": "Az Enlighten-munkamenet lejárt vagy elutasításra került. Nyissa meg a Hitelesítés menüt, jelentkezzen be újra, majd próbálja újra."
+    },
     "grid_profile_unavailable": {
       "message": "A hálózati profil vezérlése nem érhető el."
     },
@@ -483,7 +486,7 @@
       "message": "A művelet használata előtt engedélyezze a telepítői hálózati profilvezérlést az integráció beállításaiban."
     },
     "export_limit_unavailable": {
-      "message": "A betáplálási korlát nem érhető el. Telepítői hozzáférés és támogatott, egyetlen átjárós konfiguráció szükséges."
+      "message": "A betáplálási korlát nem érhető el."
     },
     "export_limit_invalid": {
       "message": "Adjon meg egész wattértéket 0 és 100000 között."
@@ -723,8 +726,8 @@
         },
         "menu_option_descriptions": {
           "grid_toggle": "A kézi hálózati mód vezérlésének beállítása.",
-          "grid_profile": "Csak telepítőknek elérhető Activation hálózati profilok böngészése és alkalmazása.",
-          "export_limit": "A rendszer betáplálási korlátainak beállítása."
+          "grid_profile": "Hálózati profilok böngészése és alkalmazása.",
+          "export_limit": "A rendszer hálózati visszatáplálási korlátainak beállítása vagy kikapcsolása."
         }
       },
       "grid_toggle": {
@@ -762,7 +765,7 @@
       },
       "grid_profile_applied": {
         "title": "Hálózati profil frissítése elfogadva",
-        "description": "Az Enphase elfogadta a hálózati profil frissítését ehhez: **{selected_profile}**.\n\nKért profilazonosító: **{requested_profile_id}**\n\nFelhőállapot: **{cloud_apply_status}**\n\nAkár **5 percig** is eltarthat, amíg az új profil aktuálisként megjelenik, amíg a felhő és a Gateway befejezi a feldolgozást. A Grid Profile érzékelő akkor frissül, amikor az Activation rekord jelzi az új aktuális profilt."
+        "description": "Az Enphase elfogadta a hálózati profil frissítését ehhez: **{selected_profile}**.\n\nKért profilazonosító: **{requested_profile_id}**\n\nFelhőállapot: **{cloud_apply_status}**\n\nA frissítés függőben marad, amíg az átjáró állapota meg nem erősíti az új profilt. A hálózati profil érzékelője a megerősítés után frissül."
       },
       "grid_toggle_otp": {
         "title": "Erősítse meg a hálózati mód megváltoztatását",
@@ -815,9 +818,9 @@
               "export_limit_controls_enabled": "A betáplálási korlát vezérlésének engedélyezése"
             },
             "data_description": {
-              "grid_profile_controls_enabled": "Lekéri a csak telepítők számára elérhető hálózatiprofil-metaadatokat, és engedélyezi a profilműveleteket. Alapértelmezés szerint letiltva. Telepítői hozzáférést igényel. Alapértelmezés: Kikapcsolva.",
+              "grid_profile_controls_enabled": "Hálózati profilok böngészése és alkalmazása. Alapértelmezés: Kikapcsolva.",
               "microinverter_power_enabled": "Engedélyezi az összes mikroinverterenkénti teljesítményérzékelőt, ha elérhető a telepítői telemetria. Telepítői hozzáférést igényel. Alapértelmezés: Kikapcsolva.",
-              "export_limit_controls_enabled": "A rendszer betáplálási korlátainak beállítása. Telepítői hozzáférést igényel. Alapértelmezés: Kikapcsolva."
+              "export_limit_controls_enabled": "A rendszer betáplálási korlátainak beállítása. Alapértelmezés: Kikapcsolva."
             }
           }
         },
@@ -850,8 +853,8 @@
           "microinverter_lifetime_energy_enabled": "Engedélyezi az összes mikroinverterenkénti élettartamenergia-érzékelőt. Alapértelmezés: Kikapcsolva.",
           "microinverter_power_enabled": "Engedélyezi az összes mikroinverterenkénti teljesítményérzékelőt, ha elérhető a telepítői telemetria. Telepítői hozzáférést igényel. Alapértelmezés: Kikapcsolva.",
           "vpp_events_enabled": "Lekéri a VPP/ELRP ütemezéseket az Enphase-től, és csak a részt vevő helyszínekhez hoz létre eseményentitásokat. Alapértelmezés szerint kikapcsolva. Alapértelmezés: Kikapcsolva.",
-          "grid_profile_controls_enabled": "Lekéri a csak telepítők számára elérhető hálózatiprofil-metaadatokat, és engedélyezi a profilműveleteket. Alapértelmezés szerint letiltva. Telepítői hozzáférést igényel. Alapértelmezés: Kikapcsolva.",
-          "export_limit_controls_enabled": "A rendszer betáplálási korlátainak beállítása. Telepítői hozzáférést igényel. Alapértelmezés: Kikapcsolva."
+          "grid_profile_controls_enabled": "Hálózati profilok böngészése és alkalmazása. Alapértelmezés: Kikapcsolva.",
+          "export_limit_controls_enabled": "A rendszer betáplálási korlátainak beállítása. Alapértelmezés: Kikapcsolva."
         }
       },
       "export_limit": {
@@ -892,7 +895,7 @@
       },
       "export_limit_readonly": {
         "title": "Betáplálási korlát",
-        "description": "A betáplálási korlát nem érhető el. Telepítői hozzáférés és támogatott, egyetlen átjárós konfiguráció szükséges.\n\nJelenlegi beállítás: **{current}**"
+        "description": "A betáplálási korlát nem módosítható.\n\nJelenlegi beállítás: **{current}**"
       },
       "export_limit_defaults": {
         "title": "Alapértelmezett beállítások",
@@ -905,6 +908,7 @@
       }
     },
     "error": {
+      "control_change_pending": "Egy vezérlési módosítás megerősítésre vár. Újabb módosítás elküldése előtt frissítse az állapotát.",
       "serials_required": "Válasszon vagy adjon meg legalább egy töltőt.",
       "backup_required": "Folytatás előtt erősen ajánlott teljes biztonsági mentést készíteni.",
       "confirm_required": "Megerősítés szükséges, hogy a kiválasztott forrásentitás-azonosítók újra lesznek rendelve, mielőtt továbblép.",
@@ -913,12 +917,12 @@
       "envoy_entry_loaded": "Az Envoy integrációt nem sikerült ideiglenesen leállítani a migrációhoz.",
       "incompatible_energy_total": "A kiválasztott entitások nem kompatibilis halmozott energiaösszegek.",
       "grid_profile_unavailable": "A hálózati profil vezérlése nem érhető el.",
-      "grid_profile_installer_required": "A hálózati profil vezérléséhez telepítői hozzáférés szükséges az Enphase Activation szolgáltatáshoz.",
+      "grid_profile_installer_required": "Az Enphase nem engedélyezte a hálózati profil módosítását.",
       "grid_profile_no_regions": "Ehhez a helyszínországhoz nem érhető el hálózati profil régió.",
       "grid_profile_no_profiles": "Nincs a kiválasztott szűrőknek megfelelő hálózati profil.",
       "grid_profile_region_invalid": "A kiválasztott hálózati profil régió nem érhető el.",
       "grid_profile_profile_invalid": "A kiválasztott hálózati profil nem érhető el ehhez a helyszínországhoz és régióhoz.",
-      "grid_profile_gateway_required": "A hálózati profil alkalmazásához felhőbeli Activation Gateway rekord szükséges.",
+      "grid_profile_gateway_required": "A hálózati profil módosításához ellenőrzött átjáró és ismert rendszerkonfiguráció szükséges.",
       "grid_profile_apply_failed": "A hálózati profil alkalmazása sikertelen.",
       "grid_mode_invalid": "Válassza az On Grid vagy Off Grid lehetőséget.",
       "grid_mode_already_active": "A helyszín már a kiválasztott hálózati módban van.",
@@ -929,8 +933,9 @@
       "grid_otp_invalid_format": "Az egyszeri kódnak pontosan négy számjegyből kell állnia.",
       "grid_otp_invalid": "Az egyszeri kód érvénytelen vagy lejárt.",
       "grid_envoy_serial_missing": "A helyszín átjárója nem határozható meg.",
-      "export_limit_unavailable": "A betáplálási korlát nem érhető el. Telepítői hozzáférés és támogatott, egyetlen átjárós konfiguráció szükséges.",
+      "export_limit_unavailable": "A betáplálási korlát nem érhető el.",
       "export_limit_invalid": "Adjon meg egész wattértéket 0 és 100000 között.",
+      "grid_profile_selection_changed": "A konfiguráció megváltozott. Ellenőrizze a frissített beállításokat, és erősítse meg újra.",
       "export_limit_changed": "A konfiguráció megváltozott. Ellenőrizze a frissített beállításokat, és erősítse meg újra.",
       "export_limit_mismatch": "Az Enphase telepítői űrlapja nem egyezik az átjáró beállításaival. Frissítse a beállításokat, és próbálja újra.",
       "export_limit_pending": "A konfiguráció megerősítésére vár. Újabb módosítás előtt frissítse az állapotot.",
@@ -945,7 +950,7 @@
       "migration_no_targets": "Nincsenek elérhető kompatibilis Enphase Energy érzékelők a migrációhoz.",
       "migration_partial_failure": "A migráció részleges befejezés után leállt.\n\nBefejezett hozzárendelések:\n{completed_mappings}\n\nHiba a(z) `{failed_entity_id}` feldolgozásakor: {failure_reason}\n\nHa az eredmény nem elfogadható, állítsa vissza a biztonsági mentést.",
       "grid_profile_unavailable": "A hálózati profil vezérlése nem érhető el.",
-      "grid_profile_installer_required": "A hálózati profil vezérléséhez telepítői hozzáférés szükséges az Enphase Activation szolgáltatáshoz.",
+      "grid_profile_installer_required": "Az Enphase nem engedélyezte a hálózati profil módosítását.",
       "grid_profile_no_regions": "Ehhez a helyszínországhoz nem érhető el hálózati profil régió.",
       "grid_mode_unavailable": "A hálózati mód vezérlése nem érhető el ezen a helyszínen.",
       "grid_mode_blocked": "A hálózati mód vezérlése jelenleg le van tiltva: {reasons}.",

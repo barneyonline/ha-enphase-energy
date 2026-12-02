@@ -115,6 +115,15 @@ def test_normalize_gateway_phase_map_skips_invalid_values() -> None:
     assert InventoryRuntime._normalize_gateway_phase_map([]) == {}  # noqa: SLF001
 
 
+def test_phase_map_normalization_drops_duplicate_canonical_serials() -> None:
+    assert (
+        InventoryRuntime._normalize_gateway_phase_map(  # noqa: SLF001
+            {"GW": {"isEnsemble": True}, " GW ": {"isEnsemble": False}}
+        )
+        == {}
+    )
+
+
 def test_phase_map_prefers_primary_gateway_for_inventory_and_grid_control(
     coordinator_factory,
 ) -> None:
@@ -125,6 +134,7 @@ def test_phase_map_prefers_primary_gateway_for_inventory_and_grid_control(
     )
 
     assert coord.inventory_view.primary_gateway_serial() == "GW-2"
+    assert coord.inventory_view.verified_primary_gateway_identity() == ("GW-2", False)
     assert coord.battery_runtime.grid_envoy_serial() == "GW-2"
 
 
@@ -133,6 +143,7 @@ def test_phase_map_falls_back_to_default_then_single_gateway(
 ) -> None:
     coord = coordinator_factory()
     _set_gateway_members(coord)
+    assert coord.inventory_view.verified_primary_gateway_identity() == (None, True)
     coord.inventory_runtime._gateway_phase_map = {  # noqa: SLF001
         "GW-1": {"is_default_gateway": True},
         "GW-2": {"is_primary_gateway": False},
@@ -143,6 +154,37 @@ def test_phase_map_falls_back_to_default_then_single_gateway(
         "GW-2": {"total_phase": 3}
     }
     assert coord.inventory_runtime.gateway_phase_map_preferred_serial() == "GW-2"
+
+
+def test_verified_gateway_identity_detects_serial_less_inventory(coordinator_factory):
+    coord = coordinator_factory()
+    _set_gateway_members(coord)
+    devices = coord._type_device_buckets["envoy"]["devices"]
+    devices[0].pop("serial_number")
+    assert coord.inventory_view.primary_gateway_serial() is None
+    assert coord.inventory_view.verified_primary_gateway_identity() == (None, True)
+
+
+def test_verified_gateway_identity_distinguishes_authoritative_empty_inventory(
+    coordinator_factory,
+):
+    coord = coordinator_factory()
+    coord.inventory_runtime._set_type_device_buckets({}, [])
+    coord._devices_inventory_ready = False
+    assert coord.inventory_view.verified_primary_gateway_identity() == (None, False)
+
+    coord._devices_inventory_ready = True
+    assert coord.inventory_view.verified_primary_gateway_identity() == (None, True)
+
+
+def test_verified_gateway_identity_rejects_unmatched_phase_map(coordinator_factory):
+    coord = coordinator_factory()
+    _set_gateway_members(coord)
+    devices = coord._type_device_buckets["envoy"]["devices"]
+    devices.pop()
+    coord.inventory_runtime._gateway_phase_map = {"GW-2": {"is_primary_gateway": True}}
+    assert coord.inventory_view.primary_gateway_serial() == "GW-1"
+    assert coord.inventory_view.verified_primary_gateway_identity() == (None, True)
 
 
 def test_gateway_phase_map_summary_and_sensor_attributes(coordinator_factory) -> None:
@@ -344,6 +386,252 @@ async def test_phase_map_invalidates_cached_gateway_metadata_with_inventory_cach
         await coord.inventory_runtime._async_refresh_gateway_phase_map(force=True)
         invalidate.assert_called_once_with()
     inventory_fetcher.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ("flags", "expected"),
+    [
+        ({"GW-1": {"isPrimaryGateway": True}}, ("GW-1", False)),
+        ({"GW-2": {"isDefaultGateway": True}}, ("GW-2", False)),
+        (
+            {
+                "GW-1": {"isPrimaryGateway": True},
+                "GW-2": {"isPrimaryGateway": True},
+            },
+            (None, True),
+        ),
+        (
+            {
+                "GW-1": {"isDefaultGateway": True},
+                "GW-2": {"isDefaultGateway": True},
+            },
+            (None, True),
+        ),
+        ({"GW-2": {}}, (None, True)),
+        ({"GW-3": {"isPrimaryGateway": True}}, (None, True)),
+    ],
+)
+def test_verified_gateway_requires_an_unambiguous_explicit_preference(
+    coordinator_factory, flags, expected
+) -> None:
+    coord = coordinator_factory()
+    _set_gateway_members(coord)
+    coord.inventory_runtime._set_shared_state_attr(
+        "_gateway_phase_map", InventoryRuntime._normalize_gateway_phase_map(flags)
+    )
+
+    assert coord.inventory_view.verified_primary_gateway_identity() == expected
+    assert coord.inventory_view.primary_gateway_serial() in {"GW-1", "GW-2"}
+
+
+@pytest.mark.parametrize("has_preference", [False, True])
+def test_verified_gateway_rejects_conflicting_inventory_serial_aliases(
+    coordinator_factory, has_preference
+) -> None:
+    coord = coordinator_factory()
+    _set_gateway_members(coord)
+    members = coord._type_device_buckets["envoy"]["devices"]
+    members.pop()
+    members[0]["serialNumber"] = "GW-2"
+    if has_preference:
+        coord.inventory_runtime._set_shared_state_attr(
+            "_gateway_phase_map", {"GW-1": {"is_primary_gateway": True}}
+        )
+
+    assert coord.inventory_view.primary_gateway_serial() == "GW-1"
+    assert coord.inventory_view.verified_primary_gateway_identity() == (None, True)
+    assert coord.inventory_view.verified_gateway_identity("GW-1") == (None, True)
+    assert coord.inventory_view.verified_gateway_identity("GW-2") == (None, True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("conflict_first", [False, True])
+@pytest.mark.parametrize(
+    "conflict_kind", ["serial-alias", "name", "channel_type", "channelType"]
+)
+async def test_inventory_ingestion_preserves_conflict_for_write_verification(
+    coordinator_factory, conflict_first, conflict_kind
+) -> None:
+    coord = coordinator_factory()
+    clean = {"serial_number": "GW-1", "name": "IQ Gateway"}
+    conflict = {
+        "serial-alias": {"serialNumber": "GW-2"},
+        "name": {"name": "Production Meter"},
+        "channel_type": {"channel_type": "production"},
+        "channelType": {"channelType": "production"},
+    }
+    conflicting = {**clean, **conflict[conflict_kind]}
+    records = [conflicting, clean] if conflict_first else [clean, conflicting]
+    coord.client = SimpleNamespace(
+        devices_inventory=AsyncMock(
+            return_value={"result": [{"type": "envoy", "devices": records}]}
+        )
+    )
+
+    await coord.inventory_runtime._async_refresh_devices_inventory(force=True)
+
+    if conflict_kind == "serial-alias":
+        assert coord.inventory_view.primary_gateway_serial() == "GW-1"
+    assert coord.inventory_view.verified_primary_gateway_identity() == (None, True)
+    assert coord.inventory_view.verified_gateway_identity("GW-1") == (None, True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reverse", [False, True])
+async def test_gateway_role_aliases_must_agree_within_one_row(
+    coordinator_factory, reverse
+) -> None:
+    coord = coordinator_factory()
+    channel, alias = ("production", "gateway") if reverse else ("gateway", "production")
+    gateway = {
+        "serial_number": "GW-1",
+        "name": "IQ Gateway",
+        "channel_type": channel,
+        "channelType": alias,
+    }
+    coord.client = SimpleNamespace(
+        devices_inventory=AsyncMock(
+            return_value={"result": [{"type": "envoy", "devices": [gateway]}]}
+        )
+    )
+    await coord.inventory_runtime._async_refresh_devices_inventory(force=True)
+    assert coord.inventory_view.verified_primary_gateway_identity() == (None, True)
+    assert coord.inventory_view.verified_gateway_identity("GW-1") == (None, True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("explicitly_retired", [False, True])
+async def test_inactive_inventory_revokes_write_identity_without_removing_display(
+    coordinator_factory, explicitly_retired
+) -> None:
+    coord = coordinator_factory()
+    gateway = {"serial_number": "GW-1", "name": "IQ Gateway"}
+    fetcher = AsyncMock(
+        side_effect=[
+            {"result": [{"type": "envoy", "devices": [gateway]}]},
+            {
+                "result": [
+                    {
+                        "type": "envoy",
+                        "devices": (
+                            [{**gateway, "isRetired": True}]
+                            if explicitly_retired
+                            else []
+                        ),
+                    }
+                ]
+            },
+            {"result": []},
+            {
+                "result": [
+                    {"type": "envoy", "devices": [{**gateway, "isRetired": False}]}
+                ]
+            },
+        ]
+    )
+    coord.client = SimpleNamespace(devices_inventory=fetcher)
+    runtime = coord.inventory_runtime
+    await runtime._async_refresh_devices_inventory(force=True)
+    assert coord.inventory_view.verified_primary_gateway_identity() == ("GW-1", False)
+
+    for _ in range(2):
+        await runtime._async_refresh_devices_inventory(force=True)
+        assert coord.inventory_view.primary_gateway_serial() == "GW-1"
+        assert coord.inventory_view.verified_primary_gateway_identity() == (None, True)
+        assert coord.inventory_view.verified_gateway_identity("GW-1") == (None, True)
+
+    await runtime._async_refresh_devices_inventory(force=True)
+    assert coord.inventory_view.verified_primary_gateway_identity() == ("GW-1", False)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reverse", [False, True])
+async def test_inventory_publishes_restored_and_new_gateways_together(
+    coordinator_factory, reverse
+) -> None:
+    coord = coordinator_factory()
+    first = {"serialNumber": "GW-1", "name": "IQ Gateway"}
+    second = {"serialNumber": "GW-2", "name": "IQ Gateway"}
+    active = [second, first] if reverse else [first, second]
+    fetcher = AsyncMock(
+        side_effect=[
+            {"result": [{"type": "envoy", "devices": [first]}]},
+            {"result": [{"type": "envoy", "devices": [{**first, "isRetired": True}]}]},
+            {"result": [{"type": "envoy", "devices": active}]},
+        ]
+    )
+    coord.client = SimpleNamespace(devices_inventory=fetcher)
+    runtime = coord.inventory_runtime
+    await runtime._async_refresh_devices_inventory(force=True)
+    await runtime._async_refresh_devices_inventory(force=True)
+    seen = []
+
+    def observe():
+        seen.append(coord.inventory_view.verified_primary_gateway_identity())
+
+    remove = coord.async_add_listener(observe)
+    try:
+        await runtime._async_refresh_devices_inventory(force=True)
+    finally:
+        remove()
+
+    assert seen == [(None, True)]
+    assert coord.inventory_view.verified_gateway_identity("GW-1") == ("GW-1", False)
+    assert coord.inventory_view.verified_gateway_identity("GW-2") == ("GW-2", False)
+
+
+@pytest.mark.asyncio
+async def test_explicit_empty_gateway_inventory_is_authoritative_on_cold_start(
+    coordinator_factory,
+) -> None:
+    coord = coordinator_factory()
+    coord.client = SimpleNamespace(
+        devices_inventory=AsyncMock(
+            return_value={"result": [{"type": "envoy", "devices": []}]}
+        )
+    )
+
+    await coord.inventory_runtime._async_refresh_devices_inventory(force=True)
+
+    assert coord.inventory_view.verified_primary_gateway_identity() == (None, True)
+    assert coord.inventory_view.verified_gateway_identity("GW-1") == (None, True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("previous_gateway", ["none", "restored", "live"])
+async def test_inventory_without_envoy_bucket_does_not_replace_gateway_verification(
+    coordinator_factory, previous_gateway
+) -> None:
+    coord = coordinator_factory()
+    other_devices = {
+        "result": [{"type": "encharge", "devices": [{"serial_number": "battery"}]}]
+    }
+    fetcher = AsyncMock()
+    coord.client = SimpleNamespace(devices_inventory=fetcher)
+    runtime = coord.inventory_runtime
+    gateway = {"serialNumber": "GW-1", "name": "IQ Gateway"}
+    if previous_gateway == "restored":
+        coord.discovery_snapshot.apply(
+            {
+                "type_device_buckets": {"envoy": {"devices": [gateway]}},
+                "type_device_order": ["envoy"],
+            }
+        )
+        assert coord.inventory_view.primary_gateway_serial() == "GW-1"
+        assert coord.inventory_view.verified_primary_gateway_identity() == (None, False)
+        assert coord.inventory_view.verified_gateway_identity("GW-1") == (None, False)
+    elif previous_gateway == "live":
+        fetcher.return_value = {"result": [{"type": "envoy", "devices": [gateway]}]}
+        await runtime._async_refresh_devices_inventory(force=True)
+
+    fetcher.return_value = other_devices
+    await runtime._async_refresh_devices_inventory(force=True)
+
+    expected = ("GW-1", False) if previous_gateway == "live" else (None, False)
+    assert coord.inventory_view.verified_primary_gateway_identity() == expected
+    assert coord.inventory_view.verified_gateway_identity("GW-1") == expected
+    if previous_gateway == "restored":
+        assert coord.inventory_view.primary_gateway_serial() == "GW-1"
 
 
 def test_devices_inventory_refresh_due_when_only_phase_map_is_due(

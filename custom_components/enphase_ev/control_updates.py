@@ -130,6 +130,14 @@ class ControlUpdates:
             self._cancel_timeout(update)
         self.publish()
 
+    def record_uncertain_delivery(
+        self, control: str, serial: str | None = None
+    ) -> None:
+        """Keep the submitted change eligible for confirmation after a lost response."""
+        key = (control, serial)
+        if (update := self.updates.get(key)) is not None:
+            self.finish(key, update)
+
     @staticmethod
     def _matches(update: ControlUpdate) -> bool:
         from .control_values import matches_requested

@@ -6,6 +6,7 @@ import base64
 import asyncio
 import json
 import time
+from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, Mock
 
@@ -17,6 +18,14 @@ from yarl import URL
 from custom_components.enphase_ev.api_client import authentication as api_authentication
 from custom_components.enphase_ev import api
 from custom_components.enphase_ev.api_client import common as api_common
+from custom_components.enphase_ev.api_client.errors import (
+    ActivationReadDeferred,
+    ActivationSessionExpired,
+    ActivationSettingsRetryError,
+)
+from custom_components.enphase_ev.cloud_retry import retry_after_delay
+
+from .api_test_helpers import ResponseContent
 
 
 def _build_jwt(exp: int) -> str:
@@ -29,6 +38,84 @@ def _make_cre(status: int, message: str = "error") -> aiohttp.ClientResponseErro
     req_info = SimpleNamespace(real_url="https://example.test")
     return aiohttp.ClientResponseError(
         request_info=req_info, history=(), status=status, message=message
+    )
+
+
+@pytest.mark.parametrize(
+    ("markup", "login"),
+    [
+        ('<form><input type="password"></form>', True),
+        ('<form action="/login/login"></form>', True),
+        (
+            '<form action="https://other.example/login"><input type="password"></form>',
+            False,
+        ),
+        ('<form action="https://["><input type="password"></form>', False),
+        ('<form hidden action="/login/login"><input type="password"></form>', False),
+        ('<template><div><input type="password"></div></template>', False),
+        ('<textarea><input type="password"></textarea>', False),
+        ('<div hidden><input type="password"></div>', False),
+        ('<div inert><input type="password"></div>', False),
+        ('<fieldset disabled><input type="password"></fieldset>', False),
+        (
+            '<form><fieldset disabled><legend><input type="password"></legend></fieldset></form>',
+            True,
+        ),
+        (
+            '<fieldset disabled><legend>Notice</legend><legend><input type="password"></legend></fieldset>',
+            False,
+        ),
+        (
+            '<div hidden><fieldset disabled><legend><input type="password"></legend></fieldset></div>',
+            False,
+        ),
+        ('<input disabled type="password">', False),
+        ('<iframe><input type="password"></iframe>', False),
+        ('<xmp><input type="password"></xmp>', False),
+        ('<input hidden type="password"><input type="password">', True),
+        ('<div hidden><p>Notice</div><form action="/login/login"></form>', True),
+        ('<div><p hidden>Notice</div><form action="/login/login"></form>', True),
+        ('<div hidden><iframe></div><input type="password"></iframe></div>', False),
+        ('<ul><li hidden>Notice<li><form action="/login/login"></form></ul>', True),
+        ('<p hidden><strong>Notice<form action="/login/login"></form>', True),
+        (
+            '<details open><p hidden>Notice<summary>Sign in</summary><input type="password"></details>',
+            True,
+        ),
+        (
+            '<head hidden><title>Enphase</title><body><form action="/login/login"></form>',
+            True,
+        ),
+        (
+            '<head hidden><title>Enphase</title><div hidden><input type="password"></div>',
+            False,
+        ),
+        ('<ul><li hidden><ul><li><form action="/login/login"></form></ul></ul>', False),
+        ('<p hidden><template><form action="/login/login"></form></template>', False),
+        ('<!--[if IE]><input type="password"><![endif]-->', False),
+        ('<form action="/elsewhere"></form><input type="password">', True),
+    ],
+)
+def test_strict_login_detection_requires_an_active_enlighten_control(markup, login):
+    from custom_components.enphase_ev.api_client.errors import _is_enphase_login_wall
+
+    assert (
+        _is_enphase_login_wall(
+            endpoint="/app-api/example",
+            payload=f"<html>{markup}</html>",
+            expected_html=True,
+        )
+        is login
+    )
+
+
+def test_strict_login_detection_with_omitted_html_element():
+    from custom_components.enphase_ev.api_client.errors import _is_enphase_login_wall
+
+    assert _is_enphase_login_wall(
+        endpoint="/app-api/example",
+        payload='<!doctype html></p><body><p hidden>Notice<form action="/login/login">',
+        expected_html=True,
     )
 
 
@@ -47,6 +134,7 @@ class FakeResponse:
         self.status = status
         self._json_body = json_body
         self._text_body = text_body
+        self.content = ResponseContent(text_body)
         self._raise_text = raise_text
         self.headers = headers or {"Content-Type": "application/json"}
         self.reason = "reason"
@@ -123,6 +211,1478 @@ def test_export_limit_readback_post_shares_the_enlighten_read_budget() -> None:
     assert not api._should_limit_enlighten_read_request(
         "PUT", f"{origin}/site_pel_settings/123"
     )
+
+
+@pytest.mark.asyncio
+async def test_export_limit_summary_uses_the_authenticated_portal_get() -> None:
+    payload = {"pel_type": "Not Configured", "export_limit": None}
+    shared = FakeSession([])
+    stateless = FakeSession([FakeResponse(json_body=payload), FakeResponse(status=401)])
+    request = Mock(wraps=stateless.request)
+    stateless.request = request
+    reauthenticate = AsyncMock()
+    client = api.EnphaseEVClient(
+        shared,
+        "123",
+        "stored-eauth",
+        "session=stored-cookie; xsrf-token=stored-csrf",
+        reauth_callback=reauthenticate,
+        cookie_header_session=stateless,
+    )
+    client._h["Authorization"] = "Bearer legacy-authorization"
+
+    assert await client.async_get_export_limit_summary() == payload
+    with pytest.raises(api.Unauthorized):
+        await client.async_get_export_limit_summary()
+
+    assert not shared.calls
+    reauthenticate.assert_not_awaited()
+    assert request.call_count == 2
+    for call in request.call_args_list:
+        assert call.args == (
+            "GET",
+            f"{api.BASE_URL}/app-api/123/get_pel_details",
+        )
+        assert call.kwargs["allow_redirects"] is False
+        assert call.kwargs["headers"]["Cookie"] == (
+            "session=stored-cookie; xsrf-token=stored-csrf"
+        )
+        assert {"json", "data"}.isdisjoint(call.kwargs)
+        assert {"Authorization", "e-auth-token", "X-CSRF-Token"}.isdisjoint(
+            call.kwargs["headers"]
+        )
+
+
+def test_activation_reference_data_shares_the_enlighten_read_budget() -> None:
+    url = "https://api.enphaseenergy.com/api/v4/details/reference_data"
+    assert api._should_limit_enlighten_read_request("GET", url)
+    assert api._should_limit_enlighten_read_request("HEAD", url)
+    assert not api._should_limit_enlighten_read_request("POST", url)
+    assert not api._should_limit_enlighten_read_request("GET", f"{url}/other")
+    assert not api._should_limit_enlighten_read_request("GET", f"{url}?extra=1")
+    assert not api._should_limit_enlighten_read_request(
+        "GET", "https://api.enphaseenergy.com.other.test/api/v4/details/reference_data"
+    )
+
+
+def test_grid_profile_catalog_post_shares_the_enlighten_read_budget() -> None:
+    modern = f"{api.BASE_URL}/service/activation_backend_ms/api/v4/systems/123"
+    legacy = f"{api.BASE_URL}/service/activation_backend/api/gateway/v4/systems/123"
+    assert api._should_limit_enlighten_read_request(
+        "POST", f"{modern}/grid_profiles_filtered"
+    )
+    assert not api._should_limit_enlighten_read_request(
+        "POST", f"{legacy}/grid_profiles_filtered"
+    )
+    assert not api._should_limit_enlighten_read_request("POST", f"{modern}/envoys")
+    assert not api._should_limit_enlighten_read_request("PUT", f"{legacy}/envoys")
+
+
+@pytest.mark.parametrize(
+    ("status", "error_type"),
+    [(200, None), (401, ActivationSessionExpired), (403, api.ActivationAccessDenied)],
+)
+async def test_grid_profile_catalog_rebuilds_headers_after_401(status, error_type):
+    payload = {"grid_profiles": {}}
+    stateless = FakeSession(
+        [FakeResponse(status=401), FakeResponse(status=status, json_body=payload)]
+    )
+    client = api.EnphaseEVClient(
+        FakeSession([]),
+        "123",
+        "stored-eauth",
+        "session=stored-cookie",
+        cookie_header_session=stateless,
+    )
+    client._activation_token = "old.header.signature"
+
+    async def renew(*, force):
+        assert force
+        client._activation_token = "fresh.header.signature"
+        return True
+
+    client.async_prepare_activation_auth = AsyncMock(side_effect=renew)
+    if error_type is None:
+        assert (
+            await client.async_get_grid_profiles_filtered(country="AU", state="VIC")
+            == payload
+        )
+    else:
+        with pytest.raises(error_type):
+            await client.async_get_grid_profiles_filtered(country="AU", state="VIC")
+
+    client.async_prepare_activation_auth.assert_awaited_once_with(force=True)
+    assert [method for method, _, _ in stateless.calls] == ["POST", "POST"]
+    assert [
+        request["headers"]["Authorization"] for _, _, request in stateless.calls
+    ] == ["Bearer old.header.signature", "Bearer fresh.header.signature"]
+
+
+@pytest.mark.parametrize("status", [200, 401])
+async def test_grid_catalog_retries_stored_auth_after_settings_denies_access(status):
+    payload = {"grid_profiles": {}}
+    stateless = FakeSession(
+        [FakeResponse(status=401), FakeResponse(status=status, json_body=payload)]
+    )
+    client = api.EnphaseEVClient(
+        FakeSession([]),
+        "123",
+        "stored-eauth",
+        "session=stored-cookie; enlighten_manager_token_production=stored.header.signature",
+        cookie_header_session=stateless,
+    )
+    client._activation_token = "old.header.signature"
+    client.async_prepare_activation_auth = AsyncMock(
+        side_effect=api.ActivationAccessDenied("Settings denied access")
+    )
+    if status == 401:
+        with pytest.raises(ActivationSessionExpired):
+            await client.async_get_grid_profiles_filtered(country="AU", state="VIC")
+    else:
+        assert (
+            await client.async_get_grid_profiles_filtered(country="AU", state="VIC")
+            == payload
+        )
+
+    client.async_prepare_activation_auth.assert_awaited_once_with(force=True)
+    assert [method for method, _, _ in stateless.calls] == ["POST", "POST"]
+    assert stateless.calls[1][2]["headers"]["Authorization"] == (
+        "Bearer stored.header.signature"
+    )
+
+
+@pytest.mark.parametrize("retry_after", [None, "0"])
+async def test_activation_catalog_stops_if_refresh_proves_session_expired(retry_after):
+    headers = {"Retry-After": retry_after} if retry_after is not None else {}
+    stateless = FakeSession([FakeResponse(status=401, headers=headers)])
+    client = api.EnphaseEVClient(
+        FakeSession([]),
+        "123",
+        "stored-eauth",
+        "session=fixture",
+        cookie_header_session=stateless,
+    )
+    client._activation_token = "old.header.signature"
+    client.async_prepare_activation_auth = AsyncMock(
+        side_effect=ActivationSessionExpired("Settings login expired")
+    )
+    with pytest.raises(ActivationSessionExpired, match="Settings login expired"):
+        await client.async_get_grid_profiles_filtered(country="AU", state="VIC")
+
+    assert len(stateless.calls) == 1
+    client.async_prepare_activation_auth.assert_awaited_once_with(force=True)
+
+
+async def test_activation_read_preserves_unclassified_forbidden_response():
+    from custom_components.enphase_ev.api_client.errors import (
+        UnclassifiedForbiddenResponse,
+    )
+
+    client = api.EnphaseEVClient(
+        FakeSession([]), "123", "stored-eauth", "session=fixture"
+    )
+    error = UnclassifiedForbiddenResponse(None, (), status=403)
+    client._json = AsyncMock(side_effect=error)
+    client.async_prepare_activation_auth = AsyncMock()
+    with pytest.raises(UnclassifiedForbiddenResponse) as caught:
+        await client.async_get_activation_device_list()
+
+    assert caught.value is error
+    client.async_prepare_activation_auth.assert_not_awaited()
+
+
+async def test_activation_device_read_uses_stored_auth_when_bootstrap_is_throttled():
+    payload = {"devices": []}
+    stateless = FakeSession([FakeResponse(status=403), FakeResponse(json_body=payload)])
+    client = api.EnphaseEVClient(
+        FakeSession([]),
+        "123",
+        "fixture-eauth",
+        "enlighten_manager_token_production=stored.header.signature",
+        cookie_header_session=stateless,
+    )
+    client._activation_token = "old.header.signature"
+    client.async_prepare_activation_auth = AsyncMock(
+        side_effect=ActivationSettingsRetryError(
+            aiohttp.ClientResponseError(
+                None, (), status=429, headers={"Retry-After": "600"}
+            )
+        )
+    )
+
+    assert await client.async_get_activation_device_list() == payload
+    client.async_prepare_activation_auth.assert_awaited_once_with(force=True)
+    assert [call[2]["headers"]["Authorization"] for call in stateless.calls] == [
+        "Bearer old.header.signature",
+        "Bearer stored.header.signature",
+    ]
+
+
+@pytest.mark.parametrize("kind", ["http", "unauthorized", "login-wall"])
+async def test_activation_read_retry_after_prevents_inline_reauth(kind):
+    from custom_components.enphase_ev.api_client.errors import HttpUnauthorized
+
+    client = api.EnphaseEVClient(
+        FakeSession([]), "123", "stored-eauth", "session=fixture"
+    )
+    client._activation_token = "old.header.signature"
+    if kind == "http":
+        error = aiohttp.ClientResponseError(
+            None, (), status=403, headers={"Retry-After": "600"}
+        )
+    elif kind == "unauthorized":
+        error = HttpUnauthorized(retry_after="600")
+    else:
+        error = api.EnphaseLoginWallUnauthorized(
+            endpoint=None, request_label="Activation", status=403
+        )
+        error.__cause__ = HttpUnauthorized(retry_after="600")
+    client._json = AsyncMock(side_effect=error)
+    client.async_prepare_activation_auth = AsyncMock()
+
+    with pytest.raises(api.ActivationAccessDenied) as caught:
+        await client.async_get_activation_device_list()
+
+    assert retry_after_delay(caught.value) == 600
+    client._json.assert_awaited_once()
+    client.async_prepare_activation_auth.assert_not_awaited()
+
+
+@pytest.mark.parametrize("status", [429, 503])
+async def test_activation_provider_deadline_fences_legacy_reads(
+    monkeypatch, loopback_sockets, grid_profile_coordinator_factory, status
+):
+    from aiohttp import web
+    from aiohttp.test_utils import TestServer
+
+    from custom_components.enphase_ev.api_client import activation_surface
+    from custom_components.enphase_ev.grid_profile_runtime import (
+        ACTIVATION_GRID_PROFILE_FAMILY,
+        GridProfileRuntime,
+    )
+
+    from .test_grid_profile_runtime import _FakeGridProfileClient
+
+    requests = []
+
+    async def respond(request):
+        requests.append(request.path)
+        if request.path.endswith("/activations/123"):
+            return web.Response(status=status, headers={"Retry-After": "600"})
+        return web.json_response({"devices": []})
+
+    app = web.Application()
+    app.router.add_get("/{path:.*}", respond)
+    async with TestServer(app) as server, aiohttp.ClientSession() as session:
+        monkeypatch.setattr(
+            activation_surface, "BASE_URL", str(server.make_url("/")).rstrip("/")
+        )
+        client = api.EnphaseEVClient(
+            session, "123", "saved", None, cookie_header_session=session
+        )
+        grid_client = _FakeGridProfileClient()
+        grid_client.share_activation_retry_deadlines = (
+            client.share_activation_retry_deadlines
+        )
+        coordinator = grid_profile_coordinator_factory(serials=[], client=grid_client)
+        runtime = GridProfileRuntime(coordinator)
+        await runtime.async_refresh(force=True, load_profiles=False)
+        grid_client.async_get_activation_record = client.async_get_activation_record
+        grid_client.async_get_activation_device_list = (
+            client.async_get_activation_device_list
+        )
+        await runtime.async_refresh(force=True, load_profiles=False)
+        health = coordinator._endpoint_family_state(ACTIVATION_GRID_PROFILE_FAMILY)
+        deadline = health.next_retry_mono
+        assert health.cooldown_active
+        assert health.last_status == status
+        with pytest.raises(api.OptionalEndpointUnavailable, match="waiting to retry"):
+            await client.async_get_activation_device_list()
+        with pytest.raises(api.OptionalEndpointUnavailable, match="waiting to retry"):
+            await client.async_get_activation_record()
+        await runtime.async_refresh(force=True, load_profiles=False)
+        await runtime.async_refresh_device_status(force=True)
+        assert len(requests) == 1
+        assert health.cooldown_active
+        assert health.last_status == status
+        assert health.next_retry_mono == deadline
+
+        new_api = api.EnphaseEVClient(
+            session, "123", "saved", None, cookie_header_session=session
+        )
+        replacement_client = _FakeGridProfileClient()
+        replacement_client.share_activation_retry_deadlines = (
+            new_api.share_activation_retry_deadlines
+        )
+        replacement_client.async_get_activation_record = (
+            new_api.async_get_activation_record
+        )
+        replacement_client.async_get_activation_device_list = (
+            new_api.async_get_activation_device_list
+        )
+        replacement = grid_profile_coordinator_factory(
+            serials=[], client=replacement_client
+        )
+        replacement.config_entry = coordinator.config_entry
+        await GridProfileRuntime(replacement).async_refresh(
+            force=True, load_profiles=False
+        )
+        assert len(requests) == 1
+
+        client._activation_read_retry_until["legacy"] = 0.0
+        assert await client.async_get_activation_device_list() == {"devices": []}
+        assert len(requests) == 2
+
+
+@pytest.mark.parametrize(
+    "family, status",
+    [("legacy", 429), ("legacy", 503), ("catalog", 429), ("catalog", 401)],
+)
+async def test_activation_superseded_response_preserves_provider_delay(
+    monkeypatch, loopback_sockets, family, status
+):
+    from aiohttp import web
+    from aiohttp.test_utils import TestServer
+
+    from custom_components.enphase_ev.api_client import activation_surface
+    from custom_components.enphase_ev.api_client.errors import EnlightenReadSuperseded
+
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    current = True
+
+    async def respond(_request):
+        entered.set()
+        await release.wait()
+        return web.Response(status=status, headers={"Retry-After": "600"})
+
+    app = web.Application()
+    app.router.add_route("*", "/{path:.*}", respond)
+    async with TestServer(app) as server, aiohttp.ClientSession() as session:
+        monkeypatch.setattr(
+            activation_surface, "BASE_URL", str(server.make_url("/")).rstrip("/")
+        )
+        client = api.EnphaseEVClient(
+            session, "123", "saved", None, cookie_header_session=session
+        )
+
+        async def fetch():
+            if family == "catalog":
+                await client.async_get_grid_profiles_filtered(country="AU", state="VIC")
+            else:
+                await client.async_get_activation_device_list()
+
+        async def guarded_fetch():
+            with api_common.guarded_read_scope(lambda: current):
+                await fetch()
+
+        acquisition = asyncio.create_task(guarded_fetch())
+        try:
+            await asyncio.wait_for(entered.wait(), timeout=2)
+            if status == 401:
+                client._activation_token = "renewed.header.signature"
+                client.activation_auth_revision += 1
+            else:
+                current = False
+        finally:
+            release.set()
+            with pytest.raises(EnlightenReadSuperseded):
+                await acquisition
+        if status == 401:
+            assert client._activation_token == "renewed.header.signature"
+
+        with pytest.raises(api.OptionalEndpointUnavailable, match="waiting to retry"):
+            if family == "legacy":
+                await client.async_get_activation_record()
+            else:
+                await fetch()
+
+
+async def test_activation_record_requires_an_object():
+    client = api.EnphaseEVClient(FakeSession([]), "123", "saved", None)
+    client._json = AsyncMock(return_value=[])
+    with pytest.raises(api.OptionalEndpointUnavailable):
+        await client.async_get_activation_record()
+
+
+async def test_grid_superseded_status_rejection_leaves_new_credentials_alone(
+    monkeypatch, loopback_sockets
+):
+    from aiohttp import web
+    from aiohttp.test_utils import TestServer
+
+    from custom_components.enphase_ev.api_client import activation_surface
+    from custom_components.enphase_ev.grid_profile_runtime import (
+        SUPPORT_UNKNOWN,
+        GridProfileRuntime,
+    )
+
+    from .test_grid_profile_runtime import _FakeCoordinator
+
+    sent = asyncio.Event()
+    release = asyncio.Event()
+
+    async def respond(_request):
+        sent.set()
+        await release.wait()
+        return web.Response(status=403)
+
+    app = web.Application()
+    app.router.add_get("/{path:.*}", respond)
+    async with TestServer(app) as server, aiohttp.ClientSession() as session:
+        monkeypatch.setattr(
+            activation_surface, "BASE_URL", str(server.make_url("/")).rstrip("/")
+        )
+        client = api.EnphaseEVClient(
+            session,
+            "123",
+            "saved",
+            "session=fixture-old",
+            cookie_header_session=session,
+        )
+        client._activation_token = "old.header.signature"
+        client.async_prepare_activation_auth = AsyncMock(return_value=True)
+        coordinator = _FakeCoordinator(client)
+        runtime = GridProfileRuntime(coordinator)
+        status = asyncio.create_task(runtime.async_refresh_device_status(force=True))
+        try:
+            await asyncio.wait_for(sent.wait(), timeout=2)
+            client.update_credentials(cookie="session=fixture-new")
+            client._activation_token = "new.header.signature"
+        finally:
+            release.set()
+            await status
+
+        assert client._activation_token == "new.header.signature"
+        client.async_prepare_activation_auth.assert_awaited_once_with(force=False)
+        assert runtime.support_state == SUPPORT_UNKNOWN
+        assert coordinator.failures == []
+
+
+async def test_activation_settings_superseded_401_does_not_reauthenticate(
+    monkeypatch, loopback_sockets
+):
+    from aiohttp import web
+    from aiohttp.test_utils import TestServer
+
+    from custom_components.enphase_ev.api_client import activation_surface
+
+    sent = asyncio.Event()
+    release = asyncio.Event()
+    reauth = AsyncMock(return_value=True)
+    cookies = []
+
+    async def respond(request):
+        cookies.append(request.headers.get("Cookie"))
+        if len(cookies) == 1:
+            sent.set()
+            await release.wait()
+            return web.Response(status=401)
+        return web.Response(text="<html>Settings</html>", content_type="text/html")
+
+    app = web.Application()
+    app.router.add_get("/{path:.*}", respond)
+    async with TestServer(app) as server, aiohttp.ClientSession() as session:
+        monkeypatch.setattr(
+            activation_surface, "BASE_URL", str(server.make_url("/")).rstrip("/")
+        )
+        client = api.EnphaseEVClient(
+            session,
+            "123",
+            "saved",
+            "session=fixture-old",
+            cookie_header_session=session,
+            reauth_callback=reauth,
+        )
+        settings = asyncio.create_task(client.async_prepare_activation_auth(force=True))
+        try:
+            await asyncio.wait_for(sent.wait(), timeout=2)
+            client.update_credentials(cookie="session=fixture-new")
+        finally:
+            release.set()
+            result = await settings
+
+        assert result is False
+        assert cookies == ["session=fixture-old", "session=fixture-new"]
+        reauth.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_activation_reference_data_isolates_credentials_and_redirects() -> None:
+    payload = {"countries": [{"id": "AU"}], "country_regions": {"AU": []}}
+    shared = FakeSession([])
+    stateless = FakeSession(
+        [
+            FakeResponse(json_body=payload),
+            FakeResponse(status=302, headers={"Location": "https://redirect.test"}),
+        ]
+    )
+    request = Mock(wraps=stateless.request)
+    stateless.request = request
+    client = api.EnphaseEVClient(
+        shared,
+        "123",
+        "stored-eauth",
+        "session=stored-cookie; xsrf-token=stored-csrf",
+        cookie_header_session=stateless,
+    )
+    client._h["Authorization"] = "Bearer legacy-authorization"
+    client._activation_token = "active.header.signature"
+    client._activation_referer = (
+        "https://activations-ui.enphaseenergy.com/?token=active.header.signature"
+        "&siteid=123"
+    )
+
+    assert await client.async_get_activation_reference_data() == payload
+    with pytest.raises(api.OptionalEndpointUnavailable):
+        await client.async_get_activation_reference_data()
+
+    assert not shared.calls
+    assert request.call_count == 2
+    for call in request.call_args_list:
+        assert call.args == (
+            "GET",
+            "https://api.enphaseenergy.com/api/v4/details/reference_data",
+        )
+        assert call.kwargs["allow_redirects"] is False
+        assert call.kwargs["headers"] == {
+            "Accept": "application/json, text/plain, */*",
+            "enlm-token": "active.header.signature",
+            "Origin": "https://enlighten.enphaseenergy.com",
+            "Referer": "https://enlighten.enphaseenergy.com/",
+            "User-Agent": api._ENLIGHTEN_BROWSER_USER_AGENT,
+        }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("has_expired_token", [False, True])
+async def test_activation_reference_data_requires_its_own_token(has_expired_token):
+    shared = FakeSession([])
+    stateless = FakeSession([])
+    client = api.EnphaseEVClient(
+        shared, "123", "stored-eauth", "session=test", cookie_header_session=stateless
+    )
+    if has_expired_token:
+        client._activation_token = _build_jwt(1)
+
+    with pytest.raises(api.OptionalEndpointUnavailable, match="reference token"):
+        await client.async_get_activation_reference_data()
+
+    assert not shared.calls
+    assert not stateless.calls
+
+
+@pytest.mark.parametrize("status", [401, 403])
+async def test_reference_denial_preserves_legacy_activation_credentials(status):
+    payload = {"devices": []}
+    stateless = FakeSession(
+        [FakeResponse(status=status), FakeResponse(json_body=payload)]
+    )
+    client = api.EnphaseEVClient(
+        FakeSession([]),
+        "123",
+        "fixture-eauth",
+        "session=fixture-cookie",
+        cookie_header_session=stateless,
+    )
+    client._activation_token = "active.header.signature"
+    client.async_prepare_activation_auth = AsyncMock(return_value=False)
+
+    with pytest.raises(api.ActivationAccessDenied):
+        await client.async_get_activation_reference_data()
+    assert await client.async_get_activation_device_list() == payload
+
+    client.async_prepare_activation_auth.assert_not_awaited()
+    assert len(stateless.calls) == 2
+    assert stateless.calls[-1][2]["headers"]["Authorization"] == (
+        "Bearer active.header.signature"
+    )
+
+
+@pytest.mark.parametrize("endpoint", ["device-status", "catalog"])
+async def test_activation_read_ignores_branded_error_html(
+    monkeypatch, loopback_sockets, endpoint
+):
+    from aiohttp import web
+    from aiohttp.test_utils import TestServer
+
+    from custom_components.enphase_ev.api_client import activation_surface
+
+    async def branded(_request):
+        return web.Response(
+            text="<html><script>window.OptanonWrapper = function () {}</script>Unavailable</html>",
+            content_type="text/html",
+        )
+
+    app = web.Application()
+    app.router.add_route("*", "/{path:.*}", branded)
+    async with (
+        TestServer(app) as server,
+        aiohttp.ClientSession(cookie_jar=aiohttp.DummyCookieJar()) as session,
+    ):
+        monkeypatch.setattr(
+            activation_surface, "BASE_URL", str(server.make_url("/")).rstrip("/")
+        )
+        client = api.EnphaseEVClient(session, "123", "fixture", None)
+        client.async_prepare_activation_auth = AsyncMock(return_value=False)
+        with pytest.raises(api.OptionalEndpointUnavailable) as unavailable:
+            if endpoint == "catalog":
+                await client.async_get_grid_profiles_filtered(country="AU", state="VIC")
+            else:
+                await client.async_get_activation_device_list()
+        assert not isinstance(unavailable.value, ActivationSessionExpired)
+        client.async_prepare_activation_auth.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [429, 503])
+async def test_activation_reference_retry_is_shared_and_endpoint_specific(
+    monkeypatch, loopback_sockets, status
+):
+    from aiohttp import web
+    from aiohttp.test_utils import TestServer
+
+    from custom_components.enphase_ev.api_client import activation_surface
+
+    async def throttled(_request):
+        return web.Response(status=status, headers={"Retry-After": "600"})
+
+    async def record(_request):
+        return web.json_response({})
+
+    app = web.Application()
+    app.router.add_get("/reference", throttled)
+    app.router.add_get(
+        "/service/activation_backend/api/gateway/v4/activations/123", record
+    )
+    async with TestServer(app) as server, aiohttp.ClientSession() as session:
+        monkeypatch.setattr(
+            activation_surface,
+            "ACTIVATION_REFERENCE_DATA_URL",
+            str(server.make_url("/reference")),
+        )
+        monkeypatch.setattr(
+            activation_surface, "BASE_URL", str(server.make_url("/")).rstrip("/")
+        )
+        original = api.EnphaseEVClient(
+            session, "123", "saved", None, cookie_header_session=session
+        )
+        replacement = api.EnphaseEVClient(
+            session, "123", "saved", None, cookie_header_session=session
+        )
+        deadlines: dict[str, float] = {}
+        for client in (original, replacement):
+            client._activation_token = "active.header.signature"
+
+        with pytest.raises(aiohttp.ClientResponseError) as error:
+            await original.async_get_activation_reference_data()
+        assert error.value.status == status
+        original.share_activation_retry_deadlines(deadlines)
+        replacement.share_activation_retry_deadlines(deadlines)
+        with pytest.raises(ActivationReadDeferred):
+            await replacement.async_get_activation_reference_data()
+        assert await replacement.async_get_activation_record() == {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("status", "headers", "error_type"),
+    [
+        (None, {}, aiohttp.ClientConnectionError),
+        (
+            307,
+            {"Location": "/redirected", "Retry-After": "600"},
+            api.OptionalEndpointUnavailable,
+        ),
+        (
+            302,
+            {"Location": "/login/login?expired=true", "Retry-After": "600"},
+            ActivationSessionExpired,
+        ),
+        (403, {}, api.ActivationAccessDenied),
+        (429, {"Retry-After": "600"}, aiohttp.ClientResponseError),
+    ],
+)
+async def test_grid_profile_cloud_write_is_sent_once(
+    monkeypatch, loopback_sockets, status, headers, error_type
+) -> None:
+    from aiohttp import web
+    from aiohttp.test_utils import TestServer
+
+    from custom_components.enphase_ev.api_client import activation_surface
+
+    legacy_path = "/service/activation_backend/api/gateway/v4/systems/123/envoys"
+    received = []
+
+    async def respond(request):
+        received.append((request.path, await request.json()))
+        if status is None:
+            request.transport.close()
+            return web.Response()
+        return web.Response(status=status, headers=headers)
+
+    app = web.Application()
+    app.router.add_put(legacy_path, respond)
+    app.router.add_put("/redirected", respond)
+    reauthenticate = AsyncMock()
+    async with (
+        TestServer(app) as server,
+        aiohttp.ClientSession(cookie_jar=aiohttp.DummyCookieJar()) as session,
+    ):
+        monkeypatch.setattr(
+            activation_surface, "BASE_URL", str(server.make_url("/")).rstrip("/")
+        )
+        client = api.EnphaseEVClient(
+            session,
+            "123",
+            "fixture-token",
+            "session=fixture",
+            reauth_callback=reauthenticate,
+        )
+        with pytest.raises(error_type) as caught:
+            await client.async_apply_grid_profile(
+                gateway_serial="fixture-gateway",
+                part_num="800-00555-r01",
+                ensemble_envoy=True,
+                profile_id="agf:fixture-profile",
+            )
+
+    assert received == [
+        (
+            legacy_path,
+            [
+                {
+                    "serial_num": "fixture-gateway",
+                    "part_num": "800-00555-r01",
+                    "ensemble_envoy": True,
+                    "grid_profile_id": "agf:fixture-profile",
+                }
+            ],
+        )
+    ]
+    reauthenticate.assert_not_awaited()
+    if status == 403:
+        cause = caught.value.__cause__
+        assert isinstance(cause, aiohttp.ClientResponseError)
+        assert cause.status == 403
+    elif status == 429:
+        assert caught.value.status == 429
+    if "Retry-After" in headers:
+        assert retry_after_delay(caught.value) == 600
+
+
+@pytest.mark.parametrize(
+    "operation, status",
+    [
+        ("export-settings", 200),
+        ("export-settings", 401),
+        ("export-settings", 403),
+        ("export-form", 403),
+        ("export-write", 200),
+        ("export-write", 403),
+        ("grid-write", 200),
+        ("grid-write", 403),
+        ("grid-settings", 403),
+    ],
+)
+async def test_feature_transport_recognizes_login_pages_without_retrying_early(
+    monkeypatch, loopback_sockets, operation, status
+):
+    from aiohttp import web
+    from aiohttp.test_utils import TestServer
+
+    from custom_components.enphase_ev.api_client import (
+        activation_surface,
+        export_limit_surface,
+    )
+
+    from .test_export_limit import form
+
+    received = []
+    reauth = AsyncMock(return_value=True)
+
+    async def show_login(request):
+        received.append(request.method)
+        return web.Response(
+            status=status,
+            headers={"Retry-After": "600"},
+            content_type="text/html",
+            text='<html><form action="/login/login"><input type="password"></form></html>',
+        )
+
+    app = web.Application()
+    app.router.add_route("*", "/{path:.*}", show_login)
+    async with TestServer(app) as server, aiohttp.ClientSession() as session:
+        url = str(server.make_url("/")).rstrip("/")
+        monkeypatch.setattr(activation_surface, "BASE_URL", url)
+        monkeypatch.setattr(export_limit_surface, "BASE_URL", url)
+        client = api.EnphaseEVClient(
+            session,
+            "123",
+            "saved",
+            None,
+            cookie_header_session=session,
+            reauth_callback=reauth,
+        )
+        with pytest.raises(ActivationSessionExpired) as error:
+            if operation == "export-settings":
+                await client.async_get_export_limit_settings()
+            elif operation == "export-form":
+                await client.async_get_export_limit_form()
+            elif operation == "export-write":
+                fields = export_limit_surface.parse_form(form(), "123")
+                await client.async_set_export_limit(fields, 0, 100)
+            elif operation == "grid-settings":
+                await client.async_prepare_activation_auth(force=True)
+            else:
+                await client.async_apply_grid_profile(
+                    gateway_serial="fixture-gateway",
+                    part_num=None,
+                    ensemble_envoy=True,
+                    profile_id="agf:fixture",
+                )
+
+    assert retry_after_delay(error.value) == 600
+    reauth.assert_not_awaited()
+    expected = "GET" if operation in {"export-form", "grid-settings"} else "PUT"
+    assert received == ["POST" if operation == "export-settings" else expected]
+
+
+@pytest.mark.parametrize("operation", ["catalog", "device-status", "settings"])
+async def test_grid_recognized_login_wall_retries_reads_once(
+    monkeypatch, loopback_sockets, operation
+):
+    from aiohttp import web
+    from aiohttp.test_utils import TestServer
+
+    from custom_components.enphase_ev.api_client import activation_surface
+
+    received = []
+
+    async def reply(request):
+        received.append(request.method)
+        if len(received) == 1:
+            return web.Response(
+                status=403,
+                content_type="text/html",
+                text='<html><input type="password">',
+            )
+        if operation == "settings":
+            return web.Response(content_type="text/html", text="<html>Settings</html>")
+        return web.json_response({"devices": []})
+
+    app = web.Application()
+    app.router.add_route("*", "/{path:.*}", reply)
+    authenticate = AsyncMock(return_value=True)
+    async with TestServer(app) as server, aiohttp.ClientSession() as session:
+        monkeypatch.setattr(
+            activation_surface, "BASE_URL", str(server.make_url("/")).rstrip("/")
+        )
+        client = api.EnphaseEVClient(
+            session,
+            "123",
+            "saved",
+            None,
+            reauth_callback=authenticate,
+            cookie_header_session=session,
+        )
+        if operation == "settings":
+            assert not await client.async_prepare_activation_auth(force=True)
+            authenticate.assert_awaited_once()
+        else:
+            client.async_prepare_activation_auth = AsyncMock(return_value=True)
+            if operation == "catalog":
+                result = await client.async_get_grid_profiles_filtered(
+                    country="AU", state="VIC"
+                )
+            else:
+                result = await client.async_get_activation_device_list()
+            assert result == {"devices": []}
+            client.async_prepare_activation_auth.assert_awaited_once_with(force=True)
+            authenticate.assert_not_awaited()
+
+    assert received == (["POST", "POST"] if operation == "catalog" else ["GET", "GET"])
+
+
+@pytest.mark.parametrize(
+    "body", ["full", "empty-stall", "partial-stall", "plain-complete", "plain-capped"]
+)
+async def test_forbidden_login_probe_bounds_its_body_read(body):
+    from custom_components.enphase_ev.api_client.errors import (
+        UnclassifiedForbiddenResponse,
+    )
+    from custom_components.enphase_ev.api_client.request_surface import (
+        is_forbidden_login_page,
+    )
+
+    login = b'<html><input type="password">'
+    read = AsyncMock(
+        side_effect={
+            "full": [login.ljust(65_536)],
+            "empty-stall": [TimeoutError],
+            "partial-stall": [login, TimeoutError],
+            "plain-complete": [b"<html>Access denied", b""],
+            "plain-capped": [b" " * 65_536],
+        }[body]
+    )
+    response = FakeResponse(
+        status=403, headers={"Content-Type": "text/html; charset=utf-8"}
+    )
+    response.content = SimpleNamespace(
+        read=read, at_eof=lambda: body == "plain-complete"
+    )
+
+    if body in {"empty-stall", "plain-capped"}:
+        with pytest.raises(UnclassifiedForbiddenResponse):
+            await is_forbidden_login_page(response)
+    else:
+        assert await is_forbidden_login_page(response) is (body != "plain-complete")
+    assert read.await_args_list[0].args == (65_536,)
+    if body == "partial-stall":
+        assert read.await_args_list[1].args == (65_536 - len(login),)
+
+
+@pytest.mark.parametrize("operation", ["settings", "form"])
+async def test_retired_export_read_cannot_start_reauthentication(
+    monkeypatch, loopback_sockets, operation
+):
+    from aiohttp import web
+    from aiohttp.test_utils import TestServer
+
+    from custom_components.enphase_ev.api_client import (
+        export_limit_surface,
+        request_surface,
+    )
+
+    active = True
+    probe = request_surface.is_forbidden_login_page
+
+    async def retire_then_read(response):
+        nonlocal active
+        active = False
+        return await probe(response)
+
+    async def reply(_request):
+        return web.Response(
+            status=403,
+            content_type="text/html",
+            text='<html><form action="/login/login"><input type="password"></form>',
+        )
+
+    app = web.Application()
+    app.router.add_route("*", "/{path:.*}", reply)
+    authenticate = AsyncMock(return_value=True)
+    monkeypatch.setattr(request_surface, "is_forbidden_login_page", retire_then_read)
+    async with TestServer(app) as server, aiohttp.ClientSession() as session:
+        monkeypatch.setattr(
+            export_limit_surface, "BASE_URL", str(server.make_url("/")).rstrip("/")
+        )
+        client = api.EnphaseEVClient(
+            session,
+            "123",
+            "saved",
+            None,
+            reauth_callback=authenticate,
+            cookie_header_session=session,
+        )
+        with (
+            pytest.raises(asyncio.CancelledError),
+            api_common.runtime_read_scope(lambda: active),
+        ):
+            if operation == "settings":
+                await client.async_get_export_limit_settings()
+            else:
+                await client.async_get_export_limit_form()
+    authenticate.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "body",
+    [
+        "malformed",
+        "plain",
+        "html",
+        "empty-html",
+        "branded-html",
+        "inactive-login-markup",
+        "login-html",
+        "malformed-location",
+        "non-redirect-status",
+        "untrusted-login-location",
+        "scalar",
+        "stalled",
+        "vendor-stalled",
+        "missing-headers",
+        "cancelled",
+        "cancelled-before-headers",
+        "cancelled-rejection",
+        "timed-out-rejection",
+        "retry-json",
+        "retry-json-markup",
+        "retry-no-content",
+        "retry-login",
+        "retry-plain-login",
+        "forbidden-plain-login",
+        "retry-cancelled",
+        "retry-json-cancelled",
+        "retry-timed-out",
+    ],
+)
+async def test_grid_profile_status_acknowledgement_survives_response_body_failure(
+    monkeypatch, loopback_sockets, grid_profile_coordinator_factory, body
+):
+    from aiohttp import web
+    from aiohttp.test_utils import TestServer
+    from homeassistant.exceptions import ServiceValidationError
+
+    from custom_components.enphase_ev import grid_profile_runtime
+    from custom_components.enphase_ev.api_client import (
+        activation_surface,
+        request_surface,
+    )
+    from custom_components.enphase_ev.grid_profile_runtime import GridProfileRuntime
+    from custom_components.enphase_ev.sensor_control_updates import (
+        EnphaseDeviceUpdateStatusSensor,
+    )
+    from tests.components.enphase_ev.test_control_updates import (
+        _set_grid_profile_gateway_inventory,
+    )
+    from tests.components.enphase_ev.test_grid_profile_runtime import (
+        _FakeGridProfileClient,
+    )
+
+    release = asyncio.Event()
+    release_headers = asyncio.Event()
+    received_request = asyncio.Event()
+    reading_body = asyncio.Event()
+    received = []
+    read_json = request_surface._timed_response_json
+    probe_login = request_surface._probe_html_login
+    interrupted_html = {
+        "cancelled-rejection": 403,
+        "timed-out-rejection": 403,
+        "retry-cancelled": 202,
+        "retry-json-cancelled": 202,
+        "retry-timed-out": 202,
+    }
+    login_replies = {
+        "login-html": (200, "text/html", None),
+        "retry-login": (200, "text/html", "600"),
+        "retry-plain-login": (200, "text/plain", "600"),
+        "forbidden-plain-login": (403, "text/plain", "600"),
+    }
+
+    async def observe_body_read(response):
+        reading_body.set()
+        return await read_json(response)
+
+    monkeypatch.setattr(request_surface, "_timed_response_json", observe_body_read)
+
+    async def observe_login_probe(response):
+        if body in interrupted_html:
+            reading_body.set()
+        return await probe_login(response)
+
+    monkeypatch.setattr(request_surface, "_probe_html_login", observe_login_probe)
+
+    async def reply(request):
+        received.append(await request.json())
+        received_request.set()
+        if body in interrupted_html:
+            response = web.StreamResponse(
+                status=interrupted_html[body],
+                headers={
+                    "Content-Type": (
+                        "application/json"
+                        if body == "retry-json-cancelled"
+                        else "text/html"
+                    ),
+                    "Retry-After": "600",
+                },
+            )
+            await response.prepare(request)
+            await release.wait()
+            return response
+        if body in {
+            "stalled",
+            "vendor-stalled",
+            "missing-headers",
+            "cancelled",
+            "cancelled-before-headers",
+        }:
+            media_type = (
+                "application/vnd.enphase+json"
+                if body == "vendor-stalled"
+                else "application/json"
+            )
+            response = web.StreamResponse(headers={"Content-Type": media_type})
+            if body not in {"missing-headers", "cancelled-before-headers"}:
+                await response.prepare(request)
+            await release.wait()
+            return response
+        if body in {"html", "empty-html"}:
+            return web.Response(
+                text=(
+                    "<html>Temporarily unavailable</html>" if body == "html" else " \n"
+                ),
+                content_type="text/html",
+            )
+        if body in login_replies:
+            status, media_type, retry_delay = login_replies[body]
+            return web.Response(
+                status=status,
+                text='<html><form action="/login/login"><input type="password"></form>',
+                content_type=media_type,
+                headers={"Retry-After": retry_delay} if retry_delay else None,
+            )
+        if body == "branded-html":
+            return web.Response(
+                text="<html><script>window.OptanonWrapper=function(){}</script>Temporarily unavailable</html>",
+                content_type="text/html",
+            )
+        if body == "retry-json":
+            await release_headers.wait()
+            return web.json_response({}, status=202, headers={"Retry-After": "600"})
+        if body == "retry-json-markup":
+            return web.json_response(
+                {"message": "<html><form action='/login/login'></form></html>"},
+                status=202,
+                headers={"Retry-After": "600"},
+            )
+        if body == "retry-no-content":
+            return web.Response(
+                status=204,
+                headers={"Content-Type": "text/html", "Retry-After": "600"},
+            )
+        if body == "inactive-login-markup":
+            return web.Response(
+                text=(
+                    '<html><!-- <form action="/login/login"></form> -->'
+                    '<template><input type="password"></template>'
+                    '<div hidden><span></span><input type="password"></div>'
+                    '<div inert><input type="password"></div>'
+                    '<iframe><input type="password"></iframe>'
+                    '<input data-type="password"></html>'
+                ),
+                content_type="text/html",
+            )
+        if body == "malformed-location":
+            return web.Response(
+                status=302, headers={"Location": "https://[", "Retry-After": "600"}
+            )
+        if body == "untrusted-login-location":
+            return web.Response(
+                status=302, headers={"Location": "https://other.example/login"}
+            )
+        if body == "non-redirect-status":
+            return web.Response(status=304, headers={"Location": "/login"})
+        if body == "plain":
+            return web.Response(status=202, text="Accepted")
+        return web.Response(
+            text="{" if body == "malformed" else "true", content_type="application/json"
+        )
+
+    app = web.Application()
+    app.router.add_put(
+        "/service/activation_backend/api/gateway/v4/systems/123/envoys", reply
+    )
+    async with (
+        TestServer(app) as server,
+        aiohttp.ClientSession(
+            cookie_jar=aiohttp.DummyCookieJar(),
+            trace_configs=[api_common.guarded_write_trace()],
+        ) as session,
+    ):
+        monkeypatch.setattr(
+            activation_surface, "BASE_URL", str(server.make_url("/")).rstrip("/")
+        )
+        http_client = api.EnphaseEVClient(
+            session, "123", "saved", None, cookie_header_session=session
+        )
+        http_client._timeout = (
+            0.2 if body in {"timed-out-rejection", "retry-timed-out"} else 0.5
+        )
+        devices = _FakeGridProfileClient()
+        read_status = AsyncMock(wraps=devices.async_get_activation_device_list)
+        devices.async_get_activation_device_list = read_status
+        read_record = AsyncMock(wraps=devices.async_get_activation_record)
+        devices.async_get_activation_record = read_record
+        coordinator = grid_profile_coordinator_factory(serials=[], client=devices)
+        _set_grid_profile_gateway_inventory(coordinator, "122532006376")
+        runtime = GridProfileRuntime(coordinator)
+        coordinator.grid_profile_runtime = runtime
+        sensor = EnphaseDeviceUpdateStatusSensor(coordinator, "envoy")
+        await runtime.async_refresh(force=True)
+        read_status.reset_mock()
+        read_record.reset_mock()
+        devices.async_apply_grid_profile = http_client.async_apply_grid_profile
+        dispatch_waiting = asyncio.Event()
+        status_lock = runtime._device_status_lock
+
+        @asynccontextmanager
+        async def observe_status_lock():
+            dispatch_waiting.set()
+            async with status_lock():
+                yield
+
+        try:
+            delayed_acceptance = {"retry-json", "retry-json-markup", "retry-no-content"}
+            if body in interrupted_html or body in delayed_acceptance:
+                apply = asyncio.create_task(
+                    runtime.async_apply_grid_profile("agf:export", region_code="VIC")
+                )
+                queued_refresh = None
+                if body == "retry-json":
+                    await asyncio.wait_for(received_request.wait(), timeout=2)
+                    await runtime.async_refresh(force=True, load_profiles=False)
+                    read_record.assert_not_awaited()
+                    monkeypatch.setattr(
+                        runtime, "_device_status_lock", observe_status_lock
+                    )
+                    queued_refresh = asyncio.create_task(
+                        runtime.async_refresh_device_status(force=True)
+                    )
+                    await asyncio.wait_for(dispatch_waiting.wait(), timeout=2)
+                    release_headers.set()
+                if body in interrupted_html:
+                    await asyncio.wait_for(reading_body.wait(), timeout=2)
+                if body in {
+                    "cancelled-rejection",
+                    "retry-cancelled",
+                    "retry-json-cancelled",
+                }:
+                    apply.cancel()
+                    with pytest.raises(asyncio.CancelledError):
+                        await apply
+                elif body in delayed_acceptance:
+                    result = await apply
+                    assert result["success"] is True
+                    assert result["cloud_apply_status"] == "accepted"
+                else:
+                    with pytest.raises(ServiceValidationError) as rejected:
+                        await apply
+                    assert rejected.value.translation_key == (
+                        "grid_profile_apply_failed"
+                        if body == "timed-out-rejection"
+                        else "control_change_pending"
+                    )
+                assert runtime.pending_profile_id == (
+                    None if interrupted_html.get(body) == 403 else "agf:export"
+                )
+                assert runtime.write_retry_active
+                if queued_refresh is not None:
+                    await queued_refresh
+                await runtime.async_refresh_device_status(force=True)
+                await runtime.async_refresh(force=True, load_profiles=False)
+                read_status.assert_not_awaited()
+                read_record.assert_not_awaited()
+                assert len(received) == 1
+                return
+            if body in login_replies:
+                with pytest.raises(ServiceValidationError) as expired:
+                    await runtime.async_apply_grid_profile(
+                        "agf:export", region_code="VIC"
+                    )
+                assert expired.value.translation_key == "grid_profile_session_expired"
+                assert runtime.pending_profile_id is None
+                assert runtime.write_retry_active is (
+                    login_replies[body][2] is not None
+                )
+                assert len(received) == 1
+                return
+            if body in {
+                "html",
+                "empty-html",
+                "branded-html",
+                "inactive-login-markup",
+                "malformed-location",
+                "untrusted-login-location",
+                "non-redirect-status",
+            }:
+                with pytest.raises(ServiceValidationError) as error:
+                    await runtime.async_apply_grid_profile(
+                        "agf:export", region_code="VIC"
+                    )
+                assert error.value.translation_key == "control_change_pending"
+                assert runtime.pending_profile_id == "agf:export"
+                assert sensor.native_value == "pending"
+                if body == "malformed-location":
+                    assert retry_after_delay(error.value) == 600
+            else:
+                apply = asyncio.create_task(
+                    runtime.async_apply_grid_profile("agf:export", region_code="VIC")
+                )
+                if body == "cancelled":
+                    await asyncio.wait_for(reading_body.wait(), timeout=2)
+                    apply.cancel()
+                if body == "cancelled-before-headers":
+                    await asyncio.wait_for(received_request.wait(), timeout=2)
+                    apply.cancel()
+                    with pytest.raises(asyncio.CancelledError):
+                        await apply
+                elif body == "missing-headers":
+                    with pytest.raises(ServiceValidationError) as uncertain:
+                        await apply
+                    assert uncertain.value.translation_key == "control_change_pending"
+                else:
+                    result = await apply
+                    assert result["cloud_apply_status"] == "accepted"
+            assert runtime.pending_profile_id == "agf:export"
+            assert sensor.native_value == "pending"
+            with pytest.raises(ServiceValidationError) as error:
+                await runtime.async_apply_grid_profile("agf:export", region_code="VIC")
+            assert error.value.translation_key == "control_change_pending"
+            devices.activation_devices_payload = {
+                "devices": [
+                    {
+                        "serial_num": "122532006376",
+                        "selected_profile_id": "agf:export",
+                        "requested_profile_id": None,
+                    }
+                ]
+            }
+            if body == "malformed-location":
+                await runtime.async_refresh_device_status(force=True)
+                read_status.assert_not_awaited()
+                monkeypatch.setattr(
+                    grid_profile_runtime,
+                    "time",
+                    SimpleNamespace(monotonic=lambda: time.monotonic() + 601),
+                )
+            await runtime.async_refresh_device_status(force=True)
+            assert runtime.pending_profile_id is None
+            assert sensor.native_value == "idle"
+            assert (
+                sensor.extra_state_attributes["updates"]["grid_profile"]["status"]
+                == "confirmed"
+            )
+        finally:
+            release.set()
+            release_headers.set()
+            runtime.cancel_pending_refresh()
+    assert len(received) == 1
+
+
+async def test_grid_put_stays_pending_when_http_response_cannot_be_parsed(
+    monkeypatch, loopback_sockets, grid_profile_coordinator_factory
+):
+    from homeassistant.exceptions import ServiceValidationError
+
+    from custom_components.enphase_ev.api_client import activation_surface
+    from custom_components.enphase_ev.grid_profile_runtime import GridProfileRuntime
+
+    from .test_control_updates import _set_grid_profile_gateway_inventory
+    from .test_grid_profile_runtime import _FakeGridProfileClient
+
+    received = []
+
+    async def malformed_reply(reader, writer):
+        try:
+            headers = await reader.readuntil(b"\r\n\r\n")
+            length = next(
+                int(line.split(b":", 1)[1])
+                for line in headers.split(b"\r\n")
+                if line.lower().startswith(b"content-length:")
+            )
+            received.append(json.loads(await reader.readexactly(length)))
+            writer.write(b"not an HTTP status line\r\n\r\n")
+            await writer.drain()
+        finally:
+            writer.close()
+
+    server = await asyncio.start_server(malformed_reply, "127.0.0.1", 0)
+    async with (
+        server,
+        aiohttp.ClientSession(
+            cookie_jar=aiohttp.DummyCookieJar(),
+            trace_configs=[api_common.guarded_write_trace()],
+        ) as session,
+    ):
+        port = server.sockets[0].getsockname()[1]
+        monkeypatch.setattr(activation_surface, "BASE_URL", f"http://127.0.0.1:{port}")
+        transport = api.EnphaseEVClient(session, "123", "fixture", None)
+        client = _FakeGridProfileClient()
+        coord = grid_profile_coordinator_factory(serials=[], client=client)
+        _set_grid_profile_gateway_inventory(coord, "122532006376")
+        runtime = GridProfileRuntime(coord)
+        await runtime.async_refresh(force=True)
+        client.async_apply_grid_profile = transport.async_apply_grid_profile
+
+        async with asyncio.timeout(5):
+            with pytest.raises(ServiceValidationError) as uncertain:
+                await runtime.async_apply_grid_profile("agf:export", region_code="VIC")
+            assert uncertain.value.translation_key == "control_change_pending"
+            assert runtime.pending_profile_id == "agf:export"
+            with pytest.raises(ServiceValidationError) as blocked:
+                await runtime.async_apply_grid_profile("agf:common", region_code="VIC")
+            assert blocked.value.translation_key == "control_change_pending"
+
+    assert [item[0]["grid_profile_id"] for item in received] == ["agf:export"]
+
+
+@pytest.mark.parametrize("status", [429, 503])
+async def test_activation_device_status_surfaces_error_before_body(
+    status, monkeypatch, loopback_sockets
+):
+    from aiohttp import web
+    from aiohttp.test_utils import TestServer
+
+    from custom_components.enphase_ev.api_client import activation_surface
+
+    release = asyncio.Event()
+
+    async def reply(request):
+        response = web.StreamResponse(status=status, headers={"Retry-After": "600"})
+        await response.prepare(request)
+        await release.wait()
+        return response
+
+    app = web.Application()
+    app.router.add_get(
+        "/service/activation_backend/api/gateway/v4/systems/123/devices/list", reply
+    )
+    async with (
+        TestServer(app) as server,
+        aiohttp.ClientSession(cookie_jar=aiohttp.DummyCookieJar()) as session,
+    ):
+        monkeypatch.setattr(
+            activation_surface, "BASE_URL", str(server.make_url("/")).rstrip("/")
+        )
+        client = api.EnphaseEVClient(
+            session, "123", "saved", None, cookie_header_session=session
+        )
+        try:
+            with pytest.raises(aiohttp.ClientResponseError) as error:
+                await asyncio.wait_for(
+                    client.async_get_activation_device_list(), timeout=2
+                )
+            assert error.value.status == status
+            assert retry_after_delay(error.value) == 600
+        finally:
+            release.set()
+
+
+@pytest.mark.asyncio
+async def test_activation_bootstrap_clears_stale_labels_before_fresh_request() -> None:
+    client = api.EnphaseEVClient(FakeSession([]), "123", "stored-eauth", "session=test")
+    client._activation_token = "active.header.signature"
+    client._activation_settings_grid_profiles = [("gateway", "Old profile")]
+
+    async def failed_settings_read(*_args, **_kwargs):
+        assert client.activation_settings_grid_profiles() == []
+        raise aiohttp.ClientConnectionError("Settings unavailable")
+
+    settings_request = AsyncMock(side_effect=failed_settings_read)
+    client._text = settings_request
+
+    assert await client.async_prepare_activation_auth()
+    assert client.activation_settings_grid_profiles() == [("gateway", "Old profile")]
+    settings_request.assert_not_awaited()
+
+    assert not await client.async_prepare_activation_auth(force=True)
+    assert client.activation_settings_grid_profiles() == []
+    settings_request.assert_awaited_once()
 
 
 @pytest.mark.asyncio
@@ -519,6 +2079,94 @@ async def test_repair_commits_profile_write_context_only_after_confirmation(
         assert merged["acceptedStormGuardDisclaimer"] is recovered
         assert runtime._repair_profile_stage is None
         assert requests == ["GET", "GET", "GET"]
+
+
+@pytest.mark.parametrize("method", ["GET", "PUT"])
+async def test_activation_requests_recheck_admission_after_connector_queue(
+    method, monkeypatch, loopback_sockets
+):
+    from aiohttp import web
+    from aiohttp.test_utils import TestServer
+    from homeassistant.exceptions import ServiceValidationError
+
+    from custom_components.enphase_ev.api_client import activation_surface
+
+    release = asyncio.Event()
+    connected = asyncio.Event()
+    queued = asyncio.Event()
+    received = []
+    active = True
+
+    async def held_connection(_request):
+        connected.set()
+        await release.wait()
+        return web.Response()
+
+    async def reply(request):
+        received.append(request.method)
+        return web.json_response({})
+
+    async def mark_queued(*_args):
+        queued.set()
+
+    def authorize_write():
+        if not active:
+            raise ServiceValidationError("Runtime retired")
+
+    async def read(client):
+        with api_common.runtime_read_scope(lambda: active):
+            return await client.async_get_activation_device_list()
+
+    app = web.Application()
+    app.router.add_get("/hold", held_connection)
+    app.router.add_route("*", "/{path:.*}", reply)
+    observe_queue = aiohttp.TraceConfig()
+    observe_queue.on_connection_queued_start.append(mark_queued)
+    async with (
+        TestServer(app) as server,
+        aiohttp.ClientSession(
+            connector=aiohttp.TCPConnector(limit=1),
+            cookie_jar=aiohttp.DummyCookieJar(),
+            trace_configs=[
+                observe_queue,
+                api_common.guarded_read_trace(),
+                api_common.guarded_write_trace(),
+            ],
+        ) as session,
+    ):
+        monkeypatch.setattr(
+            activation_surface, "BASE_URL", str(server.make_url("/")).rstrip("/")
+        )
+        client = api.EnphaseEVClient(
+            session, "123", "saved", None, cookie_header_session=session
+        )
+        blocker = asyncio.ensure_future(session.get(server.make_url("/hold")))
+        await asyncio.wait_for(connected.wait(), timeout=2)
+        if method == "GET":
+            request = asyncio.create_task(read(client))
+            expected_error = asyncio.CancelledError
+        else:
+            request = asyncio.create_task(
+                client.async_apply_grid_profile(
+                    gateway_serial="gateway",
+                    part_num=None,
+                    ensemble_envoy=True,
+                    profile_id="agf:example",
+                    before_write=authorize_write,
+                )
+            )
+            expected_error = ServiceValidationError
+        try:
+            await asyncio.wait_for(queued.wait(), timeout=2)
+            active = False
+            release.set()
+            with pytest.raises(expected_error):
+                await asyncio.wait_for(request, timeout=2)
+        finally:
+            release.set()
+            (await blocker).release()
+            await asyncio.gather(request, return_exceptions=True)
+    assert received == []
 
 
 @pytest.mark.parametrize(
@@ -2724,3 +4372,187 @@ async def test_history_429_headers_defer_queued_read_without_waiting_for_body(
     assert manager._service_backoff_until - time.monotonic() == pytest.approx(
         1800, abs=3
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("source", "status"),
+    [
+        ("settings", 200),
+        ("settings", 429),
+        ("settings", 503),
+        ("form", 429),
+        ("form", 503),
+    ],
+)
+async def test_export_limit_reads_preserve_retry_headers_before_body(
+    monkeypatch, loopback_sockets, source, status
+):
+    from aiohttp import web
+    from aiohttp.test_utils import TestServer
+
+    from custom_components.enphase_ev.api_client import export_limit_surface
+
+    release = asyncio.Event()
+
+    async def reply(request):
+        if status == 200:
+            assert await request.json() == {}
+            return web.json_response({"data": []})
+        response = web.StreamResponse(status=status, headers={"Retry-After": "600"})
+        await response.prepare(request)
+        await release.wait()
+        return response
+
+    app = web.Application()
+    app.router.add_post("/service/site-device/api/v1/123/site-device-settings", reply)
+    app.router.add_get("/site_pel_settings/123/edit", reply)
+    async with (
+        TestServer(app) as server,
+        aiohttp.ClientSession(cookie_jar=aiohttp.DummyCookieJar()) as session,
+    ):
+        monkeypatch.setattr(
+            export_limit_surface, "BASE_URL", str(server.make_url("/")).rstrip("/")
+        )
+        client = api.EnphaseEVClient(
+            session, "123", "saved", None, cookie_header_session=session
+        )
+        read = (
+            client.async_get_export_limit_settings
+            if source == "settings"
+            else client.async_get_export_limit_form
+        )
+        try:
+            if status == 200:
+                assert await read() == {"data": []}
+            else:
+                with pytest.raises(aiohttp.ClientResponseError) as error:
+                    await asyncio.wait_for(read(), timeout=2)
+                assert error.value.status == status
+                assert retry_after_delay(error.value) == 600
+        finally:
+            release.set()
+
+
+@pytest.mark.parametrize("retire_first", [False, True])
+async def test_settings_retry_fences_queued_and_retired_acquisitions(
+    monkeypatch, loopback_sockets, retire_first
+):
+    from aiohttp import web
+    from aiohttp.test_utils import TestServer
+
+    from custom_components.enphase_ev.api_client import activation_surface
+
+    arrived = asyncio.Event()
+    send_headers = asyncio.Event()
+    finish_body = asyncio.Event()
+    calls = []
+    active = True
+
+    async def settings(request):
+        calls.append(request.path)
+        arrived.set()
+        await send_headers.wait()
+        response = web.StreamResponse(status=429, headers={"Retry-After": "600"})
+        await response.prepare(request)
+        await finish_body.wait()
+        return response
+
+    app = web.Application()
+    app.router.add_get("/systems/123/details", settings)
+    async with (
+        TestServer(app) as server,
+        aiohttp.ClientSession(
+            connector=aiohttp.TCPConnector(limit=1),
+            cookie_jar=aiohttp.DummyCookieJar(),
+            trace_configs=[api_common.guarded_read_trace()],
+        ) as session,
+    ):
+        monkeypatch.setattr(
+            activation_surface, "BASE_URL", str(server.make_url("/")).rstrip("/")
+        )
+        first = api.EnphaseEVClient(session, "123", "fixture", None)
+        second = api.EnphaseEVClient(session, "123", "fixture", None)
+        deadlines: dict[str, float] = {}
+        first.share_activation_retry_deadlines(deadlines)
+        second.share_activation_retry_deadlines(deadlines)
+
+        async def begin():
+            with api_common.guarded_read_scope(lambda: active):
+                return await first.async_prepare_activation_auth(force=True)
+
+        try:
+            async with asyncio.timeout(5):
+                first_call = asyncio.create_task(begin())
+                await arrived.wait()
+                queued = asyncio.create_task(second.async_prepare_activation_auth())
+                await asyncio.sleep(0)
+                active = not retire_first
+                send_headers.set()
+                expected = (
+                    api_common.EnlightenReadSuperseded
+                    if retire_first
+                    else ActivationSettingsRetryError
+                )
+                with pytest.raises(expected):
+                    await first_call
+                assert not await queued
+                assert not await second.async_prepare_activation_auth(force=True)
+        finally:
+            finish_body.set()
+
+    assert calls == ["/systems/123/details"]
+    assert deadlines["settings"] > time.monotonic()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("status", "retry_after", "force"),
+    [(429, "600", False), (503, "600", True), (503, None, True), (503, "600", False)],
+)
+async def test_activation_settings_bootstrap_preserves_retry_before_body(
+    monkeypatch, loopback_sockets, status, retry_after, force
+):
+    from aiohttp import web
+    from aiohttp.test_utils import TestServer
+
+    from custom_components.enphase_ev.api_client import activation_surface
+
+    release = asyncio.Event()
+    requests = []
+
+    async def reply(request):
+        requests.append(request.method)
+        headers = {"Retry-After": retry_after} if retry_after is not None else {}
+        response = web.StreamResponse(status=status, headers=headers)
+        await response.prepare(request)
+        await release.wait()
+        return response
+
+    app = web.Application()
+    app.router.add_get("/systems/123/details", reply)
+    async with (
+        TestServer(app) as server,
+        aiohttp.ClientSession(cookie_jar=aiohttp.DummyCookieJar()) as session,
+    ):
+        monkeypatch.setattr(
+            activation_surface, "BASE_URL", str(server.make_url("/")).rstrip("/")
+        )
+        client = api.EnphaseEVClient(
+            session, "123", "saved", None, cookie_header_session=session
+        )
+        try:
+            prepare = client.async_prepare_activation_auth(force=force)
+            if status != 429 and (not force or retry_after is None):
+                assert await asyncio.wait_for(prepare, timeout=2) is False
+            else:
+                with pytest.raises(aiohttp.ClientResponseError) as error:
+                    await asyncio.wait_for(prepare, timeout=2)
+                assert error.value.status == status
+                assert retry_after_delay(error.value) == 600
+            if retry_after:
+                assert not await client.async_prepare_activation_auth()
+                assert not await client.async_prepare_activation_auth(force=True)
+                assert requests == ["GET"]
+        finally:
+            release.set()

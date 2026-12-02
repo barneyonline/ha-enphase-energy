@@ -459,13 +459,13 @@
       "message": "Firmware-Updates dienen nur zur Information."
     },
     "grid_profile_installer_required": {
-      "message": "Gridprofil-Steuerung erfordert Installateurzugriff für Enphase Activation."
+      "message": "Enphase hat die Änderung des Netzprofils nicht autorisiert."
     },
     "grid_profile_profile_invalid": {
       "message": "Der ausgewählte Gridprofil ist für Land und Region dieses Standorts nicht verfügbar."
     },
     "grid_profile_gateway_required": {
-      "message": "Zum Anwenden des Gridprofils ist ein Cloud-Activation-Gateway-Datensatz erforderlich."
+      "message": "Zum Ändern des Netzprofils sind ein verifiziertes Gateway und eine bekannte Systemkonfiguration erforderlich."
     },
     "grid_profile_apply_failed": {
       "message": "Anwenden des Gridprofils fehlgeschlagen."
@@ -476,6 +476,9 @@
     "grid_profile_region_invalid": {
       "message": "Die ausgewählte Gridprofil-Region ist nicht verfügbar."
     },
+    "grid_profile_session_expired": {
+      "message": "Die Enlighten-Sitzung ist abgelaufen oder wurde abgelehnt. Öffnen Sie Authentifizierung, starten Sie die erneute Anmeldung und versuchen Sie es erneut."
+    },
     "grid_profile_unavailable": {
       "message": "Die Netzprofil-Steuerung ist nicht verfügbar."
     },
@@ -483,7 +486,7 @@
       "message": "Aktiviere die Installateursteuerung für Netzprofile in den Integrationsoptionen, bevor du diese Aktion verwendest."
     },
     "export_limit_unavailable": {
-      "message": "Einspeisebegrenzung nicht verfügbar. Installateurzugriff und eine unterstützte Konfiguration mit einem Gateway sind erforderlich."
+      "message": "Einspeisebegrenzung nicht verfügbar."
     },
     "export_limit_invalid": {
       "message": "Ganze Wattzahlen von 0 bis 100000 eingeben."
@@ -723,8 +726,8 @@
         },
         "menu_option_descriptions": {
           "grid_toggle": "Manuelle Netzmodus-Steuerung konfigurieren.",
-          "grid_profile": "Nur für Installateure verfügbare Activation-Netzprofile durchsuchen und anwenden.",
-          "export_limit": "Einspeisegrenzen des Systems konfigurieren."
+          "grid_profile": "Netzprofile durchsuchen und anwenden.",
+          "export_limit": "Einspeisegrenzen der Anlage einstellen oder deaktivieren."
         }
       },
       "grid_toggle": {
@@ -762,7 +765,7 @@
       },
       "grid_profile_applied": {
         "title": "Netzprofil-Update akzeptiert",
-        "description": "Enphase hat das Netzprofil-Update für **{selected_profile}** akzeptiert.\n\nAngeforderte Profil-ID: **{requested_profile_id}**\n\nCloud-Status: **{cloud_apply_status}**\n\nEs kann bis zu **5 Minuten** dauern, bis das neue Profil als aktuell angezeigt wird, während Cloud und Gateway die Verarbeitung abschließen. Der Grid Profile Sensor wird aktualisiert, nachdem der Activation-Datensatz das neue aktuelle Profil meldet."
+        "description": "Enphase hat das Netzprofil-Update für **{selected_profile}** akzeptiert.\n\nAngeforderte Profil-ID: **{requested_profile_id}**\n\nCloud-Status: **{cloud_apply_status}**\n\nDie Aktualisierung bleibt ausstehend, bis der Gateway-Status das neue Profil bestätigt. Der Netzprofilsensor wird nach der Bestätigung aktualisiert."
       },
       "grid_toggle_otp": {
         "title": "Bestätigen Sie die Änderung des Netzmodus",
@@ -815,9 +818,9 @@
               "export_limit_controls_enabled": "Steuerung der Einspeisebegrenzung aktivieren"
             },
             "data_description": {
-              "grid_profile_controls_enabled": "Ruft nur für Installateure verfügbare Netzprofil-Metadaten ab und aktiviert Profilaktionen. Standardmäßig deaktiviert. Erfordert Installateurzugriff. Standard: Deaktiviert.",
+              "grid_profile_controls_enabled": "Netzprofile durchsuchen und anwenden. Standard: Deaktiviert.",
               "microinverter_power_enabled": "Aktiviert alle Leistungssensoren der einzelnen Mikro-Wechselrichter, wenn Installateur-Telemetrie verfügbar ist. Erfordert Installateurzugriff. Standard: Deaktiviert.",
-              "export_limit_controls_enabled": "Einspeisegrenzen des Systems konfigurieren. Erfordert Installateurzugriff. Standard: Deaktiviert."
+              "export_limit_controls_enabled": "Einspeisegrenzen des Systems konfigurieren. Standard: Deaktiviert."
             }
           }
         },
@@ -850,8 +853,8 @@
           "microinverter_lifetime_energy_enabled": "Aktiviert alle Lebensdauerenergiesensoren der einzelnen Mikro-Wechselrichter. Standard: Deaktiviert.",
           "microinverter_power_enabled": "Aktiviert alle Leistungssensoren der einzelnen Mikro-Wechselrichter, wenn Installateur-Telemetrie verfügbar ist. Erfordert Installateurzugriff. Standard: Deaktiviert.",
           "vpp_events_enabled": "Ruft VPP/ELRP-Zeitpläne von Enphase ab und erstellt Ereignisentitäten nur für teilnehmende Standorte. Standardmäßig deaktiviert. Standard: Deaktiviert.",
-          "grid_profile_controls_enabled": "Ruft nur für Installateure verfügbare Netzprofil-Metadaten ab und aktiviert Profilaktionen. Standardmäßig deaktiviert. Erfordert Installateurzugriff. Standard: Deaktiviert.",
-          "export_limit_controls_enabled": "Einspeisegrenzen des Systems konfigurieren. Erfordert Installateurzugriff. Standard: Deaktiviert."
+          "grid_profile_controls_enabled": "Netzprofile durchsuchen und anwenden. Standard: Deaktiviert.",
+          "export_limit_controls_enabled": "Einspeisegrenzen des Systems konfigurieren. Standard: Deaktiviert."
         }
       },
       "export_limit": {
@@ -892,7 +895,7 @@
       },
       "export_limit_readonly": {
         "title": "Einspeisebegrenzung",
-        "description": "Einspeisebegrenzung nicht verfügbar. Installateurzugriff und eine unterstützte Konfiguration mit einem Gateway sind erforderlich.\n\nAktuelle Einstellung: **{current}**"
+        "description": "Die Einspeisebegrenzung kann nicht geändert werden.\n\nAktuelle Einstellung: **{current}**"
       },
       "export_limit_defaults": {
         "title": "Standardeinstellungen",
@@ -905,6 +908,7 @@
       }
     },
     "error": {
+      "control_change_pending": "Eine Steuerungsänderung wartet auf Bestätigung. Aktualisiere ihren Status, bevor du eine weitere Änderung sendest.",
       "serials_required": "Wählen oder geben Sie mindestens ein Ladegerät an.",
       "backup_required": "Es wird dringend empfohlen, vor dem Fortfahren ein vollständiges Backup zu erstellen.",
       "confirm_required": "Bestätigen Sie vor dem Fortfahren, dass die ausgewählten Quell-Entitäts-IDs neu zugewiesen werden.",
@@ -913,12 +917,12 @@
       "envoy_entry_loaded": "Die Envoy-Integration konnte für die Migration nicht vorübergehend entladen werden.",
       "incompatible_energy_total": "Die ausgewählten Entitäten sind keine kompatiblen kumulativen Energiewerte.",
       "grid_profile_unavailable": "Die Netzprofil-Steuerung ist nicht verfügbar.",
-      "grid_profile_installer_required": "Die Netzprofil-Steuerung erfordert Installateurzugriff auf Enphase Activation.",
+      "grid_profile_installer_required": "Enphase hat die Änderung des Netzprofils nicht autorisiert.",
       "grid_profile_no_regions": "Für das Land dieses Standorts sind keine Netzprofilregionen verfügbar.",
       "grid_profile_no_profiles": "Keine Netzprofile entsprechen den ausgewählten Filtern.",
       "grid_profile_region_invalid": "Die ausgewählte Netzprofilregion ist nicht verfügbar.",
       "grid_profile_profile_invalid": "Das ausgewählte Netzprofil ist für dieses Standortland und diese Region nicht verfügbar.",
-      "grid_profile_gateway_required": "Zum Anwenden des Netzprofils ist ein Cloud-Activation-Gateway-Datensatz erforderlich.",
+      "grid_profile_gateway_required": "Zum Ändern des Netzprofils sind ein verifiziertes Gateway und eine bekannte Systemkonfiguration erforderlich.",
       "grid_profile_apply_failed": "Anwenden des Netzprofils fehlgeschlagen.",
       "grid_mode_invalid": "Wählen Sie „On Grid“ oder „Off Grid“.",
       "grid_mode_already_active": "Die Site befindet sich bereits im ausgewählten Netzmodus.",
@@ -929,8 +933,9 @@
       "grid_otp_invalid_format": "Der Einmalcode muss genau vier Ziffern enthalten.",
       "grid_otp_invalid": "Der Einmalcode ist ungültig oder abgelaufen.",
       "grid_envoy_serial_missing": "Das Gateway für diese Site konnte nicht ermittelt werden.",
-      "export_limit_unavailable": "Einspeisebegrenzung nicht verfügbar. Installateurzugriff und eine unterstützte Konfiguration mit einem Gateway sind erforderlich.",
+      "export_limit_unavailable": "Einspeisebegrenzung nicht verfügbar.",
       "export_limit_invalid": "Ganze Wattzahlen von 0 bis 100000 eingeben.",
+      "grid_profile_selection_changed": "Konfiguration geändert. Aktualisierte Einstellungen prüfen und erneut bestätigen.",
       "export_limit_changed": "Konfiguration geändert. Aktualisierte Einstellungen prüfen und erneut bestätigen.",
       "export_limit_mismatch": "Das Enphase-Installateurformular stimmt nicht mit den Gateway-Einstellungen überein. Aktualisieren Sie die Einstellungen und versuchen Sie es erneut.",
       "export_limit_pending": "Bestätigung der Konfiguration ausstehend. Vor einer weiteren Änderung den Status aktualisieren.",
@@ -945,7 +950,7 @@
       "migration_no_targets": "Es sind keine kompatiblen Enphase-Energy-Sensoren für die Migration verfügbar.",
       "migration_partial_failure": "Die Migration wurde nach einer Teilverarbeitung gestoppt.\n\nAbgeschlossene Zuordnungen:\n{completed_mappings}\n\nFehler bei `{failed_entity_id}`: {failure_reason}\n\nStellen Sie das Backup wieder her, wenn das Ergebnis nicht akzeptabel ist.",
       "grid_profile_unavailable": "Die Netzprofil-Steuerung ist nicht verfügbar.",
-      "grid_profile_installer_required": "Die Netzprofil-Steuerung erfordert Installateurzugriff auf Enphase Activation.",
+      "grid_profile_installer_required": "Enphase hat die Änderung des Netzprofils nicht autorisiert.",
       "grid_profile_no_regions": "Für das Land dieses Standorts sind keine Netzprofilregionen verfügbar.",
       "grid_mode_unavailable": "Die Steuerung des Netzmodus ist für diese Site nicht verfügbar.",
       "grid_mode_blocked": "Die Steuerung im Grid-Modus ist derzeit blockiert: {reasons}.",

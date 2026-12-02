@@ -1,6 +1,7 @@
 """Home Assistant options and advanced operations for Enphase entries."""
 
 from __future__ import annotations
+from dataclasses import dataclass
 from typing import Any
 import probatio
 from homeassistant import config_entries
@@ -116,9 +117,7 @@ from .export_limit_runtime import (
 from .grid_profile_runtime import (
     ALL_PROFILES_OPTION,
     COMMONLY_USED_OPTION,
-    SUPPORT_DENIED,
     SUPPORT_SESSION_EXPIRED,
-    SUPPORT_READ_ONLY,
     GridProfile,
     GridProfileRuntime,
 )
@@ -166,6 +165,14 @@ from .config_flow_support import (
 )
 
 
+@dataclass(frozen=True, slots=True)
+class _GridProfileConfirmation:
+    profile_id: str
+    region_code: str | None
+    gateway_serial: str | None
+    label: str
+
+
 class OptionsFlowHandler(config_entries.OptionsFlow):  # type: ignore[misc]
     def __init__(self, config_entry: EnphaseConfigEntry) -> None:
         super().__init__()
@@ -176,6 +183,8 @@ class OptionsFlowHandler(config_entries.OptionsFlow):  # type: ignore[misc]
         self._selected_migration_source_id: str | None = None
         self._migration_selection: dict[str, str] = {}
         self._grid_profile_apply_result: dict[str, object] | None = None
+        self._grid_profile_confirmation: _GridProfileConfirmation | None = None
+        self._grid_profile_applied_label: str | None = None
         self._grid_mode_target: str | None = None
         self._export_snapshot: ExportLimitSnapshot | None = None
         self._export_watts: int | None = None
@@ -704,16 +713,6 @@ class OptionsFlowHandler(config_entries.OptionsFlow):  # type: ignore[misc]
             return bool(self._entry.options[OPT_GRID_PROFILE_CONTROLS_ENABLED])
         return bool(self._entry.minor_version < CONFIG_ENTRY_MINOR_VERSION)
 
-    @staticmethod
-    def _grid_profile_unavailable_reason(runtime: GridProfileRuntime) -> str:
-        if runtime.support_state == SUPPORT_SESSION_EXPIRED:
-            return "grid_profile_session_expired"
-        return (
-            "grid_profile_installer_required"
-            if runtime.support_state in {SUPPORT_DENIED, SUPPORT_READ_ONLY}
-            else "grid_profile_unavailable"
-        )
-
     async def _async_grid_profile_runtime_for_options(
         self,
     ) -> GridProfileRuntime | None:
@@ -722,7 +721,7 @@ class OptionsFlowHandler(config_entries.OptionsFlow):  # type: ignore[misc]
         runtime = self._grid_profile_runtime()
         if runtime is None:
             return None
-        if runtime.installer_access_confirmed and runtime.regions:
+        if runtime.regions:
             return runtime
         await runtime.async_refresh(force=False, load_profiles=False)
         return runtime
@@ -878,6 +877,8 @@ class OptionsFlowHandler(config_entries.OptionsFlow):  # type: ignore[misc]
         result = self._grid_profile_apply_result
         cloud_apply_status = self._grid_profile_status_label("accepted")
         if isinstance(result, dict):
+            if self._grid_profile_applied_label is not None:
+                placeholders["selected_profile"] = self._grid_profile_applied_label
             requested = result.get("requested_profile_id")
             if requested:
                 requested_profile_id = str(requested)
@@ -948,7 +949,13 @@ class OptionsFlowHandler(config_entries.OptionsFlow):  # type: ignore[misc]
     async def async_step_export_limit_readonly(
         self, user_input: dict[str, Any] | None = None
     ) -> FlowResult:
-        return self.async_create_entry(title="", data=dict(self._entry.options))
+        if user_input is not None:
+            return self.async_create_entry(title="", data=dict(self._entry.options))
+        return self.async_show_form(
+            step_id="export_limit_readonly",
+            data_schema=probatio.Schema({}),
+            description_placeholders={"current": await self._export_current_label()},
+        )
 
     async def async_step_export_limit(
         self, user_input: dict[str, Any] | None = None
@@ -961,20 +968,14 @@ class OptionsFlowHandler(config_entries.OptionsFlow):  # type: ignore[misc]
             try:
                 self._export_snapshot = await self._export_runtime().async_prepare()
             except ServiceValidationError as err:
-                errors["base"] = (
-                    "grid_profile_session_expired"
-                    if err.translation_key == "export_limit_session_expired"
-                    else "export_limit_unavailable"
-                )
+                errors["base"] = {
+                    "export_limit_changed": "export_limit_changed",
+                    "export_limit_pending": "export_limit_pending",
+                    "export_limit_session_expired": "export_limit_session_expired",
+                }.get(err.translation_key or "", "export_limit_unavailable")
             else:
                 if not self._export_snapshot.supported:
-                    return self.async_show_form(
-                        step_id="export_limit_readonly",
-                        data_schema=probatio.Schema({}),
-                        description_placeholders={
-                            "current": await self._export_current_label()
-                        },
-                    )
+                    return await self.async_step_export_limit_readonly()
                 return await self.async_step_export_limit_action()
         else:
             errors["base"] = "export_limit_disabled"
@@ -1344,10 +1345,8 @@ class OptionsFlowHandler(config_entries.OptionsFlow):  # type: ignore[misc]
         runtime = await self._async_grid_profile_runtime_for_options()
         if runtime is None:
             return self.async_abort(reason="grid_profile_unavailable")
-        if not runtime.installer_access_confirmed:
-            return self.async_abort(
-                reason=self._grid_profile_unavailable_reason(runtime)
-            )
+        if runtime.support_state == SUPPORT_SESSION_EXPIRED:
+            return self.async_abort(reason="grid_profile_session_expired")
         if not runtime.regions:
             return self.async_abort(reason="grid_profile_no_regions")
 
@@ -1370,10 +1369,8 @@ class OptionsFlowHandler(config_entries.OptionsFlow):  # type: ignore[misc]
                     commonly_used=commonly_used,
                     force=True,
                 )
-                if not runtime.installer_access_confirmed:
-                    return self.async_abort(
-                        reason=self._grid_profile_unavailable_reason(runtime)
-                    )
+                if runtime.support_state == SUPPORT_SESSION_EXPIRED:
+                    return self.async_abort(reason="grid_profile_session_expired")
                 if not runtime.filtered_profiles():
                     errors["base"] = "grid_profile_no_profiles"
                 else:
@@ -1392,10 +1389,8 @@ class OptionsFlowHandler(config_entries.OptionsFlow):  # type: ignore[misc]
         runtime = self._grid_profile_runtime()
         if runtime is None:
             return self.async_abort(reason="grid_profile_unavailable")
-        if not runtime.installer_access_confirmed:
-            return self.async_abort(
-                reason=self._grid_profile_unavailable_reason(runtime)
-            )
+        if runtime.support_state == SUPPORT_SESSION_EXPIRED:
+            return self.async_abort(reason="grid_profile_session_expired")
 
         profiles = runtime.filtered_profiles()
         if not profiles:
@@ -1429,36 +1424,55 @@ class OptionsFlowHandler(config_entries.OptionsFlow):  # type: ignore[misc]
         runtime = self._grid_profile_runtime()
         if runtime is None:
             return self.async_abort(reason="grid_profile_unavailable")
-        if not runtime.installer_access_confirmed:
-            return self.async_abort(
-                reason=self._grid_profile_unavailable_reason(runtime)
-            )
-        if (
-            runtime.profile_for_id_in_region(
-                runtime.staged_profile_id,
-                runtime.staged_region_code,
-            )
-            is None
-        ):
+        await self._async_prime_grid_profile_labels()
+        if runtime.support_state == SUPPORT_SESSION_EXPIRED:
+            return self.async_abort(reason="grid_profile_session_expired")
+        profile = runtime.profile_for_id_in_region(
+            runtime.staged_profile_id,
+            runtime.staged_region_code,
+        )
+        if profile is None:
+            self._grid_profile_confirmation = None
             return await self.async_step_grid_profile_select()
 
+        confirmation = _GridProfileConfirmation(
+            profile.profile_id,
+            runtime.staged_region_code,
+            runtime.apply_gateway_serial,
+            profile.option_label,
+        )
         errors: dict[str, str] = {}
-        await self._async_prime_grid_profile_labels()
         if user_input is not None:
-            if not runtime.apply_available:
+            if runtime.pending_profile_id is not None:
+                errors["base"] = "control_change_pending"
+            elif not runtime.write_access_available:
+                errors["base"] = "grid_profile_installer_required"
+            elif runtime.write_retry_active:
+                errors["base"] = "grid_profile_apply_failed"
+            elif not runtime.apply_available:
                 errors["base"] = "grid_profile_gateway_required"
             elif not user_input.get(CONF_GRID_PROFILE_CONFIRM_APPLY):
                 errors["base"] = "confirm_required"
+            elif confirmation != self._grid_profile_confirmation:
+                errors["base"] = "grid_profile_selection_changed"
             else:
                 try:
-                    self._grid_profile_apply_result = await runtime.async_apply_staged()
+                    self._grid_profile_apply_result = (
+                        await runtime.async_apply_grid_profile(
+                            confirmation.profile_id,
+                            region_code=confirmation.region_code,
+                            expected_primary_serial=confirmation.gateway_serial,
+                        )
+                    )
                 except ServiceValidationError as err:
                     errors["base"] = getattr(
                         err, "translation_key", "grid_profile_apply_failed"
                     )
                 else:
+                    self._grid_profile_applied_label = confirmation.label
                     return await self.async_step_grid_profile_applied()
 
+        self._grid_profile_confirmation = confirmation
         return self.async_show_form(
             step_id="grid_profile_confirm",
             data_schema=self._grid_profile_confirm_schema(runtime),
@@ -1477,7 +1491,7 @@ class OptionsFlowHandler(config_entries.OptionsFlow):  # type: ignore[misc]
                 data=dict(self._entry.options),
             )
         placeholders: dict[str, str] = {}
-        if runtime is not None:
+        if runtime is not None or self._grid_profile_apply_result is not None:
             placeholders = self._grid_profile_applied_placeholders(runtime)
         return self.async_show_form(
             step_id="grid_profile_applied",

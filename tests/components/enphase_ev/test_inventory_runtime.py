@@ -984,7 +984,7 @@ async def test_inventory_runtime_devices_and_hems_refresh_cache_paths(
     monkeypatch.setattr(
         runtime,
         "_parse_devices_inventory_payload",
-        lambda payload: (
+        lambda payload, *, gateway_claims=None: (
             True,
             {"envoy": {"type_key": "envoy", "count": object(), "devices": [{}]}},
             ["envoy"],

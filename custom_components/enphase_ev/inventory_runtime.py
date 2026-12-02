@@ -37,8 +37,10 @@ from .inverter_telemetry_cooldown import (
 from .payload_debug import debug_field_keys, debug_render_summary, debug_sorted_keys
 from .parsing_helpers import heatpump_worst_status_text
 from .parsing_helpers import (
+    ENVOY_SERIAL_KEYS,
     coerce_optional_bool,
     coerce_optional_text,
+    envoy_serial_claims,
     heatpump_member_device_type,
     heatpump_status_text,
     parse_inverter_last_report,
@@ -54,6 +56,7 @@ from .runtime_helpers import (
     resolve_site_timezone_name,
 )
 from .runtime_health import RuntimeAuthServices, RuntimeHealthServices
+from .scalar_helpers import coerce_binary_bool
 from .state_models import (
     InventoryState,
     StateBackedAttribute,
@@ -199,6 +202,14 @@ class InventoryRuntime:
         self._hems_devices_auth_backoff_until: float | None = None
         self._inverter_parameter_last_request_mono: float | None = None
         self._inverter_diagnostic_attempts: dict[str, float] = {}
+        self._unverified_gateway_serials: frozenset[str] = frozenset()
+        self._gateway_inventory_empty = False
+        self._gateway_inventory_observed = False
+        self._gateway_inventory_verified_until: float | None = None
+        self._gateway_inventory_restored = False
+        self._dashboard_inventory_observed = False
+        self._ambiguous_gateway_preferences: set[str] = set()
+        self._ambiguous_phase_map_serials: set[str] = set()
         self.discovery_state = coordinator.discovery_state
         self.refresh_state = coordinator.refresh_state
         self.inventory_state = (
@@ -260,11 +271,18 @@ class InventoryRuntime:
     @staticmethod
     def _normalize_gateway_phase_map(
         payload: object,
+        *,
+        ambiguous_preferences: set[str] | None = None,
+        ambiguous_serials: set[str] | None = None,
     ) -> dict[str, dict[str, object]]:
         """Normalize the dynamic gateway-keyed phase-map response."""
 
         if not isinstance(payload, dict):
             return {}
+        preference_aliases = {
+            "isDefaultGateway": "is_default_gateway",
+            "isPrimaryGateway": "is_primary_gateway",
+        }
         field_aliases = {
             "connectedLoadControl": "connected_load_control",
             "hasGenerator": "has_generator",
@@ -278,19 +296,35 @@ class InventoryRuntime:
             "hasEncharge": "has_encharge",
             "showStorage": "show_storage",
             "isEnsemble": "is_ensemble",
-            "isDefaultGateway": "is_default_gateway",
-            "isPrimaryGateway": "is_primary_gateway",
+            **preference_aliases,
             "any": "any_phase",
             "all": "all_phases",
         }
         normalized: dict[str, dict[str, object]] = {}
+        duplicate_serials: set[str] = set()
+        control_flags = {"isEnsemble", *preference_aliases}
         for raw_serial, raw_details in payload.items():
             serial = coerce_optional_text(raw_serial)
             if serial is None or not isinstance(raw_details, dict):
                 continue
+            if serial in normalized:
+                duplicate_serials.add(serial)
+                if ambiguous_preferences is not None:
+                    ambiguous_preferences.update(
+                        target
+                        for source, target in preference_aliases.items()
+                        if normalized[serial].get(target) is True
+                        or coerce_binary_bool(raw_details.get(source)) is True
+                    )
+                continue
             details: dict[str, object] = {}
             for source_key, target_key in field_aliases.items():
-                value = coerce_optional_bool(raw_details.get(source_key))
+                raw_value = raw_details.get(source_key)
+                value = (
+                    coerce_binary_bool(raw_value)
+                    if source_key in control_flags
+                    else coerce_optional_bool(raw_value)
+                )
                 if value is not None:
                     details[target_key] = value
             total_phase = coerce_int(raw_details.get("totalPhase"), default=0)
@@ -310,6 +344,10 @@ class InventoryRuntime:
                 if phases:
                     details["phases"] = phases
             normalized[serial] = details
+        for serial in duplicate_serials:
+            del normalized[serial]
+        if ambiguous_serials is not None:
+            ambiguous_serials.update(duplicate_serials)
         return normalized
 
     def gateway_phase_map(self) -> dict[str, dict[str, object]]:
@@ -349,6 +387,52 @@ class InventoryRuntime:
         if len(phase_map) == 1:
             return next(iter(phase_map))
         return None
+
+    @property
+    def unverified_gateway_serials(self) -> frozenset[str]:
+        """Return retired or conflicting serials even if old display data is retained."""
+        return self._unverified_gateway_serials.union(self._ambiguous_phase_map_serials)
+
+    @property
+    def gateway_inventory_empty(self) -> bool:
+        """Return whether the last explicit Envoy bucket listed no active devices."""
+        return self._gateway_inventory_empty
+
+    @property
+    def gateway_inventory_ready(self) -> bool:
+        """Distinguish missing Gateway data from an authoritative Envoy bucket."""
+        return self._gateway_inventory_observed or (
+            not self._dashboard_inventory_observed
+            and not self._gateway_inventory_restored
+            and self.coordinator.device_inventory_ready
+        )
+
+    @property
+    def gateway_inventory_expired(self) -> bool:
+        """Return whether the last explicit Gateway inventory passed its TTL."""
+        deadline = self._gateway_inventory_verified_until
+        return deadline is not None and time.monotonic() >= deadline
+
+    @property
+    def gateway_phase_map_expired(self) -> bool:
+        """Return whether the cached phase map passed its TTL."""
+        deadline = self._gateway_phase_map_cache_until
+        return deadline is not None and time.monotonic() >= deadline
+
+    def gateway_phase_map_explicit_preference(self) -> tuple[str | None, bool]:
+        """Return the unique advertised preference or flag conflicting claims."""
+        phase_map = self.gateway_phase_map()
+        for flag in ("is_primary_gateway", "is_default_gateway"):
+            if flag in self._ambiguous_gateway_preferences:
+                return None, True
+            serials = [
+                serial
+                for serial, details in phase_map.items()
+                if details.get(flag) is True
+            ]
+            if serials:
+                return (serials[0], False) if len(serials) == 1 else (None, True)
+        return None, False
 
     def gateway_phase_map_summary(self) -> dict[str, object]:
         """Return a compact topology summary suitable for diagnostics/entities."""
@@ -450,8 +534,20 @@ class InventoryRuntime:
                 now + GATEWAY_PHASE_MAP_FAILURE_BACKOFF_S,
             )
             return
-        normalized = self._normalize_gateway_phase_map(payload)
-        metadata_changed = normalized != getattr(self, "_gateway_phase_map", None)
+        ambiguous_preferences: set[str] = set()
+        ambiguous_serials: set[str] = set()
+        normalized = self._normalize_gateway_phase_map(
+            payload,
+            ambiguous_preferences=ambiguous_preferences,
+            ambiguous_serials=ambiguous_serials,
+        )
+        metadata_changed = (
+            normalized != getattr(self, "_gateway_phase_map", None)
+            or ambiguous_preferences != self._ambiguous_gateway_preferences
+            or ambiguous_serials != self._ambiguous_phase_map_serials
+        )
+        self._ambiguous_gateway_preferences = ambiguous_preferences
+        self._ambiguous_phase_map_serials = ambiguous_serials
         self._update_shared_state(
             _gateway_phase_map=normalized,
             _gateway_phase_map_cache_until=now + GATEWAY_PHASE_MAP_CACHE_TTL,
@@ -971,7 +1067,7 @@ class InventoryRuntime:
         return await fetcher()
 
     def _parse_devices_inventory_payload(
-        self, payload: object
+        self, payload: object, *, gateway_claims: dict[str, bool] | None = None
     ) -> tuple[bool, dict[str, dict[str, object]], list[str]]:
         result: object
         if isinstance(payload, list):
@@ -985,6 +1081,7 @@ class InventoryRuntime:
 
         grouped: dict[str, dict[str, object]] = {}
         seen_per_type: dict[str, set[str]] = {}
+        gateway_identities: dict[str, tuple[str | None, ...]] = {}
         ordered_keys: list[str] = []
 
         def _clean_text(value: object) -> str | None:
@@ -1087,7 +1184,33 @@ class InventoryRuntime:
             for member_index, member in enumerate(devices):
                 if not isinstance(member, dict):
                     continue
-                if self.member_is_retired(member):
+                retired = self.member_is_retired(member)
+                if gateway_claims is not None and type_key == "envoy":
+                    serials = envoy_serial_claims(member)
+                    channel_claims = {
+                        channel.casefold()
+                        for key in ("channel_type", "channelType")
+                        if (channel := type_member_text(member, key))
+                    }
+                    identity = (
+                        type_member_text(member, "name"),
+                        type_member_text(member, "device_type", "deviceType", "type"),
+                        type_member_text(member, "meter_type", "meterType", "subtype"),
+                        type_member_text(member, "channel_type", "channelType"),
+                        type_member_text(
+                            member, "model", "model_number", "modelNumber"
+                        ),
+                    )
+                    for gateway_serial in serials:
+                        gateway_claims[gateway_serial] = (
+                            gateway_claims.get(gateway_serial, True)
+                            and not retired
+                            and len(serials) == 1
+                            and len(channel_claims) <= 1
+                            and gateway_identities.setdefault(gateway_serial, identity)
+                            == identity
+                        )
+                if retired:
                     continue
                 sanitized = sanitize_member(member)
                 if not sanitized:
@@ -1098,7 +1221,11 @@ class InventoryRuntime:
                         raw_type, sanitized_member, member_index
                     )
                 else:
-                    serial = sanitized_member.get("serial_number")
+                    serial = (
+                        type_member_text(member, *ENVOY_SERIAL_KEYS)
+                        if type_key == "envoy"
+                        else sanitized_member.get("serial_number")
+                    )
                     name = sanitized_member.get("name")
                     if isinstance(serial, str) and serial.strip():
                         dedupe_key = f"sn:{serial.strip()}"
@@ -1164,6 +1291,8 @@ class InventoryRuntime:
         self._set_shared_state_attr("_type_device_order", normalized_order)
         if authoritative:
             self._set_shared_state_attr("_devices_inventory_ready", True)
+        elif "envoy" in buckets_out:
+            self._gateway_inventory_restored = True
 
     @staticmethod
     def _devices_inventory_buckets(payload: object) -> list[dict[str, object]]:
@@ -2151,27 +2280,39 @@ class InventoryRuntime:
         override = getattr(self.coordinator, "__dict__", {}).get(
             "_parse_devices_inventory_payload"
         )
+        gateway_claims: dict[str, bool] = {}
         if callable(override):
             valid, grouped, ordered = override(payload)
         else:
-            valid, grouped, ordered = self._parse_devices_inventory_payload(payload)
+            valid, grouped, ordered = self._parse_devices_inventory_payload(
+                payload, gateway_claims=gateway_claims
+            )
         if not valid:
             self.health.note_endpoint_family_failure(
                 family, ValueError("Device inventory payload shape was invalid")
             )
             return
+        gateway_inventory_ready = self.gateway_inventory_ready
+        self._dashboard_inventory_observed = True
+        self._gateway_inventory_observed |= "envoy" in grouped
+        if "envoy" in grouped:
+            self._gateway_inventory_verified_until = now + DEVICES_INVENTORY_CACHE_TTL
+        gateway_inventory_empty = (
+            not bool(grouped["envoy"].get("devices"))
+            if "envoy" in grouped
+            else self._gateway_inventory_empty
+        )
+        unverified = (
+            self._unverified_gateway_serials
+            - {serial for serial, usable in gateway_claims.items() if usable}
+        ) | {serial for serial, usable in gateway_claims.items() if not usable}
+        gateway_verification_changed = (
+            unverified != self._unverified_gateway_serials
+            or gateway_inventory_empty != self._gateway_inventory_empty
+        )
+        self._unverified_gateway_serials = unverified
+        self._gateway_inventory_empty = gateway_inventory_empty
         summary = self._debug_devices_inventory_summary(grouped, ordered)
-        if not grouped:
-            self._debug_log_summary_if_changed(
-                "devices_inventory",
-                "Device inventory discovery summary",
-                summary,
-            )
-            self._set_shared_state_attr(
-                "_devices_inventory_cache_until", now + DEVICES_INVENTORY_CACHE_TTL
-            )
-            self.health.note_endpoint_family_success(family)
-            return
         has_active_members = False
         for bucket in grouped.values():
             try:
@@ -2180,32 +2321,44 @@ class InventoryRuntime:
                     break
             except Exception:
                 continue
-        if not has_active_members:
+        if has_active_members:
+            if "envoy" not in grouped and (
+                previous_envoys := self._summary_type_bucket_source("envoy")
+            ):
+                grouped = {**grouped, "envoy": previous_envoys}
+                ordered = [*ordered, "envoy"]
+            self._set_type_device_buckets(grouped, ordered)
+            redacted_payload = self._redact_battery_payload(payload)
+            self._set_shared_state_attr(
+                "_devices_inventory_payload",
+                (
+                    redacted_payload
+                    if isinstance(redacted_payload, dict)
+                    else {"value": redacted_payload}
+                ),
+            )
+            self._merge_heatpump_type_bucket()
+        if grouped and not has_active_members:
             _LOGGER.debug(
                 "Device inventory refresh returned no active members; keeping previous type mapping: %s",
                 redact_text(summary, site_ids=(self.site_id,)),
             )
             self._devices_inventory_cache_until = now + DEVICES_INVENTORY_CACHE_TTL
-            self.health.note_endpoint_family_success(family)
-            return
-        self._set_type_device_buckets(grouped, ordered)
-        redacted_payload = self._redact_battery_payload(payload)
-        if isinstance(redacted_payload, dict):
-            self._set_shared_state_attr("_devices_inventory_payload", redacted_payload)
         else:
             self._set_shared_state_attr(
-                "_devices_inventory_payload", {"value": redacted_payload}
+                "_devices_inventory_cache_until", now + DEVICES_INVENTORY_CACHE_TTL
             )
-        self._merge_heatpump_type_bucket()
-        self._set_shared_state_attr(
-            "_devices_inventory_cache_until", now + DEVICES_INVENTORY_CACHE_TTL
-        )
-        self._debug_log_summary_if_changed(
-            "devices_inventory",
-            "Device inventory discovery summary",
-            summary,
-        )
+            self._debug_log_summary_if_changed(
+                "devices_inventory",
+                "Device inventory discovery summary",
+                summary,
+            )
         self.health.note_endpoint_family_success(family)
+        if (
+            gateway_verification_changed
+            or gateway_inventory_ready != self.gateway_inventory_ready
+        ):
+            self.coordinator.publish_runtime_state_update("inventory")
 
     def devices_inventory_refresh_due(self, *, force: bool = False) -> bool:
         now = time.monotonic()
