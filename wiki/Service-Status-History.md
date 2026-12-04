@@ -1,10 +1,10 @@
 # Service Status History
 
 - Current status: **Fully Operational**
-- Last updated: `2026-12-03 16:45 UTC`
+- Last updated: `2026-12-04 09:05 UTC`
 - Failed checks in latest run: `0`
 - Latest failed checks: None
-- Retained hourly samples: `97`
+- Retained hourly samples: `95`
 - Incident windows in last 30 days: `0`
 
 This page is generated from hourly synthetic checks against Enphase cloud endpoints. It may miss incidents that begin and recover between checks.
@@ -16,10 +16,10 @@ gantt
     title Enphase Service Status Incident Timeline (Last 30 Days)
     dateFormat  YYYY-MM-DDTHH:mm:ss
     axisFormat  %b %d
-    Window start :vert, window-start, 2026-11-03T16:45:15, 0ms
-    Window end :vert, window-end, 2026-12-03T16:45:15, 0ms
+    Window start :vert, window-start, 2026-11-04T09:05:49, 0ms
+    Window end :vert, window-end, 2026-12-04T09:05:49, 0ms
     section Summary
-    No incidents observed :done, 2026-12-03T16:45:15, 1m
+    No incidents observed :done, 2026-12-04T09:05:49, 1m
 ```
 
 ## Incident Summary
