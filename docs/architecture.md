@@ -21,8 +21,10 @@ diagnostics with matching site context.
 Unload preserves battery-profile disagreements
 and unconfirmed export requests; fresh agreement, confirmed readback or disabling
 the feature clears them. An authoritative empty battery inventory also clears a
-battery disagreement. Missing observations after reload cannot resolve a
-battery-profile repair, and old recovery-flow identities cannot authorize writes.
+battery disagreement. An active Storm Alert clears a visible battery-profile
+warning and preserves any existing dismissal. Missing observations after reload
+cannot resolve a battery-profile repair, and old recovery-flow identities cannot
+authorize writes.
 Opening or continuing a retained repair with unavailable observations aborts the
 flow without clearing the issue or its ignore state. Completion requires a checked
 condition to have cleared the notice.
@@ -432,6 +434,9 @@ Runtime managers keep endpoint-family behavior out of the main coordinator:
   The monitor adds no polling or automatic writes. Guided recovery pauses
   while BatteryConfig reports a system task. Existing issues retain their
   dismissal until fresh evidence resolves the disagreement.
+  An active Storm Alert resets the ten-minute observation window and clears a
+  visible mismatch Repair because Storm Guard can temporarily override the
+  profile. A previously dismissed Repair retains its dismissal.
   A separate, informational Storm Guard Repair uses the existing polls. It
   requires 30 minutes of fresh reads showing a current opted-out advisory
   with no active alerts, a busy Full Backup profile with empty request records,
