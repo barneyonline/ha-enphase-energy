@@ -128,6 +128,7 @@ from .state_models import (
 from .storm_guard_stuck_profile import StormGuardStuckProfile
 
 if TYPE_CHECKING:  # pragma: no cover
+    from .live_status import LiveStatusRuntime
     from .coordinator import EnphaseCoordinator
 
 _LOGGER = logging.getLogger(__name__)
@@ -257,6 +258,7 @@ class BatteryRuntime:
         self.coordinator = coordinator
         self.health = RuntimeHealthServices(coordinator)
         self._state = state
+        self._grid_mode_read_deferred = False
         self.ev_preferences = EVBatteryPreferences(self)
         self._ai_optimisation_settings = AIOptimisationSettings()
         self._last_complete_live_ai_mono = 0.0
@@ -1669,13 +1671,42 @@ class BatteryRuntime:
             and not coord._endpoint_family_can_use_stale(family)
         )
 
+    def _grid_mode_live_status(self) -> LiveStatusRuntime | None:
+        runtime: LiveStatusRuntime | None = getattr(
+            self.coordinator, "live_status_runtime", None
+        )
+        if runtime is not None and (
+            runtime.sampling_enabled or runtime.live_power_active
+        ):
+            return runtime
+        return None
+
+    def _grid_mode_status_cached(self, now: float, *, force: bool) -> bool:
+        if force:
+            return False
+        live_status = self._grid_mode_live_status()
+        if live_status is not None:
+            if self.control_readback_fast("grid_mode"):
+                return False
+            if live_status.covers_grid_mode_read:
+                self._grid_mode_read_deferred = True
+                return True
+        return now < (self.battery_state._grid_mode_status_cache_until or 0.0)
+
+    @property
+    def grid_mode_requires_fresh_readback(self) -> bool:
+        """Require a dedicated reading for decisions during or after MQTT deferral."""
+        if self._grid_mode_read_deferred:
+            return True
+        live_status = self._grid_mode_live_status()
+        return live_status is not None and live_status.covers_grid_mode_read
+
     def grid_mode_status_refresh_due(self, *, force: bool = False) -> bool:
         coord = self.coordinator
         state = self.battery_state
         now = time.monotonic()
-        if not force and state._grid_mode_status_cache_until:
-            if now < state._grid_mode_status_cache_until:
-                return False
+        if self._grid_mode_status_cached(now, force=force):
+            return False
         state_present = any(
             getattr(state, attr, None) is not None
             for attr in (
@@ -6447,14 +6478,23 @@ class BatteryRuntime:
         return True
 
     @control_readback("grid_mode_status")
-    async def async_refresh_grid_mode_status(self, *, force: bool = False) -> None:
+    async def async_refresh_grid_mode_status(self, *, force: bool = False) -> bool:
+        """Return whether this call acquired and applied a fresh dedicated relay."""
         coord = self.coordinator
         state = self.battery_state
         now = time.monotonic()
         family = "grid_mode_status"
-        if not force and state._grid_mode_status_cache_until:
-            if now < state._grid_mode_status_cache_until:
-                return
+        if self._grid_mode_status_cached(now, force=force):
+            return False
+        if (
+            not force
+            and (live_status := self._grid_mode_live_status()) is not None
+            and not self.control_readback_fast("grid_mode")
+            and await live_status.async_wait_for_sample()
+        ):
+            now = time.monotonic()
+            if self._grid_mode_status_cached(now, force=force):
+                return False
         if not self.health.endpoint_family_should_run(family, force=force):
             if state._grid_mode_status_supported is not None and (
                 coord._endpoint_family_state(family).cooldown_active
@@ -6463,14 +6503,14 @@ class BatteryRuntime:
                 state._grid_mode_status_supported = None
                 state._grid_mode_status = None
                 state._grid_mode_status_raw = None
-            return
+            return False
         envoy_serial = self.grid_envoy_serial()
         fetcher = getattr(coord.client, "site_livestream_payload", None)
         if envoy_serial is None or not callable(fetcher):
             state._grid_mode_status_supported = None
             state._grid_mode_status = None
             state._grid_mode_status_raw = None
-            return
+            return False
         try:
             payload = await fetcher(envoy_serial)
         except Exception as err:  # noqa: BLE001
@@ -6488,7 +6528,7 @@ class BatteryRuntime:
                 state._grid_mode_status = None
                 state._grid_mode_status_raw = None
             state._grid_mode_status_cache_until = now + 15.0
-            return
+            return False
         redacted_payload = coord.redact_battery_payload(payload)
         if isinstance(redacted_payload, dict):
             state._grid_mode_status_payload = redacted_payload
@@ -6516,11 +6556,15 @@ class BatteryRuntime:
                 state._grid_mode_status = previous_status
                 state._grid_mode_status_raw = previous_status_raw
             state._grid_mode_status_cache_until = now + 15.0
-            return
+            return False
         state._grid_mode_status_failures = 0
         state._grid_mode_status_last_success_mono = now
         state._grid_mode_status_cache_until = now + GRID_MODE_STATUS_CACHE_TTL
         self.health.note_endpoint_family_success(family)
+        self._grid_mode_read_deferred = False
+        if (live_status := self._grid_mode_live_status()) is not None:
+            live_status.invalidate_grid_relay()
+        return True
 
     async def async_refresh_grid_outage_context(self, *, force: bool = False) -> None:
         coord = self.coordinator

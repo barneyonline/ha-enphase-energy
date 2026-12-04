@@ -291,6 +291,7 @@ from .tariff import TariffRuntime
 from .service_validation import raise_translated_service_validation
 from .cloud_metadata import CloudMetadataRuntime
 from .feature_snapshot import capture_feature_snapshot
+from .runtime_data import EnphaseRuntimeData
 from .scalar_helpers import (
     coerce_snapshot_bool,
     snapshot_compatible_value,
@@ -315,6 +316,7 @@ from .voltage import (
 )
 
 if TYPE_CHECKING:
+    from .live_status import LiveStatusRuntime
     from .reload_snapshot import ReloadSnapshot
     from .runtime_data import EnphaseConfigEntry
 
@@ -726,6 +728,22 @@ class EnphaseCoordinator(
         """Return the current-power runtime's immutable snapshot."""
 
         return cast(CurrentPowerSample, self.current_power_runtime.snapshot)
+
+    @property
+    def live_status_runtime(self) -> LiveStatusRuntime | None:
+        """Return the Live Status runtime after the entry attaches it."""
+        runtime = getattr(self.config_entry, "runtime_data", None)
+        return runtime.live_status if isinstance(runtime, EnphaseRuntimeData) else None
+
+    @property
+    def mqtt_power_readings_available(self) -> bool:
+        """Return whether scheduled MQTT is enabled and has a display frame."""
+        live_status = self.live_status_runtime
+        return (
+            live_status is not None
+            and live_status.sampling_enabled
+            and live_status.snapshot is not None
+        )
 
     @property
     def directional_battery_power_snapshot(
@@ -4040,6 +4058,9 @@ class EnphaseCoordinator(
         ):
             new_interval = timedelta(seconds=target)
             self.update_interval = new_interval
+            runtime = getattr(self.config_entry, "runtime_data", None)
+            if isinstance(runtime, EnphaseRuntimeData):
+                runtime.live_status.update_sampling_interval(new_interval)
 
     @staticmethod
     def _charger_amp_bounds_missing(data: dict[str, object]) -> bool:
@@ -7386,6 +7407,11 @@ class EnphaseCoordinator(
         except Exception:  # noqa: BLE001
             return None
         return text or None
+
+    @property
+    def battery_charge_poll_received_at(self) -> datetime | None:
+        """Return the local receipt time of the normalized battery summary."""
+        return cast(datetime | None, self.battery_state._battery_summary_sample_utc)
 
     @property
     def battery_aggregate_status_details(self) -> dict[str, object]:

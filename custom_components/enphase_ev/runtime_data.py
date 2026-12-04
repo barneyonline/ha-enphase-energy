@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any
 from homeassistant.config_entries import ConfigEntry, ConfigEntryState
 
 from .const import DOMAIN
+from .live_status import LiveStatusRuntime
 
 if TYPE_CHECKING:  # pragma: no cover
     from homeassistant.core import HomeAssistant
@@ -29,6 +30,9 @@ class EnphaseRuntimeData:
     """Runtime objects attached to a loaded config entry."""
 
     coordinator: EnphaseCoordinator
+    live_status: LiveStatusRuntime = field(
+        default_factory=LiveStatusRuntime, init=False
+    )
     activity_publisher: ActivityPublisher | None = None
     firmware_catalog: FirmwareCatalogManager | None = None
     evse_firmware_details: EvseFirmwareDetailsManager | None = None
@@ -80,6 +84,19 @@ class EnphaseRuntimeData:
                         self.applied_data.pop(key, None)
         self.internal_data_updates.clear()
         self.reload_suppression_count = 0
+
+    def start_live_power(self, hass: HomeAssistant) -> bool:
+        """Start the entry's stream for the selected gateway."""
+        serial = self.coordinator.inventory_view.primary_gateway_serial()
+        return serial is not None and self.live_status.start_live_power(
+            hass, self.coordinator.client.stream_live_power, serial
+        )
+
+    def sync_live_status_gateway(self) -> None:
+        """Refresh the source identity for live and scheduled readings."""
+        self.live_status.sync_gateway(
+            lambda: self.coordinator.inventory_view.primary_gateway_serial()
+        )
 
     async def async_stop_weather(self) -> None:
         """Stop and release the optional weather child coordinator."""

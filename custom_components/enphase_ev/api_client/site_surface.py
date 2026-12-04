@@ -148,6 +148,7 @@ async def livestream_authorizer(
             str(url),
             headers=headers,
             allow_reauth=allow_reauth,
+            sensitive_response=True,
         )
     except unauthorized_error:
         if not allow_reauth:

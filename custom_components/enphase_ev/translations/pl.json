@@ -1,4 +1,21 @@
 {
+  "common": {
+    "live_power_card_charging": "Ładowanie",
+    "live_power_card_connecting": "Łączenie",
+    "live_power_card_discharging": "Rozładowywanie",
+    "live_power_card_exporting": "Oddawanie do sieci",
+    "live_power_card_importing": "Pobór z sieci",
+    "live_power_card_live_status": "Na żywo",
+    "live_power_card_mqtt_sample": "Odczyty MQTT",
+    "live_power_card_polling": "Odczyt okresowy",
+    "live_power_card_select_switch": "Wybierz przełącznik Enphase „{switch_name}” w ustawieniach karty.",
+    "live_power_card_start": "Włącz podgląd mocy na żywo",
+    "live_power_card_stop": "Wyłącz podgląd mocy na żywo",
+    "live_power_card_time_left": "Pozostało {duration}",
+    "live_power_card_toggle_failed": "Home Assistant nie mógł zmienić sesji podglądu mocy na żywo.",
+    "live_power_card_unavailable": "Podgląd mocy na żywo jest niedostępny",
+    "live_power_card_updated_at": "Zaktualizowano o {time}"
+  },
   "config": {
     "step": {
       "user": {
@@ -109,6 +126,9 @@
     },
     "grid_envoy_serial_missing": {
       "message": "Nie można określić numeru seryjnego Envoy dla tej lokalizacji."
+    },
+    "live_status_site_unavailable": {
+      "message": "Wybrana instalacja Enphase jest niedostępna. Wybierz załadowaną instalację."
     },
     "grid_site_required": {
       "message": "Wybierz dokładnie jedną instalację Enphase."
@@ -598,6 +618,7 @@
           "api_timeout": "Limit czasu API (s)",
           "session_history_interval": "Interwał historii sesji (min)",
           "degraded_service_repair_issues": "Włącz naprawy usług zdegradowanych",
+          "mqtt_readings_enabled": "Włącz odczyty MQTT",
           "use_15_minute_power_average": "Używaj 15-minutowej średniej mocy"
         },
         "data_description": {
@@ -607,6 +628,7 @@
           "api_timeout": "Liczba sekund przed przekroczeniem limitu czasu żądań API. Domyślnie: 15 s.",
           "session_history_interval": "Minuty oczekiwania między pobieraniem historii sesji z chmury. Domyślnie: 10 min.",
           "degraded_service_repair_issues": "Tworzy problemy w Repairs, gdy opcjonalne usługi Enphase są zdegradowane. Domyślnie: Wyłączone.",
+          "mqtt_readings_enabled": "Wyświetla moc i poziom naładowania akumulatora na podstawie jednego odczytu MQTT w każdym aktywnym interwale odpytywania. Dane z chmury służą jako źródło zapasowe oraz dostarczają sumy energii i dane sterowania.",
           "use_15_minute_power_average": "Uśrednia moc produkcji, sieci, akumulatora i zużycia z 15 minut, aby ograniczyć skoki. Odczyty reagują wolniej. Domyślnie: wyłączone."
         }
       },
@@ -962,6 +984,14 @@
     }
   },
   "selector": {
+    "live_status_trial_mode": {
+      "options": {
+        "capture": "Rejestracja tylko do odczytu",
+        "display": "Pokaż odczyty na żywo",
+        "status": "Stan próby",
+        "stop": "Zatrzymaj próbę"
+      }
+    },
     "grid_profile_list_mode": {
       "options": {
         "commonly_used": "Często używane",
@@ -2659,6 +2689,9 @@
       }
     },
     "switch": {
+      "live_power": {
+        "name": "Moc w czasie rzeczywistym"
+      },
       "charging": {
         "name": "Ładowanie"
       },
@@ -3271,6 +3304,24 @@
         "device_id": {
           "name": "Ładowarki",
           "description": "Opcjonalny wybór ładowarki do ukierunkowanej synchronizacji."
+        }
+      }
+    },
+    "live_status_trial": {
+      "name": "Próba odczytów na żywo",
+      "description": "Zapisz minutę odczytów na żywo lub wyświetl je w pięciu istniejących czujnikach mocy i naładowania.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Wpis konfiguracji Enphase",
+          "description": "Wybierz instalację Enphase do próby."
+        },
+        "confirm_display": {
+          "name": "Potwierdź próbę wyświetlania",
+          "description": "Potwierdź, że dla tej bramy sprawdzono ładowanie akumulatora i pobór z sieci na podstawie niezależnych wskazań oraz że żadne aktywne sterowanie nie korzysta z pięciu czujników."
+        },
+        "mode": {
+          "name": "Tryb próby",
+          "description": "Wybierz “Rejestracja tylko do odczytu”, aby rejestrować, “Pokaż odczyty na żywo”, aby aktualizować czujniki, “Zatrzymaj próbę”, aby wrócić do okresowego odpytywania, albo “Stan próby”, aby pobrać odczyty."
         }
       }
     },

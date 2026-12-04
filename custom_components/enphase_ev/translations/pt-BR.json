@@ -1,4 +1,21 @@
 {
+  "common": {
+    "live_power_card_charging": "Carregando",
+    "live_power_card_connecting": "Conectando",
+    "live_power_card_discharging": "Descarregando",
+    "live_power_card_exporting": "Injetando na rede",
+    "live_power_card_importing": "Consumindo da rede",
+    "live_power_card_live_status": "Ao vivo",
+    "live_power_card_mqtt_sample": "Leituras MQTT",
+    "live_power_card_polling": "Consulta periódica",
+    "live_power_card_select_switch": "Selecione o interruptor “{switch_name}” da Enphase nas configurações do cartão.",
+    "live_power_card_start": "Iniciar potência ao vivo",
+    "live_power_card_stop": "Parar potência ao vivo",
+    "live_power_card_time_left": "Restam {duration}",
+    "live_power_card_toggle_failed": "O Home Assistant não conseguiu alterar a sessão de potência ao vivo.",
+    "live_power_card_unavailable": "Potência ao vivo indisponível",
+    "live_power_card_updated_at": "Atualizado às {time}"
+  },
   "config": {
     "step": {
       "user": {
@@ -109,6 +126,9 @@
     },
     "grid_envoy_serial_missing": {
       "message": "Não foi possível determinar o número de série do Envoy para este local."
+    },
+    "live_status_site_unavailable": {
+      "message": "O local da Enphase selecionado não está disponível. Selecione um local carregado."
     },
     "grid_site_required": {
       "message": "Selecione exatamente um site Enphase."
@@ -598,6 +618,7 @@
           "api_timeout": "Tempo limite da API (s)",
           "session_history_interval": "Intervalo do histórico de sessões (min)",
           "degraded_service_repair_issues": "Ativar reparos de serviços degradados",
+          "mqtt_readings_enabled": "Ativar leituras MQTT",
           "use_15_minute_power_average": "Usar potência média de 15 minutos"
         },
         "data_description": {
@@ -607,6 +628,7 @@
           "api_timeout": "Segundos antes de as solicitações da API expirarem. Padrão: 15 s.",
           "session_history_interval": "Minutos de espera entre buscas do histórico de sessões na nuvem. Padrão: 10 min.",
           "degraded_service_repair_issues": "Cria problemas em Repairs quando serviços opcionais da Enphase estão degradados. Padrão: Desativado.",
+          "mqtt_readings_enabled": "Usa uma amostra MQTT a cada intervalo de consulta ativo para exibir a potência e o nível de carga da bateria. Os dados da nuvem servem como fonte de contingência e fornecem os totais de energia e os dados de controle.",
           "use_15_minute_power_average": "Calcula a média da potência de produção, rede, bateria e consumo em 15 minutos para reduzir picos. As leituras respondem mais lentamente. Padrão: desativado."
         }
       },
@@ -962,6 +984,14 @@
     }
   },
   "selector": {
+    "live_status_trial_mode": {
+      "options": {
+        "capture": "Captura somente para leitura",
+        "display": "Mostrar leituras ao vivo",
+        "status": "Estado do teste",
+        "stop": "Interromper o teste"
+      }
+    },
     "grid_profile_list_mode": {
       "options": {
         "commonly_used": "Mais usados",
@@ -2659,6 +2689,9 @@
       }
     },
     "switch": {
+      "live_power": {
+        "name": "Potência em tempo real"
+      },
       "charging": {
         "name": "Carregando"
       },
@@ -3271,6 +3304,24 @@
         "device_id": {
           "name": "Carregadores",
           "description": "Seleção opcional de carregadores para sincronização pontual."
+        }
+      }
+    },
+    "live_status_trial": {
+      "name": "Teste de status ao vivo",
+      "description": "Capture um minuto de leituras ao vivo ou mostre-as nos cinco sensores existentes de potência e carga.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Enphase entrada de configuração",
+          "description": "Selecione o local da Enphase para o teste."
+        },
+        "confirm_display": {
+          "name": "Confirmar o teste de exibição",
+          "description": "Confirme que verificou a carga da bateria e a importação da rede com indicações independentes para este gateway e que nenhum controle ativo usa os cinco sensores."
+        },
+        "mode": {
+          "name": "Modo de teste",
+          "description": "Escolha “Captura somente para leitura” para registrar, “Mostrar leituras ao vivo” para atualizar os sensores, “Interromper o teste” para voltar às consultas periódicas ou “Estado do teste” para consultar as leituras."
         }
       }
     },

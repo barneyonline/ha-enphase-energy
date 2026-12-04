@@ -340,6 +340,19 @@ async def test_async_setup_registers_services(hass: HomeAssistant, monkeypatch) 
     setup_services.assert_called_once()
 
 
+async def test_async_setup_serves_bundled_live_power_card(hass, monkeypatch):
+    from pathlib import Path
+
+    http = SimpleNamespace(async_register_static_paths=AsyncMock())
+    monkeypatch.setattr(hass, "http", http, raising=False)
+
+    assert await async_setup(hass, {}) is True
+    paths = http.async_register_static_paths.await_args.args[0]
+    assert len(paths) == 1
+    assert paths[0].url_path == "/enphase_energy/live-power-card.js"
+    assert "enphase-live-power" in Path(paths[0].path).read_text(encoding="utf-8")
+
+
 def test_registry_metadata_signature_skips_dry_contact_and_handles_missing_helpers() -> (
     None
 ):
@@ -2056,6 +2069,8 @@ async def test_async_unload_entry_does_not_cleanup_when_unload_fails(
         schedule_sync=schedule_sync, cleanup_runtime_state=MagicMock()
     )
     runtime_data = EnphaseRuntimeData(coordinator=coord)
+    trial_stop = AsyncMock()
+    monkeypatch.setattr(runtime_data.live_status, "async_stop", trial_stop)
     config_entry.runtime_data = runtime_data
     object.__setattr__(config_entry, "state", ConfigEntryState.LOADED)
 
@@ -2068,6 +2083,7 @@ async def test_async_unload_entry_does_not_cleanup_when_unload_fails(
         await async_unload_entry(hass, config_entry)
     assert err.value.translation_key == "unload_platforms_failed"
     schedule_sync.async_stop.assert_not_awaited()
+    trial_stop.assert_not_awaited()
     coord.cleanup_runtime_state.assert_not_called()
     assert config_entry.runtime_data is runtime_data
 
@@ -2075,6 +2091,7 @@ async def test_async_unload_entry_does_not_cleanup_when_unload_fails(
         hass.config_entries, "async_forward_entry_unload", AsyncMock(return_value=True)
     )
     assert await async_unload_entry(hass, config_entry)
+    trial_stop.assert_awaited_once_with()
 
 
 @pytest.mark.asyncio

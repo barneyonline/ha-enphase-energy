@@ -82,6 +82,8 @@ from .api_models import (
     AuthTokens as AuthTokens,
     ChargerInfo as ChargerInfo,
     GridProfileApplyAcknowledgement,
+    LiveStatusFrame,
+    LiveStatusObservation,
     SiteInfo as SiteInfo,
     TextResponse as TextResponse,
 )
@@ -377,6 +379,7 @@ class EnphaseEVClient(MqttStreamSurface):
         self._guarded_read_requests: dict[asyncio.Future[None], asyncio.Task[Any]] = {}
         self._session_close_task: asyncio.Task[None] | None = None
         self._site = site_id
+        self._live_status_sessions = api_dashboard_surface.SiteLiveStatusSessions()
         # Cache working API variant indexes per action to avoid retries once discovered
         self._start_variant_idx: int | None = None
         self._start_variant_idx_with_level: int | None = None
@@ -2287,6 +2290,33 @@ class EnphaseEVClient(MqttStreamSurface):
             timeout_s=timeout_s,
             allow_reauth=allow_reauth,
         )
+
+    async def capture_live_status(
+        self,
+        serial_num: str,
+        receive: Callable[[LiveStatusObservation], None],
+        stream_ended: Callable[[], None],
+    ) -> None:
+        """Capture a bounded session of site Live Status frames."""
+        await api_dashboard_surface.capture_live_status(
+            self, serial_num, receive, stream_ended
+        )
+
+    async def stream_live_power(
+        self,
+        serial_num: str,
+        receive: Callable[[LiveStatusObservation], None],
+        stream_ended: Callable[[], None],
+        set_deadline: Callable[[float], None],
+    ) -> None:
+        """Read Live Power until the gateway or the on-demand session expires."""
+        await api_dashboard_surface.capture_live_status(
+            self, serial_num, receive, stream_ended, set_deadline=set_deadline
+        )
+
+    async def read_live_power_sample(self, serial_num: str) -> LiveStatusFrame | None:
+        """Read the first complete frame for a scheduled update."""
+        return await api_dashboard_surface.read_live_power_sample(self, serial_num)
 
     @staticmethod
     def _normalize_evse_timeseries_serial(value: object) -> str | None:

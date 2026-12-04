@@ -1,6 +1,7 @@
 """Typed API boundary models for the Enphase EV client."""
 
 from dataclasses import dataclass
+from datetime import datetime
 
 type CookieJar = dict[str, str]
 type HeaderMap = dict[str, str]
@@ -49,3 +50,64 @@ class GridProfileApplyAcknowledgement:
     """An accepted Grid Profile write that requests deferred readback."""
 
     retry_after_s: float
+
+
+@dataclass(frozen=True, slots=True)
+class LiveStatusPowerMatch:
+    """PowerMatch state and battery microinverter counts from one frame."""
+
+    enabled: bool
+    active_microinverters: int
+    total_microinverters: int
+
+    def as_dict(self) -> dict[str, bool | int]:
+        return {
+            "enabled": self.enabled,
+            "active_microinverters": self.active_microinverters,
+            "total_microinverters": self.total_microinverters,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class LiveStatusFrame:
+    """Measurements from one complete frame, with local UTC receipt time."""
+
+    solar_w: float
+    home_w: float
+    grid_w: float
+    battery_w: float
+    battery_charge_pct: int
+    received_at: datetime
+    grid_relay: str | None = None
+    power_match: LiveStatusPowerMatch | None = None
+
+    def as_dict(self) -> dict[str, object]:
+        """Return measurements without authorizer or gateway identifiers."""
+        return {
+            "solar_w": self.solar_w,
+            "home_w": self.home_w,
+            "grid_w": self.grid_w,
+            "battery_w": self.battery_w,
+            "battery_charge_pct": self.battery_charge_pct,
+            "grid_relay": self.grid_relay,
+            "power_match": self.power_match.as_dict() if self.power_match else None,
+            "received_at_utc": self.received_at.isoformat(),
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class LiveStatusFrameRejection:
+    """Safe capture evidence for an incomplete or malformed meter sample."""
+
+    received_at: datetime
+    missing_fields: tuple[str, ...] = ()
+
+    def as_dict(self) -> dict[str, object]:
+        return {
+            "received_at_utc": self.received_at.isoformat(),
+            "reason": "missing_fields" if self.missing_fields else "invalid_frame",
+            "missing_fields": list(self.missing_fields),
+        }
+
+
+type LiveStatusObservation = LiveStatusFrame | LiveStatusFrameRejection

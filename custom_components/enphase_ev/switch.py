@@ -9,7 +9,7 @@ from typing import Any, NamedTuple, TypeVar, cast
 
 from homeassistant.components.switch import SwitchEntity
 from homeassistant.const import STATE_ON
-from homeassistant.core import HomeAssistant, callback as ha_callback
+from homeassistant.core import Event, HomeAssistant, callback as ha_callback
 from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.entity import DeviceInfo, EntityCategory
@@ -43,7 +43,7 @@ from .runtime_helpers import (
     inventory_type_available as _type_available,
     inventory_type_device_info as _type_device_info,
 )
-from .runtime_data import EnphaseConfigEntry, get_runtime_data
+from .runtime_data import EnphaseConfigEntry, EnphaseRuntimeData, get_runtime_data
 from .serial_entity_metadata import (
     CHARGER_SCHEDULE_DAY_SWITCH_SUFFIXES,
     CHARGER_SWITCH_UNIQUE_SUFFIXES,
@@ -264,7 +264,8 @@ async def async_setup_entry(
     entry: EnphaseConfigEntry,
     async_add_entities: AddEntitiesCallback,
 ) -> None:
-    coord: EnphaseCoordinator = get_runtime_data(entry).coordinator
+    runtime = get_runtime_data(entry)
+    coord: EnphaseCoordinator = runtime.coordinator
     ent_reg = er.async_get(hass)
     rename_by_unique = _switch_entity_id_migrations(coord)
     for registry_entry in er.async_entries_for_config_entry(ent_reg, entry.entry_id):
@@ -307,6 +308,13 @@ async def async_setup_entry(
         inventory_ready = bool(getattr(coord, "_devices_inventory_ready", False))
         site_entities: list[SwitchEntity] = []
         retain_site_entity_keys = _retained_site_switch_keys(coord, entry)
+        if (
+            "live_power" not in site_entity_keys
+            and coord.battery_has_encharge is True
+            and _type_available(coord, "envoy")
+        ):
+            site_entities.append(LivePowerSwitch(runtime))
+            site_entity_keys.add("live_power")
         if (
             (
                 getattr(coord, "battery_profile", None) is None
@@ -557,6 +565,102 @@ async def async_setup_entry(
     if callable(add_listener):
         entry.async_on_unload(add_listener(_async_sync_chargers))
     _async_sync_chargers()
+
+
+class LivePowerSwitch(CoordinatorEntity, SwitchEntity):  # type: ignore[misc]
+    """Toggle the site's bounded Live Power session."""
+
+    _attr_has_entity_name = True
+    _attr_translation_key = "live_power"
+
+    def __init__(self, runtime: EnphaseRuntimeData) -> None:
+        coord = runtime.coordinator
+        super().__init__(coord)
+        self._coord = coord
+        self._entry_runtime = runtime
+        self._runtime = runtime.live_status
+        self._attr_unique_id = f"{DOMAIN}_site_{coord.site_id}_live_power"
+
+    @property
+    def device_info(self) -> DeviceInfo | None:
+        return _type_device_info(self._coord, "envoy")
+
+    @property
+    def available(self) -> bool:
+        return (
+            self._runtime.sensors_ready
+            and self._coord.inventory_view.primary_gateway_serial() is not None
+        )
+
+    @property
+    def is_on(self) -> bool:
+        return self._runtime.live_power_active
+
+    @property
+    def extra_state_attributes(self) -> dict[str, object]:
+        runtime = self._runtime
+        registry = er.async_get(self.hass)
+        site_prefix = f"{DOMAIN}_site_{self._coord.site_id}"
+        return {
+            "power_entities": runtime.sensor_entity_ids,
+            "context_entities": {
+                "grid_mode": registry.async_get_entity_id(
+                    "sensor", DOMAIN, f"{site_prefix}_grid_mode"
+                ),
+                "system_profile": registry.async_get_entity_id(
+                    "sensor", DOMAIN, f"{site_prefix}_system_profile_status"
+                ),
+                "charger_plugs": [
+                    entity_id
+                    for serial in self._coord.iter_serials()
+                    if (
+                        entity_id := registry.async_get_entity_id(
+                            "binary_sensor", DOMAIN, f"{DOMAIN}_{serial}_plugged"
+                        )
+                    )
+                    is not None
+                ],
+            },
+            "source": runtime.source,
+            "session_ends_at": (
+                runtime.live_power_ends_at.isoformat()
+                if runtime.live_power_ends_at is not None
+                else None
+            ),
+        }
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        self.async_on_remove(self._runtime.subscribe_session(self.async_write_ha_state))
+        self.async_on_remove(
+            self.hass.bus.async_listen(
+                er.EVENT_ENTITY_REGISTRY_UPDATED, self._context_registry_changed
+            )
+        )
+
+    @callback
+    def _context_registry_changed(self, event: Event[Any]) -> None:
+        registered = er.async_get(self.hass).async_get(event.data["entity_id"])
+        if (
+            registered is not None
+            and self.registry_entry is not None
+            and registered.config_entry_id == self.registry_entry.config_entry_id
+            and registered.translation_key
+            in {"grid_mode", "system_profile_status", "plugged_in"}
+        ):
+            self.async_write_ha_state()
+
+    async def async_turn_on(self, **kwargs: Any) -> None:
+        if not self._entry_runtime.start_live_power(self.hass):
+            raise_translated_service_validation(
+                translation_domain=DOMAIN,
+                translation_key="live_status_site_unavailable",
+                message="The selected Enphase site is unavailable. Select a loaded site.",
+            )
+
+    async def async_turn_off(self, **kwargs: Any) -> None:
+        if self.is_on:
+            await self._runtime.async_stop()
 
 
 class StormGuardSwitch(CoordinatorEntity, SwitchEntity):  # type: ignore[misc]
