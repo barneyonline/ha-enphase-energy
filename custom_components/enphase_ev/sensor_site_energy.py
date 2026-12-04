@@ -2294,7 +2294,9 @@ class EnphaseSiteConsumptionPowerSensor(_SiteBaseEntity, RestoreEntity):  # type
         """Retain the last valid reading and a numeric rejection snapshot."""
 
         self._using_cached = self._last_power_w is not None
-        if not self._averaging_enabled or not self._using_cached:
+        if not self._restored_pending_validation and (
+            not self._averaging_enabled or not self._using_cached
+        ):
             self._last_method = method or reason
         rejected = {
             "reason": reason,
@@ -2589,6 +2591,16 @@ class EnphaseSiteConsumptionPowerSensor(_SiteBaseEntity, RestoreEntity):  # type
                 )
             ):
                 self._restored_pending_validation = False
+                self._using_cached = self._last_power_ts != energy_ts
+                restored = self._restored_reading
+                if (
+                    restored is not None
+                    and self._last_power_ts == energy_ts == restored.freshness_ts
+                    and restored.attributes.get("method") == self._last_method
+                    and restored.watts == self._last_power_w
+                ):
+                    # The cloud confirmed the exact restored bucket reading.
+                    self._restored_reading = None
                 return
             self._reject_sample("restore_mismatch", data)
             self._seed(
@@ -2747,6 +2759,7 @@ class EnphaseSiteConsumptionPowerSensor(_SiteBaseEntity, RestoreEntity):  # type
             "sampled_at_utc": sampled_at,
             "last_window_seconds": self._last_window_s,
             "method": self._last_method,
+            **({"using_cached": True} if self._using_cached else {}),
         }
 
     @property

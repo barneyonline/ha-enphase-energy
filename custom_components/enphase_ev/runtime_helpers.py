@@ -6,6 +6,7 @@ import time
 from datetime import datetime
 from datetime import timedelta
 from datetime import timezone as _tz
+from typing import cast
 from zoneinfo import ZoneInfo
 
 from homeassistant.helpers.entity import DeviceInfo
@@ -18,6 +19,14 @@ from .const import (
     MIN_FAST_POLL_INTERVAL,
     MIN_SLOW_POLL_INTERVAL,
 )
+
+
+def current_local_time() -> datetime:
+    """Read Home Assistant's local time with a UTC fallback."""
+    try:
+        return cast(datetime, dt_util.as_local(dt_util.now()))
+    except Exception:
+        return datetime.now(tz=_tz.utc)
 
 
 def coerce_int(value: object, *, default: int = 0) -> int:

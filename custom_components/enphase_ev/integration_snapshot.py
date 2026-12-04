@@ -6,6 +6,12 @@ from dataclasses import dataclass, field
 from typing import Mapping, cast
 
 from .auth_refresh_state import AuthRefreshSnapshot
+from .const import (
+    EVSE_AMP_SUMMARY_VALID_UNTIL,
+    EVSE_POWER_VALID_UNTIL,
+    EVSE_STATUS_VALID_UNTIL,
+    EVSE_SUMMARY_READ_FIELDS,
+)
 from .ev_battery_preferences import EVBatteryPreferenceSnapshot
 from .evse_state import EvseControlSnapshot
 from .feature_snapshot import FeatureSnapshot
@@ -17,6 +23,15 @@ from .vpp_runtime import VppSnapshot
 
 type ChargerPayload = Mapping[str, object]
 type ChargerPayloads = Mapping[str, ChargerPayload]
+
+
+_ACQUISITION_FIELDS = {
+    "fetched_at_utc",
+    EVSE_AMP_SUMMARY_VALID_UNTIL,
+    EVSE_POWER_VALID_UNTIL,
+    EVSE_STATUS_VALID_UNTIL,
+    *(keys.valid_until for keys in EVSE_SUMMARY_READ_FIELDS.values()),
+}
 
 
 def freeze_charger_data(
@@ -31,7 +46,7 @@ def freeze_charger_data(
                 str(serial): {
                     key: value
                     for key, value in payload.items()
-                    if key != "fetched_at_utc"
+                    if key not in _ACQUISITION_FIELDS
                 }
                 for serial, payload in data.items()
             }
@@ -54,6 +69,8 @@ class IntegrationSnapshot:
     current_power: CurrentPowerSample = field(compare=False)
     vpp: VppSnapshot = field(default_factory=VppSnapshot)
     evse: EvseControlSnapshot = field(default_factory=EvseControlSnapshot)
+    evse_control_readiness: frozenset[tuple[str, str]] = frozenset()
+    evse_summary_readiness: frozenset[tuple[str, str]] = frozenset()
     ev_battery_preference: EVBatteryPreferenceSnapshot = field(
         default_factory=EVBatteryPreferenceSnapshot
     )

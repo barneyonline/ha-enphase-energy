@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 from datetime import datetime, timedelta, timezone
@@ -272,6 +273,41 @@ async def test_heatpump_power_continues_when_hems_site_is_unsupported(
     assert (
         coord._heatpump_power_snapshot["outcome"] == "selected_sample"
     )  # noqa: SLF001
+
+
+async def test_heatpump_warmup_and_power_poll_share_daily_acquisition(
+    coordinator_factory,
+) -> None:
+    coord = coordinator_factory(serials=[])
+    runtime = coord.heatpump_runtime
+    _seed_heatpump_auth_test_topology(coord)
+    coord.client._hems_site_supported = False
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def read_daily(**_kwargs):
+        started.set()
+        await release.wait()
+        return _site_today_payload(100.0)
+
+    getter = coord.client.pv_system_today = AsyncMock(side_effect=read_daily)
+    warmup = asyncio.create_task(runtime.async_refresh_heatpump_daily_consumption())
+    await asyncio.wait_for(started.wait(), timeout=1)
+    poll = asyncio.create_task(runtime.async_refresh_heatpump_power())
+    try:
+        await asyncio.sleep(0)
+        getter.assert_awaited_once()
+    finally:
+        release.set()
+        await asyncio.gather(warmup, poll)
+    getter.assert_awaited_once()
+
+    coord.mark_runtime_stopped()
+    await runtime.async_refresh_hems_support_preflight(force=True)
+    await runtime.async_refresh_heatpump_runtime_state(force=True)
+    await runtime.async_refresh_heatpump_daily_consumption(force=True)
+    await runtime.async_refresh_heatpump_power(force=True)
+    getter.assert_awaited_once()
 
 
 @pytest.mark.asyncio

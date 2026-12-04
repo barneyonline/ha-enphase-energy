@@ -9,6 +9,7 @@ from homeassistant.core import callback as ha_callback
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
+from .control_updates import evse_control_status_ready
 from .const import DOMAIN
 from .scalar_helpers import coerce_snapshot_bool
 from .coordinator import EnphaseCoordinator
@@ -100,6 +101,7 @@ class EnphaseBaseEntity(
     CoordinatorEntity[EnphaseCoordinator],  # type: ignore[misc]
 ):
     _attr_has_entity_name = True
+    _requires_fresh_charger_status = False
 
     def __init__(self, coordinator: EnphaseCoordinator, serial: str) -> None:
         super().__init__(coordinator, context=serial)
@@ -116,13 +118,39 @@ class EnphaseBaseEntity(
                 self._data = source.get(serial) or {}
                 self._ever_had_data = True
 
+    _summary_read_field: str | None = None
+
+    def _charger_read_attribute_available(
+        self, summary_field: str | None = None
+    ) -> bool:
+        ready = getattr(self._coord, "evse_read_attribute_available", None)
+        return not callable(ready) or ready(self._sn, summary_field) is True
+
+    def _charger_read_status_available(self) -> bool:
+        if self._summary_read_field is not None:
+            ready = getattr(self._coord, "evse_summary_read_available", None)
+            if callable(ready):
+                return bool(ready(self._sn, self._summary_read_field))
+        ready = getattr(self._coord, "evse_core_read_status_available_for", None)
+        if callable(ready):
+            return bool(ready(self._sn))
+        return super().available and bool(
+            getattr(
+                self._coord,
+                "evse_read_status_available",
+                getattr(self._coord, "evse_status_available", True),
+            )
+        )
+
     @property
     def available(self) -> bool:
-        return (
-            super().available
-            and self._has_data
-            and getattr(self._coord, "evse_status_available", True)
-        )
+        if not self._has_data:
+            return False
+        if self._requires_fresh_charger_status:
+            return super().available and evse_control_status_ready(
+                self._coord, self._sn
+            )
+        return self._charger_read_status_available()
 
     @property
     def data(self) -> dict[str, Any]:

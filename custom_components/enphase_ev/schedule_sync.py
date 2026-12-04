@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Coroutine, Iterable
+from contextlib import nullcontext
+from dataclasses import dataclass
 from datetime import datetime, time as dt_time, timedelta
 import inspect
 import json
@@ -18,6 +20,7 @@ from homeassistant.components.schedule.const import (
     DOMAIN as SCHEDULE_DOMAIN,
 )
 from homeassistant.core import HomeAssistant, callback as ha_callback
+from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.event import (
     async_call_later,
@@ -26,8 +29,13 @@ from homeassistant.helpers.event import (
 from homeassistant.setup import async_setup_component
 from homeassistant.util import dt as dt_util
 
-from .api import EnphaseLoginWallUnauthorized, SchedulerUnavailable
-from .control_updates import current_control_value, tracked_control
+from .api import EnphaseLoginWallUnauthorized, InvalidPayloadError, SchedulerUnavailable
+from .api_client.common import evse_write_dispatch_scope
+from .control_updates import (
+    current_control_value,
+    require_evse_control_status,
+    tracked_control,
+)
 from .const import (
     DEFAULT_SCHEDULE_SYNC_ENABLED,
     DOMAIN,
@@ -35,7 +43,7 @@ from .const import (
 )
 from .log_redaction import redact_identifier, redact_text
 from .request_metrics import request_metrics_scope
-from .schedule import normalize_slot_payload
+from .schedule import accepted_slot_map, normalize_slot_payload
 
 if TYPE_CHECKING:
     from .coordinator import EnphaseCoordinator
@@ -68,6 +76,14 @@ SCHEDULE_SYNC_STOP_TIMEOUT_S = 10.0
 SYNC_CAPTURE_ERRORS = (RuntimeError, TypeError, ValueError, AttributeError)
 
 
+@dataclass(frozen=True, slots=True)
+class _ScheduleRead:
+    slots: dict[str, dict[str, Any]]
+    timestamp: str | None
+    config: dict[str, Any] | None
+    tokens: dict[tuple[str, str | None], object]
+
+
 class ScheduleSync:
     """Mirror Enphase scheduler slots into Home Assistant helper entities."""
 
@@ -81,6 +97,8 @@ class ScheduleSync:
         self._coordinator = coordinator
         self._config_entry = config_entry
         self._slot_cache: dict[str, dict[str, dict[str, Any]]] = {}
+        self._schedule_confirmed_until: dict[str, datetime] = {}
+        self._cancel_schedule_authority_expiry: Callable[[], None] | None = None
         self._meta_cache: dict[str, str | None] = {}
         self._config_cache: dict[str, dict[str, Any]] = {}
         self._lock = asyncio.Lock()
@@ -128,15 +146,18 @@ class ScheduleSync:
                 self._unsub_coordinator = None
         await self.async_refresh(reason="startup")
 
-    async def async_stop(self) -> None:
+    async def async_stop(self) -> bool:
+        """Return whether all schedule work stopped within the teardown budget."""
         self._stopping = True
         self._lifecycle_generation += 1
         async with self._lifecycle_lock:
-            await self._async_stop_locked()
+            return await self._async_stop_locked()
 
-    async def _async_stop_locked(self) -> None:
+    async def _async_stop_locked(self) -> bool:
         """Stop subscriptions and tasks while holding the lifecycle lock."""
 
+        self._schedule_confirmed_until.clear()
+        self._schedule_authority_expiry()
         if self._unsub_interval is not None:
             self._unsub_interval()
             self._unsub_interval = None
@@ -165,10 +186,15 @@ class ScheduleSync:
             if done:
                 await asyncio.gather(*done, return_exceptions=True)
             if pending:
+                self._refresh_tasks.update(pending)
+                for task in pending:
+                    task.add_done_callback(self._refresh_tasks.discard)
                 _LOGGER.warning(
                     "Timed out waiting for %s Enphase schedule task(s) to stop",
                     len(pending),
                 )
+                return False
+        return True
 
     def _lifecycle_active(self, generation: int) -> bool:
         """Reject work resumed after stop, including an intervening restart."""
@@ -271,6 +297,45 @@ class ScheduleSync:
         self._pending_patch_refresh_cancels[sn] = async_call_later(
             self.hass, PATCH_REFRESH_DELAY_S, _run
         )
+
+    def control_available(self, serial: str) -> bool:
+        """Require fresh scheduler slots before edits on a cached reload."""
+        until = self._schedule_confirmed_until.get(serial)
+        return getattr(self._coordinator, "cached_reload", False) is not True or (
+            until is not None
+            and until > dt_util.utcnow()
+            and not self._scheduler_backoff_active()
+        )
+
+    def _schedule_authority_expiry(self) -> None:
+        if self._cancel_schedule_authority_expiry is not None:
+            self._cancel_schedule_authority_expiry()
+            self._cancel_schedule_authority_expiry = None
+        if (
+            not self._schedule_confirmed_until
+            or getattr(self._coordinator, "cached_reload", False) is not True
+        ):
+            return
+        when = min(self._schedule_confirmed_until.values())
+        delay = max(0.0, (when - dt_util.utcnow()).total_seconds())
+        self._cancel_schedule_authority_expiry = async_call_later(
+            self.hass, delay, self._expire_schedule_authority
+        )
+
+    @callback
+    def _expire_schedule_authority(self, _now: datetime) -> None:
+        self._cancel_schedule_authority_expiry = None
+        now = dt_util.utcnow()
+        expired = [
+            serial
+            for serial, until in self._schedule_confirmed_until.items()
+            if until <= now
+        ]
+        for serial in expired:
+            del self._schedule_confirmed_until[serial]
+        self._schedule_authority_expiry()
+        if expired:
+            self._notify_listeners()
 
     def _scheduler_backoff_active(self) -> bool:
         backoff_active = getattr(self._coordinator, "scheduler_backoff_active", None)
@@ -447,7 +512,29 @@ class ScheduleSync:
         async with lock:
             if not self._lifecycle_active(generation) or not self._sync_enabled():
                 return False
-            accepted = await mutation()
+            require_evse_control_status(self._coordinator, sn)
+            if not self.control_available(sn):
+                return False
+
+            def authorize() -> None:
+                require_evse_control_status(self._coordinator, sn)
+                if (
+                    not self._lifecycle_active(generation)
+                    or not self._sync_enabled()
+                    or not self.control_available(sn)
+                ):
+                    raise ServiceValidationError(
+                        translation_domain=DOMAIN,
+                        translation_key="scheduler_service_unavailable",
+                    )
+
+            guard = (
+                evse_write_dispatch_scope(authorize)
+                if getattr(self._coordinator, "cached_reload", False) is True
+                else nullcontext()
+            )
+            with guard:
+                accepted = await mutation()
             if accepted and self._lifecycle_active(generation):
                 self._mutation_revisions[sn] = self._mutation_revisions.get(sn, 0) + 1
             return accepted
@@ -537,39 +624,22 @@ class ScheduleSync:
                 updated_slot["enabled"] = bool(desired)
         needs_refresh = True
         if isinstance(response, dict):
-            meta = response.get("meta")
-            if isinstance(meta, dict) and meta.get("serverTimeStamp"):
-                self._meta_cache[sn] = meta.get("serverTimeStamp")
             data = response.get("data")
-            if isinstance(data, dict):
-                config = data.get("config")
+            body = data if isinstance(data, dict) else {}
+            slots_supplied = isinstance(data, list) or "slots" in body
+            slot_map = accepted_slot_map(
+                data if isinstance(data, list) else body.get("slots")
+            )
+            if slot_map or not slots_supplied:
+                meta = response.get("meta")
+                if isinstance(meta, dict) and meta.get("serverTimeStamp"):
+                    self._meta_cache[sn] = meta.get("serverTimeStamp")
+                config = body.get("config")
                 if isinstance(config, dict):
                     self._config_cache[sn] = config
-                slots = data.get("slots")
-                if isinstance(slots, list):
-                    slot_map: dict[str, dict[str, Any]] = {}
-                    for slot_item in slots:
-                        if not isinstance(slot_item, dict):
-                            continue
-                        cached_slot_id = str(slot_item.get("id") or "")
-                        if not cached_slot_id:
-                            continue
-                        slot_map[cached_slot_id] = slot_item
-                    if slot_map:
-                        self._slot_cache[sn] = slot_map
-                        needs_refresh = False
-            elif isinstance(data, list):
-                slot_map = {}
-                for slot_item in data:
-                    if not isinstance(slot_item, dict):
-                        continue
-                    cached_slot_id = str(slot_item.get("id") or "")
-                    if not cached_slot_id:
-                        continue
-                    slot_map[cached_slot_id] = slot_item
-                if slot_map:
-                    self._slot_cache[sn] = slot_map
-                    needs_refresh = False
+            if slot_map:
+                self._slot_cache[sn] = slot_map
+                needs_refresh = False
         if needs_refresh:
             self._schedule_post_patch_refresh(sn)
         self._notify_listeners()
@@ -667,7 +737,7 @@ class ScheduleSync:
 
                 async def _fetch_one(
                     sn: str,
-                ) -> tuple[str, dict[str, Any] | None, Exception | None]:
+                ) -> tuple[str, _ScheduleRead | None, Exception | None]:
                     async with semaphore:
                         read_revisions[sn] = self._mutation_revisions.get(sn, 0)
                         return (sn, *await self._async_fetch_serial_sync(sn))
@@ -703,6 +773,9 @@ class ScheduleSync:
                 )
                 if auth_result is not None:
                     self._apply_sync_serial_result(*auth_result)
+                    self._revoke_schedule_authority(
+                        sn for sn, _, err in results if err is not None
+                    )
                 else:
                     for sn, response, err in results:
                         self._apply_sync_serial_result(sn, response, err)
@@ -874,87 +947,89 @@ class ScheduleSync:
 
     async def _async_fetch_serial_sync(
         self, sn: str
-    ) -> tuple[dict[str, Any] | None, Exception | None]:
+    ) -> tuple[_ScheduleRead | None, Exception | None]:
         runtime = getattr(self._coordinator, "control_updates", None)
         tokens = runtime.read_tokens() if runtime else {}
         try:
             response = await self._coordinator.client.get_schedules(sn)
-            slots = response.get("slots") if isinstance(response, dict) else None
-            if (
-                runtime
-                and isinstance(slots, list)
-                and all(isinstance(slot, dict) and slot.get("id") for slot in slots)
-            ):
-                values = {"slots": {str(slot["id"]): slot for slot in slots}}
-                for control in (
-                    "evse_schedule_enabled",
-                    "evse_schedule_replace",
-                    "evse_schedule_save",
-                    "evse_schedule_delete",
-                ):
-                    runtime.observe(control, sn, values, tokens)
-            return response, None
         except Exception as err:  # noqa: BLE001
             return None, err
+        if (
+            not isinstance(response, dict)
+            or (slots := accepted_slot_map(response.get("slots"))) is None
+        ):
+            return None, InvalidPayloadError(
+                "Scheduler response contained invalid slots"
+            )
+        meta = response.get("meta")
+        timestamp = meta.get("serverTimeStamp") if isinstance(meta, dict) else None
+        config = response.get("config")
+        return (
+            _ScheduleRead(
+                slots, timestamp, config if isinstance(config, dict) else None, tokens
+            ),
+            None,
+        )
+
+    def _revoke_schedule_authority(self, serials: Iterable[str]) -> None:
+        revoked = self._schedule_confirmed_until.keys() & set(serials)
+        for serial in revoked:
+            self._schedule_confirmed_until.pop(serial)
+        if revoked and getattr(self._coordinator, "cached_reload", False) is True:
+            self._schedule_authority_expiry()
+            self._notify_listeners()
 
     def _apply_sync_serial_result(
         self,
         sn: str,
-        response: dict[str, Any] | None,
+        response: _ScheduleRead | None,
         err: Exception | None,
     ) -> None:
-        if err is None:
-            self._mark_scheduler_available()
-        elif isinstance(err, EnphaseLoginWallUnauthorized):
-            self._note_login_wall_unauthorized(err)
-            return
-        elif isinstance(err, SchedulerUnavailable):
-            self._last_error = redact_text(
-                err,
-                site_ids=(getattr(self._coordinator, "site_id", None),),
-                identifiers=(sn,),
-            )
-            self._last_status = "scheduler_unavailable"
-            self._note_scheduler_unavailable(err)
-            return
-        else:
-            self._last_error = redact_text(
-                err,
-                site_ids=(getattr(self._coordinator, "site_id", None),),
-                identifiers=(sn,),
-            )
-            _LOGGER.warning(
-                "Failed to fetch schedules for %s: %s",
-                redact_identifier(sn),
-                redact_text(
+        if err is not None:
+            if isinstance(err, EnphaseLoginWallUnauthorized):
+                self._note_login_wall_unauthorized(err)
+            else:
+                self._last_error = redact_text(
                     err,
                     site_ids=(getattr(self._coordinator, "site_id", None),),
                     identifiers=(sn,),
-                ),
-            )
+                )
+                if isinstance(err, SchedulerUnavailable):
+                    self._last_status = "scheduler_unavailable"
+                    self._note_scheduler_unavailable(err)
+                else:
+                    _LOGGER.warning(
+                        "Failed to fetch schedules for %s: %s",
+                        redact_identifier(sn),
+                        self._last_error,
+                    )
+            self._revoke_schedule_authority((sn,))
             return
+        assert response is not None
+        self._mark_scheduler_available()
         self._last_error = None
 
-        meta = response.get("meta") if isinstance(response, dict) else None
-        if isinstance(meta, dict):
-            self._meta_cache[sn] = meta.get("serverTimeStamp")
-        config = response.get("config") if isinstance(response, dict) else None
-        if isinstance(config, dict):
-            self._config_cache[sn] = config
+        if response.timestamp:
+            self._meta_cache[sn] = response.timestamp
+        else:
+            self._meta_cache.pop(sn, None)
+        if response.config is not None:
+            self._config_cache[sn] = response.config
         else:
             self._config_cache.pop(sn, None)
-        slots = response.get("slots") if isinstance(response, dict) else None
-        if not isinstance(slots, list):
-            slots = []
-        slot_map: dict[str, dict[str, Any]] = {}
-        for slot in slots:
-            if not isinstance(slot, dict):
-                continue
-            slot_id = str(slot.get("id") or "")
-            if not slot_id:
-                continue
-            slot_map[slot_id] = slot
-        self._slot_cache[sn] = slot_map
+        self._schedule_confirmed_until[sn] = dt_util.utcnow() + SYNC_INTERVAL
+        self._schedule_authority_expiry()
+        self._slot_cache[sn] = response.slots
+        runtime = getattr(self._coordinator, "control_updates", None)
+        if runtime:
+            values = {"slots": response.slots}
+            for control in (
+                "evse_schedule_enabled",
+                "evse_schedule_replace",
+                "evse_schedule_save",
+                "evse_schedule_delete",
+            ):
+                runtime.observe(control, sn, values, response.tokens)
         self._notify_listeners()
 
     def _default_server_timestamp(self) -> str:
@@ -988,6 +1063,9 @@ class ScheduleSync:
             await self.async_refresh(reason="replace_prepare", serials=[sn])
             server_timestamp = self._meta_cache.get(sn)
             if not self._lifecycle_active(generation):
+                return False
+            require_evse_control_status(self._coordinator, sn)
+            if self._scheduler_backoff_active() or not self.control_available(sn):
                 return False
         payload_slots: list[dict[str, Any]] = []
         for slot in slots:
@@ -1034,7 +1112,8 @@ class ScheduleSync:
             return False
 
         new_timestamp = None
-        response_slots: list[dict[str, Any]] | None = None
+        config = None
+        response_slots: object = [slot for slot in payload_slots if slot.get("id")]
         if isinstance(response, dict):
             meta = response.get("meta")
             if isinstance(meta, dict):
@@ -1045,24 +1124,15 @@ class ScheduleSync:
                 if isinstance(inner_meta, dict) and not new_timestamp:
                     new_timestamp = inner_meta.get("serverTimeStamp")
                 config = data.get("config")
-                if isinstance(config, dict):
-                    self._config_cache[sn] = config
-                slots_data = data.get("slots")
-                if isinstance(slots_data, list):
-                    response_slots = [
-                        slot for slot in slots_data if isinstance(slot, dict)
-                    ]
+                response_slots = data.get("slots", response_slots)
             elif isinstance(data, list):
-                response_slots = [slot for slot in data if isinstance(slot, dict)]
-        if new_timestamp:
-            self._meta_cache[sn] = new_timestamp
-
-        final_slots = response_slots if response_slots is not None else payload_slots
-        self._slot_cache[sn] = {
-            str(slot.get("id")): slot
-            for slot in final_slots
-            if isinstance(slot, dict) and slot.get("id")
-        }
+                response_slots = data
+        if (slot_map := accepted_slot_map(response_slots)) is not None:
+            if new_timestamp:
+                self._meta_cache[sn] = new_timestamp
+            if isinstance(config, dict):
+                self._config_cache[sn] = config
+            self._slot_cache[sn] = slot_map
         self._schedule_post_patch_refresh(sn)
         self._notify_listeners()
         return True

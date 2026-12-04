@@ -1671,6 +1671,7 @@ class EnphaseEVClient(MqttStreamSurface):
         *,
         include_level: bool | None = None,
         strict_preference: bool = False,
+        on_dispatch: Callable[[bool], None] | None = None,
     ) -> JsonDict:
         "Start charging or set the charging level."
 
@@ -1681,6 +1682,7 @@ class EnphaseEVClient(MqttStreamSurface):
             connector_id,
             include_level=include_level,
             strict_preference=strict_preference,
+            on_dispatch=on_dispatch,
         )
 
     def _stop_charging_candidates(
@@ -1702,10 +1704,12 @@ class EnphaseEVClient(MqttStreamSurface):
 
         return api_evse_surface._is_invalid_charge_level_error(message)
 
-    async def stop_charging(self, sn: str) -> JsonDict:
+    async def stop_charging(
+        self, sn: str, *, on_dispatch: Callable[[], None] | None = None
+    ) -> JsonDict:
         "Stop charging; try multiple endpoint variants."
 
-        return await api_evse_surface.stop_charging(self, sn)
+        return await api_evse_surface.stop_charging(self, sn, on_dispatch=on_dispatch)
 
     async def trigger_message(self, sn: str, requested_message: str) -> JsonDict:
         "Delegate trigger_message to its cloud surface."

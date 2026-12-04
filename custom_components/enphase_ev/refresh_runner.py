@@ -7,8 +7,8 @@ from copy import deepcopy
 from collections.abc import Awaitable
 import logging
 import time
-from datetime import datetime
-from datetime import timezone as _tz
+from datetime import date, datetime
+from functools import partial
 from typing import TYPE_CHECKING, Callable
 
 import aiohttp
@@ -22,18 +22,37 @@ from .api import (
     enlighten_optional_read_scope,
     guarded_read_scope,
 )
-from .const import DOMAIN, DEFAULT_CHARGE_LEVEL_SETTING, PHASE_SWITCH_CONFIG_SETTING
+from .const import (
+    DOMAIN,
+    DEFAULT_CHARGE_LEVEL_SETTING,
+    EVSE_AUTH_SETTINGS_PAYLOAD_FIELDS,
+    EVSE_CHARGE_MODE_FALLBACK_SOURCES,
+    EVSE_DEFAULT_LEVEL_PAYLOAD_FIELDS,
+    EVSE_GREEN_BATTERY_PAYLOAD_FIELDS,
+    EVSE_TIMESERIES_PAYLOAD_FIELDS,
+    PHASE_SWITCH_CONFIG_SETTING,
+)
+from .evse_runtime import apply_evse_settings_payload
 from .log_redaction import redact_site_id, redact_text
 from .refresh_plan import (
     DIRECTIONAL_BATTERY_WARMUP_PLAN,
     STARTUP_CURRENT_POWER_PLAN,
     STARTUP_POWER_PLAN,
+    WARMUP_EVSE_RECORDS_STAGE,
+    WARMUP_EVSE_SETTINGS_TASK,
+    WARMUP_EVSE_STAGE,
+    WARMUP_EVSE_TIMESERIES_TASK,
     BoundRefreshCall,
     RefreshPlan,
+    RefreshStage,
+    RefreshTask,
+    SharedRefreshCall,
     bind_refresh_plan,
+    bind_refresh_stage,
     warmup_plan,
 )
 from .request_metrics import request_metrics_scope
+from .runtime_helpers import current_local_time as _warmup_local_time
 
 if TYPE_CHECKING:
     from .coordinator import EnphaseCoordinator
@@ -58,6 +77,8 @@ def merge_warmup_enrichment(
     baseline: dict[str, dict[str, object]],
     enriched: dict[str, dict[str, object]],
     current: dict[str, dict[str, object]],
+    *,
+    atomic_field_groups: tuple[tuple[str, ...], ...] = (),
 ) -> dict[str, dict[str, object]]:
     """Apply only warmup changes whose source fields have not changed meanwhile."""
 
@@ -70,7 +91,13 @@ def merge_warmup_enrichment(
             continue
         previous = original or {}
         target = result.setdefault(serial, {})
-        for key in previous.keys() | payload.keys():
+        protected: set[str] = set()
+        for fields in atomic_field_groups:
+            if any(
+                target.get(key, missing) != previous.get(key, missing) for key in fields
+            ):
+                protected.update(fields)
+        for key in (previous.keys() | payload.keys()) - protected:
             before = previous.get(key, missing)
             after = payload.get(key, missing)
             if after == before or target.get(key, missing) != before:
@@ -87,49 +114,14 @@ class RefreshRunner:
 
     def __init__(self, coordinator: EnphaseCoordinator) -> None:
         self._coordinator = coordinator
+        self._warmup_chargers_ready: asyncio.Event | None = None
+        self._secondary_warmup_started = False
+        self._deferred_evse_warmup_timings: dict[str, float] = {}
+        self._refresh_in_flight: dict[RefreshTask, asyncio.Future[bool]] = {}
 
     def _raise_if_retired(self) -> None:
         if not self._coordinator.runtime_active:
             raise asyncio.CancelledError
-
-    def _warmup_site_state_available(self) -> bool:
-        coordinator = self._coordinator
-        vpp_runtime = getattr(coordinator, "vpp_runtime", None)
-        vpp_snapshot = getattr(vpp_runtime, "snapshot", None)
-        published_snapshot = getattr(coordinator, "integration_snapshot", None)
-        published_vpp = getattr(published_snapshot, "vpp", None)
-        if vpp_snapshot is not None and (
-            (published_vpp is not None and vpp_snapshot != published_vpp)
-            or (
-                published_vpp is None and bool(getattr(vpp_runtime, "available", False))
-            )
-        ):
-            return True
-        system_events = getattr(coordinator, "system_events_runtime", None)
-        if bool(getattr(system_events, "available", False)):
-            return True
-        energy = getattr(coordinator, "energy", None)
-        site_energy = (
-            getattr(energy, "site_energy", None)
-            if energy is not None
-            else getattr(coordinator, "site_energy", None)
-        )
-        if isinstance(site_energy, dict) and site_energy:
-            return True
-        if getattr(coordinator, "_current_power_consumption_w", None) is not None:
-            return True
-        if getattr(coordinator, "battery_aggregate_charge_pct", None) is not None:
-            return True
-        return any(
-            getattr(coordinator, attr, None) is not None
-            for attr in (
-                "tariff_billing",
-                "tariff_import_rate",
-                "tariff_export_rate",
-                "tariff_last_refresh_utc",
-                "tariff_rates_last_refresh_utc",
-            )
-        )
 
     async def async_run_refresh_call(
         self,
@@ -139,8 +131,41 @@ class RefreshRunner:
         *,
         endpoint_family: str | None = None,
     ) -> tuple[str, float]:
-        self._raise_if_retired()
         started = time.monotonic()
+        if not isinstance(callback_factory, SharedRefreshCall):
+            await self._async_run_refresh_call(
+                log_label, callback_factory, timing_key, endpoint_family
+            )
+            return timing_key, round(time.monotonic() - started, 3)
+
+        task = callback_factory.task
+        while (current := self._refresh_in_flight.get(task)) is not None:
+            completed = await asyncio.shield(current)
+            self._raise_if_retired()
+            if completed:
+                return timing_key, round(time.monotonic() - started, 3)
+
+        current = asyncio.get_running_loop().create_future()
+        self._refresh_in_flight[task] = current
+        completed = False
+        try:
+            await self._async_run_refresh_call(
+                log_label, callback_factory, timing_key, endpoint_family
+            )
+            completed = True
+        finally:
+            del self._refresh_in_flight[task]
+            current.set_result(completed)
+        return timing_key, round(time.monotonic() - started, 3)
+
+    async def _async_run_refresh_call(
+        self,
+        log_label: str,
+        callback_factory: Callable[[], Awaitable[object]],
+        timing_key: str,
+        endpoint_family: str | None,
+    ) -> None:
+        self._raise_if_retired()
         try:
             with enlighten_optional_read_scope():
                 await callback_factory()
@@ -174,7 +199,6 @@ class RefreshRunner:
                 self._coordinator.last_failure_source = "refresh_stage"
                 self._coordinator.last_failure_endpoint = timing_key
                 raise
-        return timing_key, round(time.monotonic() - started, 3)
 
     async def _async_run_refresh_call_for_group(
         self,
@@ -356,23 +380,35 @@ class RefreshRunner:
         with request_metrics_scope("startup_warmup") as request_metrics:
             await self._async_startup_warmup_runner_impl()
         coordinator = self._coordinator
-        timings = dict(getattr(coordinator, "_warmup_phase_timings", {}) or {})
+        timings = coordinator.warmup_phase_timings
         timings.update(request_metrics.phase_timings())
         timings["cloud_calls"] = float(request_metrics.attempts)
-        coordinator._warmup_phase_timings = timings
+        coordinator.finish_warmup_tracking(timings)
 
     async def async_refresh_evse_summary_for_warmup(self) -> None:
         """Publish the EVSE summary before the rest of discovery finishes."""
 
         coordinator = self._coordinator
-        baseline = deepcopy(dict(coordinator.data or {}))
-        summary = await coordinator.summary.async_fetch(force=True)
-        if summary and coordinator.runtime_active:
-            enriched = deepcopy(baseline)
-            coordinator.apply_warmup_evse_summary(summary, enriched)
-            coordinator.publish_enrichment(
-                merge_warmup_enrichment(baseline, enriched, coordinator.data or {})
-            )
+        previous_serials = set(coordinator.data or {})
+        try:
+            # Keep the normal read limit while using the slot reserved from
+            # optional work for startup sensors backed by these readings.
+            with enlighten_optional_read_scope(optional=False):
+                summary = await coordinator.summary.async_fetch()
+            if summary and coordinator.runtime_active:
+                # Summary owns these optional fields. Derive power from the
+                # charger state accepted while the summary request was in flight.
+                enriched = deepcopy(dict(coordinator.data or {}))
+                coordinator.apply_warmup_evse_summary(
+                    summary,
+                    enriched,
+                    removed_serials=previous_serials - enriched.keys(),
+                )
+                coordinator.publish_enrichment(enriched)
+        finally:
+            ready = self._warmup_chargers_ready
+            if ready is not None and not coordinator.reload_core_refresh_pending:
+                ready.set()
 
     async def async_refresh_storm_guard_for_warmup(
         self, refresh: Callable[[], Awaitable[None]]
@@ -380,9 +416,9 @@ class RefreshRunner:
         """Publish a changed Storm Guard setting before other reads finish."""
 
         coordinator = self._coordinator
-        previous = coordinator.storm_guard_state
+        previous = (coordinator.storm_guard_state, coordinator.storm_evse_enabled)
         await refresh()
-        if coordinator.storm_guard_state != previous:
+        if (coordinator.storm_guard_state, coordinator.storm_evse_enabled) != previous:
             coordinator.publish_runtime_state_update("storm_guard")
 
     async def async_refresh_battery_discovery_for_warmup(
@@ -395,6 +431,7 @@ class RefreshRunner:
             and not coordinator.directional_battery_power_supported()
         )
         await refresh()
+        coordinator.inventory_runtime.publish_pending_topology()
         if awaiting_discovery and coordinator.directional_battery_power_supported():
             coordinator._publish_directional_battery_state("directional_battery_power")
 
@@ -420,112 +457,290 @@ class RefreshRunner:
         """Start the absolute startup power budget before the core refresh."""
 
         coordinator = self._coordinator
-        task = getattr(coordinator, "_startup_power_task", None)
-        if task is not None:
+        if coordinator.startup_power_task is not None:
             return
         task = coordinator.hass.async_create_background_task(
             self._async_startup_power_runner_impl(),
             name=f"{DOMAIN}_startup_power",
         )
-        coordinator._startup_power_task = task
+        coordinator.track_startup_power_task(task)
+
+    async def _run_warmup_evse_stage(
+        self, stage: RefreshStage, timings: dict[str, float]
+    ) -> None:
+        coordinator = self._coordinator
+        plan = RefreshPlan(stages=(stage,))
+        if coordinator.data:
+            await self.async_run_refresh_plan(timings, plan=plan)
+            return
+
+        ready = self._warmup_chargers_ready = asyncio.Event()
+
+        def data_published() -> None:
+            if coordinator.data or (
+                coordinator.cached_reload
+                and not coordinator.reload_core_refresh_pending
+            ):
+                ready.set()
+
+        remove_listener = coordinator.async_add_listener(data_published)
+        deferred: asyncio.Task[None] | None = None
+        try:
+            await self.async_run_refresh_plan(timings, plan=plan)
+            if (
+                not ready.is_set()
+                and coordinator.runtime_active
+                and coordinator.reload_core_refresh_pending
+            ):
+                deferred = coordinator.hass.async_create_background_task(
+                    self._async_resume_evse_record_warmup(ready),
+                    name=f"{DOMAIN}_warmup_evse_after_status",
+                )
+                coordinator.track_entry_background_task(deferred)
+        finally:
+            self._warmup_chargers_ready = None
+            if deferred is None:
+                remove_listener()
+            else:
+                deferred.add_done_callback(lambda _: remove_listener())
+
+    async def _async_resume_evse_record_warmup(self, ready: asyncio.Event) -> None:
+        """Start a bounded acquisition when a delayed core refresh supplies rows."""
+        await ready.wait()
+        await self._async_run_deferred_evse_warmup()
+
+    def start_evse_warmup_after_status_recovery(
+        self, *, new_reload_serials: tuple[str, ...] = ()
+    ) -> None:
+        """Read site-wide energy early and enrich charger rows after publication."""
+        if new_reload_serials and not self._secondary_warmup_started:
+            # The initial settings pass will include the new rows.
+            return
+        coordinator = self._coordinator
+        ready = asyncio.Event()
+
+        def data_published() -> None:
+            if not coordinator.startup_core_discovery_pending:
+                ready.set()
+
+        remove_listener = coordinator.async_add_listener(data_published)
+        task = coordinator.hass.async_create_background_task(
+            self._async_run_deferred_evse_warmup(
+                recovered_rows=ready, new_reload_serials=new_reload_serials
+            ),
+            name=f"{DOMAIN}_startup_recovered_evse",
+        )
+        task.add_done_callback(lambda _: remove_listener())
         coordinator.track_entry_background_task(task)
+
+    async def _async_run_deferred_evse_warmup(
+        self,
+        *,
+        recovered_rows: asyncio.Event | None = None,
+        new_reload_serials: tuple[str, ...] = (),
+    ) -> None:
+        timings: dict[str, float] = {}
+        started = time.monotonic()
+
+        async def after_publish(
+            ready: asyncio.Event, read: Callable[[], Awaitable[object]]
+        ) -> None:
+            await ready.wait()
+            await read()
+
+        with request_metrics_scope("deferred_evse_warmup") as request_metrics:
+            try:
+                if new_reload_serials and recovered_rows is not None:
+                    task = WARMUP_EVSE_SETTINGS_TASK
+                    records_stage = WARMUP_EVSE_RECORDS_STAGE
+                    await self.async_run_staged_refresh_calls(
+                        timings,
+                        stage_key=records_stage.stage_key,
+                        deadline_s=records_stage.deadline_s,
+                        parallel_calls=(
+                            (
+                                task.timing_key,
+                                task.log_label,
+                                partial(
+                                    after_publish,
+                                    recovered_rows,
+                                    partial(
+                                        self.async_refresh_secondary_evse_state_for_warmup,
+                                        new_reload_serials,
+                                    ),
+                                ),
+                                task.endpoint_family,
+                            ),
+                        ),
+                    )
+                elif recovered_rows is not None:
+                    stage = bind_refresh_stage(self._coordinator, WARMUP_EVSE_STAGE)
+                    await self.async_run_staged_refresh_calls(
+                        timings,
+                        stage_key=stage.stage_key,
+                        deadline_s=stage.deadline_s,
+                        parallel_calls=tuple(
+                            (
+                                key,
+                                label,
+                                (
+                                    partial(
+                                        self.async_refresh_evse_timeseries_for_warmup,
+                                        status_recovery=True,
+                                    )
+                                    if task is WARMUP_EVSE_TIMESERIES_TASK
+                                    else partial(after_publish, recovered_rows, read)
+                                ),
+                                family,
+                            )
+                            for task, (key, label, read, family) in zip(
+                                WARMUP_EVSE_STAGE.parallel_tasks,
+                                stage.parallel_calls,
+                                strict=True,
+                            )
+                        ),
+                    )
+                else:
+                    await self.async_run_refresh_plan(
+                        timings, plan=RefreshPlan(stages=(WARMUP_EVSE_RECORDS_STAGE,))
+                    )
+            except Exception as err:  # noqa: BLE001
+                self._record_warmup_error(err)
+            finally:
+                timings.setdefault("evse_s", round(time.monotonic() - started, 3))
+                timings.update(
+                    request_metrics.phase_timings(),
+                    cloud_calls=float(request_metrics.attempts),
+                )
+                self._deferred_evse_warmup_timings = timings
+
+    def deferred_evse_warmup_timings(self) -> dict[str, float]:
+        """Expose the timing of work that could not start in the main warmup."""
+        return dict(self._deferred_evse_warmup_timings)
 
     async def _async_startup_warmup_runner_impl(self) -> None:
         coordinator = self._coordinator
         warmup_timings: dict[str, float] = {}
-        coordinator._warmup_in_progress = True
-        coordinator._warmup_last_error = None
-        baseline = (
-            deepcopy(dict(coordinator.data))
-            if isinstance(coordinator.data, dict)
-            else {}
-        )
-        warmup_data = deepcopy(baseline)
+        coordinator.begin_warmup_tracking()
 
-        def publish_stage() -> None:
-            nonlocal baseline
-            current = coordinator.data if isinstance(coordinator.data, dict) else {}
-            merged = merge_warmup_enrichment(baseline, warmup_data, current)
-            coordinator.publish_enrichment(merged)
-            baseline = deepcopy(merged)
-            # Bound plan callbacks retain this dictionary, so update it in place.
-            warmup_data.clear()
-            warmup_data.update(deepcopy(merged))
-
-        async def finish_startup_power() -> None:
-            power_task = getattr(coordinator, "_startup_power_task", None)
-            if power_task is not None:
-                try:
-                    await power_task
-                except asyncio.CancelledError:
-                    raise
-                except Exception as err:  # noqa: BLE001
-                    coordinator._warmup_last_error = (
-                        redact_text(err, site_ids=(coordinator.site_id,))
-                        or err.__class__.__name__
-                    )
-            if not coordinator.runtime_active:
-                return
-            warmup_timings.update(
-                dict(getattr(coordinator, "_startup_power_phase_timings", {}) or {})
+        async def run_stage(stage: RefreshStage) -> None:
+            await self.async_run_refresh_plan(
+                warmup_timings, plan=RefreshPlan(stages=(stage,))
             )
-            if warmup_data or self._warmup_site_state_available():
-                publish_stage()
+            if stage.stage_key in {"state", "heatpump", "history"}:
+                self._publish_warmup_site_state()
 
         try:
             await self.async_start_startup_power()
-            discover_battery_before_waiting = (
-                coordinator.directional_battery_power_snapshot is not None
-                and not coordinator.directional_battery_power_supported()
-            )
-            if not discover_battery_before_waiting:
-                await finish_startup_power()
             if not coordinator.runtime_active:
                 return
-            plan = warmup_plan(warmup_data, owner=coordinator)
-            for stage in plan.stages:
-                await self.async_run_refresh_plan(
-                    warmup_timings,
-                    plan=RefreshPlan(stages=(stage,)),
-                )
+            plan = warmup_plan(coordinator)
+            async with asyncio.TaskGroup() as tasks:
+                power_timings = None
+                if (power_task := coordinator.startup_power_task) is not None:
+                    power_timings = tasks.create_task(
+                        self._collect_power_timings(power_task, warmup_timings)
+                    )
+                evse_task = None
+                for stage in plan.stages:
+                    if not coordinator.runtime_active:
+                        return
+                    if stage.stage_key == "evse":
+                        evse_task = tasks.create_task(
+                            self._run_warmup_evse_stage(stage, warmup_timings),
+                            name=f"{DOMAIN}_warmup_evse",
+                        )
+                    elif stage.stage_key != "history":
+                        await run_stage(stage)
+                if evse_task is not None:
+                    await evse_task
+                if power_timings is not None:
+                    await power_timings
                 if not coordinator.runtime_active:
                     return
-                if warmup_data or self._warmup_site_state_available():
-                    publish_stage()
-            if discover_battery_before_waiting:
-                await finish_startup_power()
-            if not coordinator.runtime_active:
-                return
-            context_refresh_due = getattr(
-                getattr(coordinator, "energy", None),
-                "directional_battery_context_refresh_due",
-                None,
-            )
-            if callable(context_refresh_due) and context_refresh_due():
-                await self.async_run_refresh_plan(
-                    warmup_timings, plan=DIRECTIONAL_BATTERY_WARMUP_PLAN
-                )
-                if coordinator.runtime_active:
-                    publish_stage()
+                if coordinator.energy.directional_battery_context_refresh_due():
+                    await self.async_run_refresh_plan(
+                        warmup_timings, plan=DIRECTIONAL_BATTERY_WARMUP_PLAN
+                    )
+                    if not coordinator.runtime_active:
+                        return
+                coordinator.finish_startup_readiness_warmup()
+                for stage in plan.stages:
+                    if stage.stage_key == "history":
+                        await run_stage(stage)
         except asyncio.CancelledError:
             raise
         except Exception as err:  # noqa: BLE001
-            coordinator._warmup_last_error = (
-                redact_text(err, site_ids=(coordinator.site_id,))
-                or err.__class__.__name__
-            )
-            _LOGGER.debug(
-                "Startup warmup failed for site %s: %s",
-                redact_site_id(coordinator.site_id),
-                redact_text(err, site_ids=(coordinator.site_id,)),
-                exc_info=True,
-            )
+            self._record_warmup_error(err)
         finally:
-            coordinator._warmup_in_progress = False
-            coordinator._warmup_phase_timings = warmup_timings
+            coordinator.finish_warmup_tracking(warmup_timings)
             if coordinator.runtime_active:
                 coordinator.mark_setup_milestone("warmup_complete")
                 coordinator.discovery_snapshot.schedule_save(reuse_inventory=True)
+
+    async def _collect_power_timings(
+        self, task: asyncio.Task[None], timings: dict[str, float]
+    ) -> None:
+        try:
+            await task
+        except Exception as err:  # noqa: BLE001
+            self._record_warmup_error(err)
+        else:
+            timings.update(self._coordinator.startup_power_phase_timings)
+
+    def _record_warmup_error(self, error: BaseException) -> None:
+        coordinator = self._coordinator
+        while isinstance(error, BaseExceptionGroup) and len(error.exceptions) == 1:
+            error = error.exceptions[0]
+        message = redact_text(error, site_ids=(coordinator.site_id,))
+        coordinator.record_warmup_failure(message or error.__class__.__name__)
+        _LOGGER.debug(
+            "Startup warmup failed for site %s: %s",
+            redact_site_id(coordinator.site_id),
+            message,
+        )
+
+    def _publish_warmup_site_state(self) -> None:
+        coordinator = self._coordinator
+        if coordinator.runtime_active and coordinator.data is not None:
+            coordinator.publish_enrichment(
+                dict(coordinator.data), only_when_changed=True
+            )
+
+    async def async_refresh_current_power_for_warmup(self) -> None:
+        coordinator = self._coordinator
+        await coordinator.current_power_runtime.async_refresh()
+        if (
+            coordinator.runtime_active
+            and coordinator.data is not None
+            and coordinator.current_power_snapshot.w is not None
+        ):
+            coordinator.publish_enrichment(dict(coordinator.data))
+
+    async def async_refresh_battery_status_for_warmup(self) -> None:
+        coordinator = self._coordinator
+        with enlighten_optional_read_scope(optional=False):
+            refreshed = await coordinator.battery_runtime.async_refresh_battery_status()
+        # A poll holding the read lock can supply the sample and fill the cache.
+        if (
+            refreshed or coordinator.battery_runtime.has_observed_status
+        ) and coordinator.data is not None:
+            coordinator.inventory_runtime.publish_pending_topology()
+            coordinator.publish_enrichment(dict(coordinator.data))
+
+    async def async_refresh_warmup_topology(
+        self, refresh: Callable[[], Awaitable[object]]
+    ) -> None:
+        await refresh()
+        self._coordinator.inventory_runtime.publish_pending_topology()
+
+    async def async_refresh_battery_site_settings_for_warmup(self) -> None:
+        coordinator = self._coordinator
+        with enlighten_optional_read_scope(optional=False):
+            await self.async_refresh_battery_discovery_for_warmup(
+                coordinator.battery_runtime.async_refresh_battery_site_settings
+            )
+        self._publish_warmup_site_state()
 
     async def async_start_startup_warmup(self) -> None:
         coordinator = self._coordinator
@@ -543,167 +758,235 @@ class RefreshRunner:
             return
         coordinator.discovery_snapshot.sync_site_energy_discovery_state()
         coordinator._sync_site_energy_issue()
+        self._publish_warmup_site_state()
 
     async def async_refresh_evse_timeseries_for_warmup(
-        self,
-        *,
-        working_data: dict[str, dict[str, object]] | None = None,
+        self, *, status_recovery: bool = False
     ) -> None:
         coordinator = self._coordinator
-        try:
-            day_local = dt_util.as_local(dt_util.now())
-        except Exception:
-            day_local = datetime.now(tz=_tz.utc)
-        await coordinator.evse_timeseries.async_refresh(day_local=day_local)
-        target = working_data
-        if target is None and isinstance(coordinator.data, dict) and coordinator.data:
-            target = {sn: dict(payload) for sn, payload in coordinator.data.items()}
-        if target:
-            coordinator.evse_timeseries.merge_charger_payloads(
-                target, day_local=day_local
-            )
-            if working_data is None:
+        if not status_recovery and (ready := self._warmup_chargers_ready) is not None:
+            await ready.wait()
+        if not coordinator.data and not status_recovery:
+            return
+        read_day = _warmup_local_time()
+        # A read that spans local midnight can still publish lifetime energy.
+        # Give the new local day's daily reading one attempt in the same stage.
+        for _ in range(2):
+            baseline = dict(coordinator.data or {})
+            with enlighten_optional_read_scope(optional=False):
+                await coordinator.evse_timeseries.async_refresh(day_local=read_day)
+            if not coordinator.runtime_active:
+                return
+            current_day = _warmup_local_time()
+            rollover = current_day.date() != read_day.date()
+            target = {
+                sn: dict(payload) for sn, payload in (coordinator.data or {}).items()
+            }
+            if rollover:
+                for serial, row in target.items():
+                    previous = baseline.get(serial, {})
+                    for field in EVSE_TIMESERIES_PAYLOAD_FIELDS:
+                        if field in previous and row.get(field) == previous[field]:
+                            row.pop(field, None)
+            if target:
+                coordinator.evse_timeseries.merge_charger_payloads(
+                    target, day_local=current_day
+                )
                 coordinator.publish_enrichment(target)
+            if not rollover:
+                return
+            read_day = current_day
 
-    async def async_refresh_session_state_for_warmup(
-        self,
-        *,
-        working_data: dict[str, dict[str, object]] | None = None,
-    ) -> None:
+    async def async_refresh_session_state_for_warmup(self) -> None:
         coordinator = self._coordinator
-        baseline = (
-            deepcopy(dict(coordinator.data or {})) if working_data is None else {}
-        )
-        target = working_data if working_data is not None else baseline
-        if not isinstance(target, dict) or not target:
+        baseline = deepcopy(dict(coordinator.data or {}))
+        if not baseline:
             return
-        try:
-            day_ref = dt_util.as_local(dt_util.now())
-        except Exception:
-            day_ref = datetime.now(tz=_tz.utc)
-        updates = await coordinator._async_enrich_sessions(
-            target.keys(),
-            day_ref,
-            in_background=False,
-        )
-        if not updates:
-            return
-        merged = (
-            target
-            if working_data is not None
-            else {sn: dict(payload) for sn, payload in target.items()}
-        )
-        for sn, sessions in updates.items():
-            payload = merged.get(sn)
-            if payload is None:
-                continue
-            payload["energy_today_sessions"] = sessions
-            payload["energy_today_sessions_kwh"] = coordinator._sum_session_energy(
-                sessions
+        day_ref = _warmup_local_time()
+        by_day: dict[date, tuple[datetime, list[str]]] = {}
+        for serial, current_payload in baseline.items():
+            local_day = coordinator.evse_runtime.session_history_day(
+                current_payload, day_ref
             )
-        if working_data is None:
-            coordinator.publish_enrichment(
-                merge_warmup_enrichment(baseline, merged, coordinator.data or {})
+            _, serials = by_day.setdefault(local_day.date(), (local_day, []))
+            serials.append(serial)
+        received = False
+        for local_day, serials in by_day.values():
+            self._raise_if_retired()
+            updates = await coordinator.evse_runtime.async_enrich_sessions(
+                serials, local_day, in_background=False
             )
-        coordinator._sync_session_history_issue()
+            if updates:
+                received = True
+                coordinator.session_history.publish_updates(
+                    updates, local_day, baseline=baseline
+                )
+        if received:
+            coordinator.diagnostics.sync_session_history_issue()
 
     async def async_refresh_secondary_evse_state_for_warmup(
-        self,
-        *,
-        working_data: dict[str, dict[str, object]] | None = None,
+        self, new_serials: tuple[str, ...] = ()
     ) -> None:
         coordinator = self._coordinator
-        baseline = (
-            deepcopy(dict(coordinator.data or {})) if working_data is None else {}
-        )
-        target = working_data if working_data is not None else baseline
-        if not isinstance(target, dict) or not target:
+        if (ready := self._warmup_chargers_ready) is not None:
+            await ready.wait()
+        if not coordinator.data:
             return
-        serials = [sn for sn in coordinator.iter_serials() if sn]
+        serials = [sn for sn in new_serials or coordinator.iter_serials() if sn]
         if not serials:
             return
-        self._raise_if_retired()
-        with guarded_read_scope(lambda: coordinator.runtime_active):
-            charge_modes = await coordinator.evse_runtime.async_resolve_charge_modes(
-                serials
-            )
-            self._raise_if_retired()
-            green_settings = (
-                await coordinator.evse_runtime.async_resolve_green_battery_settings(
-                    serials
-                )
-            )
-            self._raise_if_retired()
-            auth_settings = await coordinator.evse_runtime.async_resolve_auth_settings(
-                serials
-            )
-            self._raise_if_retired()
-            charger_config = (
-                await coordinator.evse_runtime.async_resolve_charger_config(
-                    serials,
-                    keys=(DEFAULT_CHARGE_LEVEL_SETTING, PHASE_SWITCH_CONFIG_SETTING),
-                )
-            )
-            self._raise_if_retired()
-        merged = (
-            target
-            if working_data is not None
-            else {sn: dict(payload) for sn, payload in target.items()}
-        )
-        for sn in serials:
-            payload = merged.get(sn)
-            if payload is None:
-                continue
-            charge_mode_resolution = charge_modes.get(sn)
-            charge_mode_value, charge_mode_source = (
-                coordinator._charge_mode_resolution_parts(charge_mode_resolution)
-            )
-            if charge_mode_value:
-                payload["charge_mode_pref"] = charge_mode_value
-                if charge_mode_source is not None:
-                    payload["charge_mode_pref_source"] = charge_mode_source
-            if green_settings.get(sn) is not None:
-                enabled, supported = green_settings[sn]
-                payload["green_battery_supported"] = supported
-                if supported:
-                    payload["green_battery_enabled"] = enabled
-            if auth_settings.get(sn) is not None:
-                (
-                    app_enabled,
-                    rfid_enabled,
-                    app_supported,
-                    rfid_supported,
-                ) = auth_settings[sn]
-                payload["app_auth_supported"] = app_supported
-                payload["rfid_auth_supported"] = rfid_supported
-                payload["app_auth_enabled"] = app_enabled
-                payload["rfid_auth_enabled"] = rfid_enabled
-                if app_supported or rfid_supported:
-                    values = [
-                        value
-                        for value in (app_enabled, rfid_enabled)
-                        if value is not None
-                    ]
-                    payload["auth_required"] = any(values) if values else None
-            config_values = charger_config.get(sn)
-            if isinstance(config_values, dict):
-                if PHASE_SWITCH_CONFIG_SETTING in config_values:
-                    payload["phase_switch_config"] = config_values[
-                        PHASE_SWITCH_CONFIG_SETTING
-                    ]
-                if DEFAULT_CHARGE_LEVEL_SETTING in config_values:
-                    payload["default_charge_level_supported"] = True
-                    payload["default_charge_level_supported_source"] = "charger_config"
-                    payload["default_charge_level"] = config_values[
-                        DEFAULT_CHARGE_LEVEL_SETTING
-                    ]
+        if not new_serials:
+            self._secondary_warmup_started = True
+
+        def apply_charge_mode(payload: dict[str, object], reading: object) -> None:
+            mode, source = coordinator.charge_mode_resolution_parts(reading)
+            if mode:
+                payload["charge_mode_pref"] = mode
+                if source is not None:
+                    payload["charge_mode_pref_source"] = source
+
+        def use_latest_fallback(
+            baseline: dict[str, object], latest: dict[str, object], *fields: str
+        ) -> None:
+            for field in fields:
+                if field in latest:
+                    baseline[field] = latest[field]
                 else:
-                    payload["default_charge_level_supported"] = False
-                    payload["default_charge_level_supported_source"] = "charger_config"
-        if working_data is None:
-            coordinator.publish_enrichment(
-                merge_warmup_enrichment(baseline, merged, coordinator.data or {})
+                    baseline.pop(field, None)
+
+        def rebase_mode_fallback(
+            baseline: dict[str, object], latest: dict[str, object], reading: object
+        ) -> None:
+            _, source = coordinator.charge_mode_resolution_parts(reading)
+            if (
+                source == "scheduler_endpoint"
+                and latest.get("charge_mode_pref_source")
+                in EVSE_CHARGE_MODE_FALLBACK_SOURCES
+            ):
+                use_latest_fallback(
+                    baseline, latest, "charge_mode_pref", "charge_mode_pref_source"
+                )
+
+        def rebase_config_fallback(
+            baseline: dict[str, object], latest: dict[str, object], _reading: object
+        ) -> None:
+            if not any(
+                row.get("default_charge_level_supported_source") == "charger_config"
+                and row.get("default_charge_level_supported") is True
+                for row in (baseline, latest)
+            ):
+                use_latest_fallback(baseline, latest, "default_charge_level")
+
+        evse = coordinator.evse_runtime
+
+        async def read_and_publish[T](
+            serial: str,
+            read: Callable[[], Awaitable[dict[str, T]]],
+            apply: Callable[[dict[str, object], T], None],
+            atomic_fields: tuple[tuple[str, ...], ...],
+            *,
+            rebase_fallback: (
+                Callable[[dict[str, object], dict[str, object], T], None] | None
+            ) = None,
+        ) -> None:
+            self._raise_if_retired()
+            previous = (coordinator.data or {}).get(serial)
+            if previous is None:
+                return
+            baseline = deepcopy(previous)
+            reading = (await read()).get(serial)
+            self._raise_if_retired()
+            if reading is not None:
+                current = coordinator.data or {}
+                if rebase_fallback is not None:
+                    rebase_fallback(baseline, current.get(serial, {}), reading)
+                payload = dict(baseline)
+                apply(payload, reading)
+                coordinator.publish_enrichment(
+                    merge_warmup_enrichment(
+                        {serial: baseline},
+                        {serial: payload},
+                        current,
+                        atomic_field_groups=atomic_fields,
+                    ),
+                    only_when_changed=True,
+                )
+
+        async def refresh_scheduler(serial: str) -> None:
+            selected = (serial,)
+            await read_and_publish(
+                serial,
+                partial(evse.async_resolve_charge_modes, selected),
+                apply_charge_mode,
+                (("charge_mode_pref", "charge_mode_pref_source"),),
+                rebase_fallback=rebase_mode_fallback,
             )
+            await read_and_publish(
+                serial,
+                partial(evse.async_resolve_green_battery_settings, selected),
+                lambda payload, reading: apply_evse_settings_payload(
+                    payload, green=reading
+                ),
+                (EVSE_GREEN_BATTERY_PAYLOAD_FIELDS,),
+            )
+
+        tasks: list[asyncio.Task[None]] = []
+        try:
+            with guarded_read_scope(lambda: coordinator.runtime_active):
+                async with asyncio.TaskGroup() as group:
+                    for serial in serials:
+                        selected = (serial,)
+                        tasks.extend(
+                            (
+                                group.create_task(refresh_scheduler(serial)),
+                                group.create_task(
+                                    read_and_publish(
+                                        serial,
+                                        partial(
+                                            evse.async_resolve_auth_settings, selected
+                                        ),
+                                        lambda payload, reading: apply_evse_settings_payload(
+                                            payload, auth=reading
+                                        ),
+                                        (EVSE_AUTH_SETTINGS_PAYLOAD_FIELDS,),
+                                    )
+                                ),
+                                group.create_task(
+                                    read_and_publish(
+                                        serial,
+                                        partial(
+                                            evse.async_resolve_charger_config,
+                                            selected,
+                                            keys=(
+                                                DEFAULT_CHARGE_LEVEL_SETTING,
+                                                PHASE_SWITCH_CONFIG_SETTING,
+                                            ),
+                                        ),
+                                        lambda payload, reading: apply_evse_settings_payload(
+                                            payload, config=reading
+                                        ),
+                                        (
+                                            (PHASE_SWITCH_CONFIG_SETTING,),
+                                            EVSE_DEFAULT_LEVEL_PAYLOAD_FIELDS,
+                                        ),
+                                        rebase_fallback=rebase_config_fallback,
+                                    )
+                                ),
+                            )
+                        )
+        except ExceptionGroup as errors:
+            raise next(
+                (
+                    err
+                    for err in errors.exceptions
+                    if isinstance(
+                        err, (ConfigEntryAuthFailed, EnphaseLoginWallUnauthorized)
+                    )
+                ),
+                errors.exceptions[0],
+            ) from errors
+        if any(task.cancelled() for task in tasks):
+            raise asyncio.CancelledError
 
 
 # Backward-compatible alias for older tests and patch targets.

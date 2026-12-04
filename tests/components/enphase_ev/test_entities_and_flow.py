@@ -196,6 +196,7 @@ async def test_sensor_platform_discovers_new_serial(hass, config_entry) -> None:
                 has_type=lambda _type_key: False,
                 has_type_for_entities=lambda _type_key: False,
                 gateway_iq_energy_router_summary_records=lambda: [],
+                gateway_router_inventory_ready=False,
             )
 
         def iter_serials(self) -> list[str]:

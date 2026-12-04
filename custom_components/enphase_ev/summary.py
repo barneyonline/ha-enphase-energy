@@ -5,14 +5,22 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import Iterable
-from datetime import datetime, timedelta
-from typing import Any, Callable
+from collections.abc import Collection, Iterable, Iterator, Mapping
+from datetime import datetime, timedelta, timezone
+from typing import Any, Callable, cast
 
 from homeassistant.util import dt as dt_util
+from homeassistant.util.dt import parse_datetime
 
 from .api import InvalidPayloadError
-from .cloud_retry import retry_after_delay
+from .cloud_retry import ReadCooldown, retry_after_delay
+from .const import (
+    EVSE_AMP_BOUND_FIELDS,
+    EVSE_AMP_SUMMARY_VALID_UNTIL,
+    EVSE_LAST_REPORT_FALLBACK,
+    EVSE_SUMMARY_READ_FIELDS,
+)
+from .scalar_helpers import coerce_evse_bool, coerce_evse_int
 from .evse_gateway_connectivity import GatewayConnectivity, gateway_connectivity
 from .log_redaction import redact_text
 
@@ -22,6 +30,322 @@ SUMMARY_IDLE_TTL = 600.0
 SUMMARY_ACTIVE_MIN_TTL = 5.0
 SUMMARY_FAILURE_BACKOFF_S = 60.0
 SUMMARY_FAILURE_MAX_BACKOFF_S = 900.0
+
+
+def charger_sample_datetime(value: object) -> datetime | None:
+    """Normalize charger sample timestamps to UTC."""
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, datetime):
+        if value.tzinfo is None:
+            return value.replace(tzinfo=timezone.utc)
+        return value.astimezone(timezone.utc)
+    if isinstance(value, (int, float)):
+        try:
+            numeric = float(value)
+        except Exception:
+            return None
+        if numeric > 10**12:
+            numeric = numeric / 1000.0
+        if numeric <= 0:
+            return None
+        try:
+            return datetime.fromtimestamp(numeric, tz=timezone.utc)
+        except Exception:
+            return None
+    if isinstance(value, str):
+        text = value.strip().removesuffix("[UTC]")
+        if not text:
+            return None
+        if text.isdigit():
+            return charger_sample_datetime(int(text))
+        try:
+            parsed = parse_datetime(text)
+        except ValueError:
+            return None
+        if parsed is None:
+            return None
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        return cast(datetime, parsed.astimezone(timezone.utc))
+    return None
+
+
+def read_deadline_active(until: object) -> bool:
+    """Return whether the original publication deadline is still current."""
+    return isinstance(until, datetime) and until > dt_util.utcnow()
+
+
+def summary_charger_rows(
+    summary: Iterable[dict[str, Any]],
+    *,
+    allowed: Collection[str] | None,
+    removed: Collection[str] = (),
+) -> Iterator[tuple[str, dict[str, Any]]]:
+    """Yield readings that can enrich the current charger roster."""
+    for item in summary:
+        serial = str(item.get("serialNumber") or "").strip()
+        if serial and serial not in removed and (allowed is None or serial in allowed):
+            yield serial, item
+
+
+def evse_charging_level_observed(
+    level: object, source: object, *, cached_reload: bool
+) -> bool:
+    return level is not None and (not cached_reload or source == "status_payload")
+
+
+def _evse_amp_evidence(data: dict[str, object], *, cached_reload: bool) -> bool:
+    return evse_charging_level_observed(
+        data.get("charging_level"),
+        data.get("charging_level_source"),
+        cached_reload=cached_reload,
+    ) or any(data.get(key) is not None for key in EVSE_AMP_BOUND_FIELDS)
+
+
+def evse_amp_evidence_ready(row: Mapping[str, object]) -> bool:
+    if row.get("charging_amps_supported") is not True:
+        return False
+    if EVSE_AMP_SUMMARY_VALID_UNTIL in row:
+        return read_deadline_active(row[EVSE_AMP_SUMMARY_VALID_UNTIL])
+    return True
+
+
+def apply_summary_amp_bounds(
+    payload: dict[str, object],
+    previous: Mapping[str, object],
+    bound_values: Mapping[str, object],
+    maximum: object,
+    *,
+    cached_reload: bool,
+    valid_until: datetime | None,
+    include_unset: bool = False,
+) -> None:
+    """Share amp normalization and retain only the authority of its source."""
+    bounds = {
+        "min_amp": coerce_evse_int(bound_values.get("min")),
+        "max_amp": coerce_evse_int(bound_values.get("max")),
+        "amp_granularity": coerce_evse_int(bound_values.get("granularity")),
+        "max_current": coerce_evse_int(maximum),
+    }
+    reported_bounds = any(value is not None for value in bounds.values())
+    previous_deadline = previous.get(EVSE_AMP_SUMMARY_VALID_UNTIL)
+    reuse = not cached_reload or read_deadline_active(previous_deadline)
+    retained_bounds = False
+    for field, value in bounds.items():
+        if value is None and reuse:
+            value = coerce_evse_int(previous.get(field))
+            retained_bounds |= value is not None
+        if value is not None or include_unset:
+            payload[field] = value
+        elif cached_reload:
+            payload.pop(field, None)
+    if cached_reload:
+        deadlines = []
+        if reported_bounds and isinstance(valid_until, datetime):
+            deadlines.append(valid_until)
+        if retained_bounds and isinstance(previous_deadline, datetime):
+            deadlines.append(previous_deadline)
+        if deadlines:
+            payload[EVSE_AMP_SUMMARY_VALID_UNTIL] = min(deadlines)
+        elif not evse_charging_level_observed(
+            payload.get("charging_level"),
+            payload.get("charging_level_source"),
+            cached_reload=cached_reload,
+        ):
+            return
+        else:
+            payload.pop(EVSE_AMP_SUMMARY_VALID_UNTIL, None)
+    if _evse_amp_evidence(payload, cached_reload=cached_reload):
+        payload["charging_amps_supported"] = True
+        payload["charging_amps_supported_source"] = "runtime"
+
+
+def live_summary_value(charger: Mapping[str, object], field: str) -> object:
+    """Return the published value only when it matches the live sample."""
+    live_key = EVSE_SUMMARY_READ_FIELDS[field].live_value
+    value = charger.get(field)
+    if isinstance(value, str):
+        value = value.strip()
+    return value if value not in (None, "") and value == charger.get(live_key) else None
+
+
+def summary_read_available(charger: Mapping[str, object], field: str) -> bool | None:
+    """Return Summary freshness, or None when the row has no Summary source."""
+    keys = EVSE_SUMMARY_READ_FIELDS[field]
+    for deadline_key in (keys.restored_until, keys.valid_until):
+        if deadline_key in charger:
+            return read_deadline_active(charger[deadline_key])
+    return None
+
+
+def restore_summary_readings(payload: dict[str, object]) -> None:
+    """Mark restored values without renewing their original deadlines."""
+    for field, keys in EVSE_SUMMARY_READ_FIELDS.items():
+        if keys.also_read_from_core and keys.valid_until not in payload:
+            continue
+        if field in payload:
+            payload.setdefault(keys.restored_until, payload.get(keys.valid_until))
+
+
+def _mark_summary_last_reported(
+    payload: dict[str, object],
+    raw: object,
+    *,
+    cached_reload: bool,
+    using_stale: bool,
+    valid_until: datetime | None,
+) -> None:
+    """Keep the most recent report and the deadline belonging to its source."""
+    field = "last_reported_at"
+    keys = EVSE_SUMMARY_READ_FIELDS[field]
+    sample = charger_sample_datetime(raw)
+    if sample is None:
+        return
+    current = charger_sample_datetime(payload.get(field))
+    if (
+        not payload.get(EVSE_LAST_REPORT_FALLBACK)
+        and current is not None
+        and (
+            sample < current
+            or (
+                sample == current
+                and keys.valid_until not in payload
+                and keys.restored_until not in payload
+            )
+        )
+    ):
+        return
+    if _apply_summary_value(
+        payload,
+        field,
+        sample.isoformat(),
+        cached_reload=cached_reload,
+        using_stale=using_stale,
+        valid_until=valid_until,
+    ):
+        payload.pop(EVSE_LAST_REPORT_FALLBACK, None)
+
+
+def apply_summary_read_fields(
+    payload: dict[str, object],
+    item: Mapping[str, object],
+    *,
+    cached_reload: bool,
+    using_stale: bool,
+    valid_until: datetime | None,
+    preserve_missing: bool = False,
+) -> None:
+    """Apply normalized Summary fields with their publication provenance."""
+    for source, field in (("status", "status"), ("phaseMode", "phase_mode")):
+        value = item.get(source)
+        if value is not None or not preserve_missing:
+            _apply_summary_value(
+                payload,
+                field,
+                value,
+                cached_reload=cached_reload,
+                using_stale=using_stale,
+                valid_until=valid_until,
+            )
+    if (commissioning := item.get("commissioningStatus")) is not None:
+        _apply_summary_value(
+            payload,
+            "commissioned",
+            bool(commissioning),
+            cached_reload=cached_reload,
+            using_stale=using_stale,
+            valid_until=valid_until,
+        )
+    if (dlb := item.get("dlbEnabled")) is not None:
+        _apply_summary_value(
+            payload,
+            "dlb_enabled",
+            coerce_evse_bool(dlb),
+            cached_reload=cached_reload,
+            using_stale=using_stale,
+            valid_until=valid_until,
+        )
+    _mark_summary_last_reported(
+        payload,
+        item.get("lastReportedAt"),
+        cached_reload=cached_reload,
+        using_stale=using_stale,
+        valid_until=valid_until,
+    )
+
+
+def _apply_summary_value(
+    payload: dict[str, object],
+    field: str,
+    value: object,
+    *,
+    cached_reload: bool,
+    using_stale: bool,
+    valid_until: datetime | None,
+) -> bool:
+    normalized = value.strip() if isinstance(value, str) else value
+    if cached_reload and (
+        normalized in (None, "") or not read_deadline_active(valid_until)
+    ):
+        return False
+    payload[field] = value
+    if normalized not in (None, ""):
+        keys = EVSE_SUMMARY_READ_FIELDS[field]
+        payload.pop(keys.restored_until, None)
+        if not using_stale:
+            payload[keys.live_value] = normalized
+            payload[keys.valid_until] = valid_until
+        else:
+            payload.pop(keys.live_value, None)
+            if cached_reload:
+                payload[keys.restored_until] = valid_until
+                payload.pop(keys.valid_until, None)
+            elif field in {"last_reported_at", "commissioned", "dlb_enabled"}:
+                payload[keys.valid_until] = valid_until
+    return True
+
+
+def preserve_summary_readings(
+    data: dict[str, dict[str, object]],
+    previous: Mapping[str, Mapping[str, object]],
+) -> None:
+    """Keep accepted Summary fields until replaced or their source expires."""
+    for serial, payload in data.items():
+        latest = previous.get(serial, {})
+        for field, keys in EVSE_SUMMARY_READ_FIELDS.items():
+            if read_deadline_active(payload.get(keys.valid_until)) and (
+                live_summary_value(payload, field) is not None
+            ):
+                continue
+            if field == "last_reported_at" and not payload.get(
+                EVSE_LAST_REPORT_FALLBACK
+            ):
+                core_report = charger_sample_datetime(payload.get(field))
+                last_report = charger_sample_datetime(latest.get(field))
+                if (
+                    core_report is not None
+                    and (last_report is None or core_report >= last_report)
+                    and keys.valid_until not in payload
+                ):
+                    continue
+            valid_until = latest.get(keys.valid_until)
+            if (
+                read_deadline_active(valid_until)
+                and (value := live_summary_value(latest, field)) is not None
+            ):
+                payload[keys.live_value] = value
+                payload[keys.valid_until] = valid_until
+                payload.pop(keys.restored_until, None)
+            elif read_deadline_active(until := latest.get(keys.restored_until)):
+                payload[keys.restored_until] = until
+                payload.pop(keys.live_value, None)
+                payload.pop(keys.valid_until, None)
+            else:
+                continue
+            payload[field] = latest[field]
+            if field == "last_reported_at":
+                payload.pop(EVSE_LAST_REPORT_FALLBACK, None)
 
 
 class SummaryStore:
@@ -38,6 +362,7 @@ class SummaryStore:
         self._site_id_getter = site_id_getter
         self._logger = logger or _LOGGER
         self._cache: tuple[float, list[dict[str, Any]], float] | None = None
+        self._read_valid_until: datetime | None = None
         self._ttl: float = SUMMARY_IDLE_TTL
         self._lock = asyncio.Lock()
         self._completion_revision = 0
@@ -89,11 +414,47 @@ class SummaryStore:
         """Drop the cached payload."""
         self._invalidation_revision += 1
         self._cache = None
+        self._read_valid_until = None
 
     def stop(self) -> None:
         """Retire queued readers and invalidate the current acquisition."""
         self._stopped = True
         self.invalidate()
+
+    @property
+    def observed_at(self) -> datetime | None:
+        """Return when the current Summary response was accepted."""
+        observed = self._state["last_success_utc"]
+        return observed if isinstance(observed, datetime) else None
+
+    def read_deadline(self) -> datetime | None:
+        """Return the accepted summary cache's original freshness deadline."""
+        return self._read_valid_until
+
+    def fresh_rows(self) -> list[dict[str, Any]]:
+        """Return accepted Summary rows for local publication without a request."""
+        cache = self._get_cache()
+        if (
+            cache is None
+            or self._read_valid_until is None
+            or self._read_valid_until <= dt_util.utcnow()
+        ):
+            return []
+        return cache[1]
+
+    def capture_cooldown(self) -> ReadCooldown | None:
+        return ReadCooldown.active(
+            self._state["backoff_until"], int(str(self._state["failures"]))
+        )
+
+    def restore_cooldown(self, cooldown: ReadCooldown) -> None:
+        """Restore the provider cooldown without restoring the response cache."""
+        self._state.update(
+            available=False,
+            failures=cooldown.failures,
+            backoff_until=cooldown.until,
+            backoff_ends_utc=cooldown.utc_deadline,
+        )
 
     def _backoff_active(self) -> bool:
         backoff_until = self._state.get("backoff_until")
@@ -226,7 +587,9 @@ class SummaryStore:
             self._completion_revision += 1
             self._completion_generation = revision
             summary_list = self._as_list(summary)
+            observed_at: datetime = dt_util.utcnow()
             self._cache = (time.monotonic(), summary_list, self._ttl)
+            self._read_valid_until = observed_at + timedelta(seconds=self._ttl)
             self._state["available"] = True
             self._state["using_stale"] = False
             self._state["failures"] = 0
@@ -235,7 +598,7 @@ class SummaryStore:
             self._state["backoff_until"] = None
             self._state["backoff_ends_utc"] = None
             self._state["last_payload_signature"] = None
-            self._state["last_success_utc"] = dt_util.utcnow()
+            self._state["last_success_utc"] = observed_at
             self._state["last_success_mono"] = time.monotonic()
             return summary_list
 

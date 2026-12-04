@@ -43,6 +43,124 @@ def _clear_hems_inventory_endpoint_family(coord) -> None:
     health.last_error = None
 
 
+@pytest.mark.parametrize(
+    ("gateway", "confirmed"),
+    [
+        ([], True),
+        ([None], False),
+        ([{"device-type": ["IQ_GATEWAY"]}], False),
+        ([{"deviceType": "IQ_GATEWAY"}], True),
+        ([{"deviceType": "IQ_ENERGY_ROUTER", "deviceUid": "router-1"}], True),
+        (
+            [{"device-type": "IQ_ENERGY_ROUTER", "device-uid": 0, "uid": "router-1"}],
+            False,
+        ),
+        ([{"device-type": "IQ_ENERGY_ROUTER", "uid": "___"}], False),
+        ([{"device-type": "IQ_ENERGY_ROUTER", "uid": "router-1"}] * 2, False),
+    ],
+)
+def test_gateway_router_roster_authority(coordinator_factory, gateway, confirmed):
+    coord = coordinator_factory()
+    coord._hems_devices_payload = {"result": {"devices": [{"gateway": gateway}]}}
+    assert coord.inventory_runtime.gateway_router_inventory_ready is confirmed
+
+
+def test_stale_empty_hems_gateway_roster_cannot_authorize_router_pruning(
+    coordinator_factory, monkeypatch
+):
+    coord = coordinator_factory()
+    runtime = coord.inventory_runtime
+    validate = MagicMock(wraps=runtime._validate_gateway_router_inventory)
+    monkeypatch.setattr(runtime, "_validate_gateway_router_inventory", validate)
+    coord._hems_devices_payload = {"data": {"hems-devices": {"gateway": []}}}
+    assert runtime.gateway_router_inventory_ready
+    assert runtime.gateway_router_inventory_ready
+    validate.assert_called_once()
+    coord._hems_devices_using_stale = True
+    assert not runtime.gateway_router_inventory_ready
+    assert not runtime.gateway_router_inventory_ready
+    assert validate.call_count == 2
+
+
+def test_non_router_gateway_member_cannot_hide_router_with_same_uid(
+    coordinator_factory,
+):
+    coord = coordinator_factory()
+    coord._hems_devices_payload = {
+        "result": {
+            "devices": [
+                {
+                    "gateway": [
+                        {"deviceType": "IQ_GATEWAY", "deviceUid": "router-1"},
+                        {"deviceType": "IQ_ENERGY_ROUTER", "deviceUid": "router-1"},
+                    ]
+                }
+            ]
+        }
+    }
+    assert coord.inventory_runtime.gateway_router_inventory_ready
+    coord.discovery_snapshot.remember_gateway_router_identities()
+    (record,) = coord.discovery_snapshot.capture()["gateway_iq_energy_router_records"]
+    assert record["device_uid"] == "router-1"
+    assert record["device_type"] == "IQ_ENERGY_ROUTER"
+
+
+async def test_live_dashboard_gateway_roster_can_confirm_legacy_router(
+    coordinator_factory,
+):
+    coord = coordinator_factory()
+    dashboard = {
+        "result": [
+            {"type": "envoy", "devices": [{"name": "IQ Gateway"}]},
+            {
+                "type": "hemsDevices",
+                "devices": [
+                    {
+                        "gateway": [
+                            {
+                                "device-type": "IQ_ENERGY_ROUTER",
+                                "device-uid": "legacy-router",
+                                "status": "normal",
+                            }
+                        ]
+                    }
+                ],
+            },
+        ],
+    }
+    coord.client.devices_inventory = AsyncMock(return_value=dashboard)
+    await coord.inventory_runtime._async_refresh_devices_inventory(force=True)
+    assert coord.inventory_runtime.gateway_router_inventory_ready
+    (restored,) = coord._restored_gateway_iq_energy_router_records
+    assert restored["device-uid"] == "legacy-router"
+    assert "status" not in restored
+
+    # A claimed dedicated gateway roster still takes precedence when malformed.
+    coord._hems_devices_payload = {"result": {"devices": [{"gateway": []}, None]}}
+    assert not coord.inventory_runtime.gateway_router_inventory_ready
+
+    coord._hems_devices_payload = None
+    for invalid_groups in ([{"gateway": []}, None], None):
+        dashboard["result"][1]["devices"] = invalid_groups
+        await coord.inventory_runtime._async_refresh_devices_inventory(force=True)
+        assert not coord.inventory_runtime.gateway_router_inventory_ready
+        assert coord.discovery_snapshot.capture()[
+            "gateway_iq_energy_router_records"
+        ] == [restored]
+    dashboard["result"][1]["devices"] = [{"gateway": []}]
+    dashboard["result"].append(None)
+    await coord.inventory_runtime._async_refresh_devices_inventory(force=True)
+    assert not coord.inventory_runtime.gateway_router_inventory_ready
+
+    # A router-only reply settles router discovery independently of type buckets.
+    dashboard["result"] = [{"type": "hemsDevices", "devices": [{"gateway": []}]}]
+    await coord.inventory_runtime._async_refresh_devices_inventory(force=True)
+    assert coord.inventory_runtime.gateway_router_inventory_ready
+    assert coord.inventory_view.gateway_iq_energy_router_records() == []
+    assert coord.discovery_snapshot.capture()["gateway_iq_energy_router_records"] == []
+    assert coord.inventory_view.has_type("envoy")
+
+
 def test_inventory_runtime_helper_paths(coordinator_factory) -> None:
     coord = coordinator_factory()
     runtime = coord.inventory_runtime
@@ -86,7 +204,7 @@ def test_inventory_runtime_helper_paths(coordinator_factory) -> None:
     }
     assert runtime._debug_topology_summary(snapshot) == {  # noqa: SLF001
         "inventory_ready": False,
-        "devices_inventory_ready": True,
+        "devices_inventory_ready": False,
         "hems_inventory_ready": False,
         "charger_count": 0,
         "battery_count": 0,

@@ -9,7 +9,7 @@ import json
 import logging
 import re
 from collections.abc import AsyncIterator, Callable, Iterator
-from contextlib import asynccontextmanager, contextmanager
+from contextlib import asynccontextmanager, contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass
 from enum import Enum, auto
@@ -170,6 +170,17 @@ _enlighten_optional_read_semaphore: asyncio.Semaphore | None = None
 
 _enlighten_optional_read: ContextVar[bool] = ContextVar(
     "enphase_ev_enlighten_optional_read", default=False
+)
+
+
+@dataclass(frozen=True, slots=True)
+class _EvseWriteAuthority:
+    authorize: Callable[[], None]
+    readback_current: Callable[[], bool] | None
+
+
+_evse_write_authority: ContextVar[_EvseWriteAuthority | None] = ContextVar(
+    "enphase_ev_write_authority", default=None
 )
 
 
@@ -709,6 +720,17 @@ def _authorization_bearer_token(headers: dict[str, str]) -> str | None:
     return token or None
 
 
+def _is_evse_charger_config_read(method: str, path_or_url: str) -> bool:
+    """Identify the read-only POST form of the charger configuration endpoint."""
+    return method == "POST" and bool(
+        re.fullmatch(
+            r"(?:https?://[^/?#]+)?/service/evse_controller/api/v1/[^/?#]+/"
+            r"ev_chargers/[^/?#]+/ev_charger_config(?:[?#].*)?",
+            path_or_url,
+        )
+    )
+
+
 def _request_failure_debug_family(method: object, path_or_url: object) -> str | None:
     """Return the debug-log label for curated opaque request failures."""
 
@@ -723,6 +745,8 @@ def _request_failure_debug_family(method: object, path_or_url: object) -> str | 
 
     if method_text in {"PUT", "POST"} and "/service/batteryConfig/api/v1/" in target:
         return "BatteryConfig write"
+    if _is_evse_charger_config_read(method_text, target):
+        return "EVSE configuration read"
     if method_text in {"PUT", "POST", "PATCH"} and (
         "/service/evse_controller/" in target
         or "/service/evse_scheduler/api/v1/" in target
@@ -791,14 +815,83 @@ def _get_enlighten_optional_read_semaphore() -> asyncio.Semaphore:
 
 
 @contextmanager
-def enlighten_optional_read_scope() -> Iterator[None]:
-    """Mark browser-host reads in this context as optional background work."""
+def enlighten_optional_read_scope(*, optional: bool = True) -> Iterator[None]:
+    """Select whether reads also use the optional-work concurrency limit."""
 
-    token = _enlighten_optional_read.set(True)
+    token = _enlighten_optional_read.set(optional)
     try:
         yield
     finally:
         _enlighten_optional_read.reset(token)
+
+
+@contextmanager
+def evse_write_dispatch_scope(
+    authorize: Callable[[], None], *, readback_current: Callable[[], bool] | None = None
+) -> Iterator[None]:
+    """Scope the current charger write's checks to its HTTP dispatches."""
+    token = _evse_write_authority.set(_EvseWriteAuthority(authorize, readback_current))
+    try:
+        yield
+    finally:
+        _evse_write_authority.reset(token)
+
+
+def evse_write_authorizer(method: str, endpoint: str) -> Callable[[], None] | None:
+    if _is_evse_charger_config_read(method, endpoint):
+        return None
+    if (
+        (authority := _evse_write_authority.get()) is not None
+        and method in ("POST", "PUT", "PATCH", "DELETE")
+        and endpoint.startswith(
+            (
+                "/service/evse_controller/",
+                "/service/evse_scheduler/",
+                "/service/batteryConfig/api/v1/stormGuard/toggle/",
+                "/service/batteryConfig/api/v1/device/battery/preference/",
+            )
+        )
+    ):
+        return authority.authorize
+    return None
+
+
+@contextmanager
+def evse_write_readback_scope(*, require_capability: bool = True) -> Iterator[None]:
+    """Keep command-specific reads within their charger lifecycle."""
+    readback_current = None
+    if authority := _evse_write_authority.get():
+        readback_current = authority.readback_current
+        if require_capability:
+            authority.authorize()
+        elif readback_current is not None and not readback_current():
+            raise EnlightenReadSuperseded
+    with narrow_read_scope(readback_current) if readback_current else nullcontext():
+        yield
+
+
+def check_evse_write_authority() -> None:
+    """Reject a superseded charger command before preparing its request."""
+    if authority := _evse_write_authority.get():
+        authority.authorize()
+
+
+@contextmanager
+def evse_paired_write_scope(require_companion: Callable[[], None]) -> Iterator[None]:
+    """Check the unchanged companion when sending a scoped paired setting."""
+    authority = _evse_write_authority.get()
+    if authority is None:
+        yield
+        return
+
+    def authorize() -> None:
+        authority.authorize()
+        require_companion()
+
+    with evse_write_dispatch_scope(
+        authorize, readback_current=authority.readback_current
+    ):
+        yield
 
 
 @contextmanager

@@ -2,17 +2,21 @@ from __future__ import annotations
 
 import asyncio
 import time
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, Mock, call
 
 import aiohttp
+from aiohttp import web
+from aiohttp.test_utils import TestServer
 import pytest
 
 from homeassistant.exceptions import ServiceValidationError
 from homeassistant.util import dt as dt_util
 
 from custom_components.enphase_ev.api import SchedulerUnavailable
+from custom_components.enphase_ev.const import AUTH_APP_SETTING, EVSE_STATUS_VALID_UNTIL
 from custom_components.enphase_ev.evse_runtime import (
     EVSE_LOOKUP_CONCURRENCY,
     FAST_TOGGLE_POLL_HOLD_S,
@@ -21,6 +25,9 @@ from custom_components.enphase_ev.evse_runtime import (
     EvseRuntime,
     evse_power_is_actively_charging,
 )
+
+
+from .conftest import confirm_cached_reload_chargers
 
 
 @pytest.fixture(autouse=True)
@@ -462,7 +469,7 @@ async def test_evse_runtime_run_lookup_tasks_handles_empty_input(
 ) -> None:
     runtime = coordinator_factory().evse_runtime
 
-    assert await runtime._run_lookup_tasks({}) == {}  # noqa: SLF001
+    assert await runtime._run_lookup_tasks("test", {}) == {}  # noqa: SLF001
 
 
 @pytest.mark.parametrize(
@@ -506,9 +513,11 @@ async def test_evse_runtime_resolvers_limit_lookup_concurrency(
     runtime = coord.evse_runtime
     current = 0
     peak = 0
+    requested = []
 
     async def _fake_get(sn: str, **_kwargs):
         nonlocal current, peak
+        requested.append(sn)
         current += 1
         peak = max(peak, current)
         await asyncio.sleep(0)
@@ -520,9 +529,13 @@ async def test_evse_runtime_resolvers_limit_lookup_concurrency(
 
     resolver = getattr(runtime, resolver_name)
     serials = [f"EV{i:02d}" for i in range(12)]
-    result = await resolver(serials, **kwargs)
+    result, overlapping = await asyncio.gather(
+        resolver(serials, **kwargs), resolver(serials, **kwargs)
+    )
 
     assert peak == EVSE_LOOKUP_CONCURRENCY
+    assert requested == serials
+    assert overlapping == result
     expected_value = expected(serials[0])
     if resolver_name == "async_resolve_charge_modes":
         assert result[serials[0]] == ChargeModeResolution(
@@ -531,6 +544,100 @@ async def test_evse_runtime_resolvers_limit_lookup_concurrency(
         )
     else:
         assert result[serials[0]] == expected_value
+
+
+async def test_shared_evse_lookup_cancels_only_after_last_waiter(coordinator_factory):
+    coord = coordinator_factory(serials=["EV1"])
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def read_auth(_sn):
+        started.set()
+        await release.wait()
+        return [{"key": AUTH_APP_SETTING, "value": True}]
+
+    coord.client.charger_auth_settings = AsyncMock(side_effect=read_auth)
+    first = asyncio.create_task(coord.evse_runtime.async_resolve_auth_settings(["EV1"]))
+    await started.wait()
+    second = asyncio.create_task(
+        coord.evse_runtime.async_resolve_auth_settings(["EV1"])
+    )
+    await asyncio.sleep(0)
+    first.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await first
+    assert not second.done()
+    second.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await second
+    coord.client.charger_auth_settings.assert_awaited_once_with("EV1")
+
+    release.set()
+    assert await coord.evse_runtime.async_resolve_auth_settings(["EV1"]) == {
+        "EV1": (True, None, True, False)
+    }
+    assert coord.client.charger_auth_settings.await_count == 2
+
+
+async def test_shared_evse_lookup_rechecks_completed_serial_in_slow_batch(
+    coordinator_factory,
+):
+    runtime = coordinator_factory().evse_runtime
+    fast_completed = asyncio.Event()
+    slow_started = asyncio.Event()
+    release_slow = asyncio.Event()
+
+    async def read_fast():
+        fast_completed.set()
+        return "old"
+
+    async def read_slow():
+        slow_started.set()
+        await release_slow.wait()
+        return "slow"
+
+    batch = asyncio.create_task(
+        runtime._run_lookup_tasks("test", {"fast": read_fast, "slow": read_slow})
+    )
+    await fast_completed.wait()
+    await slow_started.wait()
+    try:
+        assert await runtime._run_lookup_tasks(
+            "test", {"fast": AsyncMock(return_value="new")}
+        ) == {"fast": "new"}
+    finally:
+        release_slow.set()
+        assert await batch == {"fast": "old", "slow": "slow"}
+
+
+async def test_authoritative_pruning_cancels_only_removed_charger_reads(
+    coordinator_factory,
+):
+    coord = coordinator_factory(serials=["EV1", "EV2"])
+    coord._devices_inventory_ready = True
+    runtime = coord.evse_runtime
+    all_started = asyncio.Event()
+    release = asyncio.Event()
+    requested = set()
+
+    async def read_auth(serial):
+        requested.add(serial)
+        if len(requested) == 2:
+            all_started.set()
+        await release.wait()
+        return [{"key": AUTH_APP_SETTING, "value": True}]
+
+    coord.client.charger_auth_settings = AsyncMock(side_effect=read_auth)
+    reading = asyncio.create_task(runtime.async_resolve_auth_settings(["EV1", "EV2"]))
+    try:
+        await asyncio.wait_for(all_started.wait(), timeout=1)
+        runtime.prune_serial_runtime_state(["EV2"])
+    finally:
+        release.set()
+        result = await reading
+
+    assert result == {"EV2": (True, None, True, False)}
+    assert runtime.resolve_cached_auth_settings(["EV1", "EV2"]) == result
 
 
 @pytest.mark.asyncio
@@ -1491,3 +1598,1025 @@ async def test_pending_charge_mode_refresh_reads_scheduler_despite_embedded_mode
     coord.client.charge_mode.assert_awaited_once_with("EV1")
     assert result["EV1"]["charge_mode_pref"] == "SCHEDULED_CHARGING"
     assert not runtime.snapshot.pending_charge_modes
+
+
+@pytest.mark.parametrize("offset_seconds", [None, -30, 0])
+def test_lifetime_counter_with_unproven_clock_retains_restored_power(
+    coordinator_factory, offset_seconds
+):
+    from datetime import timedelta
+    from homeassistant.util import dt as dt_util
+    from custom_components.enphase_ev.const import (
+        EVSE_LIVE_POWER,
+        EVSE_POWER_VALID_UNTIL,
+        EVSE_RESTORED_POWER_UNTIL,
+    )
+    from custom_components.enphase_ev.evse_power import EvseLifetimeObservation
+
+    coord = coordinator_factory()
+    serial = coord.iter_serials()[0]
+    sampled_at = dt_util.utcnow()
+    deadline = sampled_at + timedelta(minutes=2)
+    previous = {
+        "actual_charging": True,
+        "lifetime_kwh": 40.0,
+        "derived_last_lifetime_kwh": 40.0,
+        "derived_last_energy_ts": sampled_at.timestamp(),
+        "derived_last_sample_ts": sampled_at.timestamp(),
+        "derived_sampled_at_utc": sampled_at.isoformat(),
+        "derived_power_w": 5400,
+        "derived_power_method": "lifetime_energy_window",
+        EVSE_RESTORED_POWER_UNTIL: deadline,
+        EVSE_POWER_VALID_UNTIL: deadline,
+    }
+    coord.evse_runtime.restore_power_baseline({serial: previous})
+    payload = {
+        "lifetime_kwh": 40.2,
+        "actual_charging": True,
+        "sampled_at_ts": (sampled_at + timedelta(seconds=60)).timestamp(),
+    }
+    new_sample = (
+        sampled_at + timedelta(seconds=offset_seconds)
+        if offset_seconds is not None
+        else None
+    )
+    coord.evse_runtime.apply_power_observation(
+        serial,
+        payload,
+        previous,
+        has_live_charging_state=True,
+        lifetime=EvseLifetimeObservation(
+            new_sample, sampled_at + timedelta(minutes=10)
+        ),
+    )
+
+    assert payload["lifetime_kwh"] == 40.2
+    assert payload["derived_power_w"] == 5400
+    assert payload["derived_last_energy_ts"] == sampled_at.timestamp()
+    assert payload["derived_last_sample_ts"] == sampled_at.timestamp()
+    assert payload[EVSE_RESTORED_POWER_UNTIL] == deadline
+    assert EVSE_LIVE_POWER not in payload
+
+
+async def test_reload_settings_writes_enable_after_their_own_readbacks(
+    coordinator_factory,
+):
+    import time
+    from custom_components.enphase_ev.const import DEFAULT_CHARGE_LEVEL_SETTING
+    from custom_components.enphase_ev.switch import GreenBatterySwitch
+
+    coord = coordinator_factory()
+    serial = coord.iter_serials()[0]
+    coord.cached_reload = True
+    confirm_cached_reload_chargers(coord, serial)
+    coord.async_request_refresh = AsyncMock()
+    coord.client.set_app_authentication = AsyncMock()
+    coord.client.set_default_charge_level = AsyncMock(return_value={})
+    coord.client.set_green_battery_setting = AsyncMock()
+
+    runtime = coord.evse_runtime
+    now = time.monotonic()
+    runtime.state._auth_settings_cache[serial] = (False, None, True, False, now)
+    runtime.state._charger_config_cache[serial] = (
+        {DEFAULT_CHARGE_LEVEL_SETTING: 12},
+        now,
+    )
+    runtime.state._green_battery_cache[serial] = (False, True, now)
+    assert GreenBatterySwitch(coord, serial).available
+
+    await runtime.async_set_app_authentication(serial, enabled=True)
+    await runtime.async_set_default_charge_level(serial, 16)
+    await runtime.async_set_green_battery_setting(serial, enabled=True)
+    coord.client.set_app_authentication.assert_awaited_once_with(serial, enabled=True)
+    coord.client.set_default_charge_level.assert_awaited_once_with(serial, 16)
+    coord.client.set_green_battery_setting.assert_awaited_once_with(
+        serial, enabled=True
+    )
+
+
+@pytest.mark.parametrize("status_has_timestamp", [False, True])
+def test_live_idle_without_meter_sample_supersedes_restored_nonzero_power(
+    coordinator_factory, status_has_timestamp
+):
+    from datetime import timedelta
+    from homeassistant.util import dt as dt_util
+    from custom_components.enphase_ev.const import (
+        EVSE_LIVE_POWER,
+        EVSE_RESTORED_POWER_UNTIL,
+    )
+
+    coord = coordinator_factory()
+    serial = coord.iter_serials()[0]
+    stamp = dt_util.utcnow()
+    expiry = stamp + timedelta(minutes=1)
+    previous = {
+        "actual_charging": True,
+        "derived_last_lifetime_kwh": 40.0,
+        "derived_last_energy_ts": stamp.timestamp(),
+        "derived_power_w": 5400,
+        "derived_power_method": "lifetime_energy_window",
+        EVSE_RESTORED_POWER_UNTIL: expiry,
+    }
+    coord.evse_runtime.restore_power_baseline({serial: previous})
+    payload = {"actual_charging": False}
+    if status_has_timestamp:
+        payload["sampled_at_ts"] = (stamp + timedelta(seconds=30)).timestamp()
+    coord.evse_runtime.apply_power_observation(
+        serial,
+        payload,
+        previous,
+        has_live_charging_state=True,
+        lifetime=None,
+        status_until=expiry,
+    )
+    assert payload["derived_power_w"] == 0
+    assert payload["derived_power_method"] == "idle"
+    assert payload["derived_last_energy_ts"] == stamp.timestamp()
+    assert EVSE_RESTORED_POWER_UNTIL not in payload
+    assert EVSE_LIVE_POWER in payload
+
+
+def test_uncorroborated_status_preserves_restored_observed_idle(coordinator_factory):
+    from datetime import timedelta
+    from homeassistant.util import dt as dt_util
+    from custom_components.enphase_ev.const import (
+        EVSE_LIVE_POWER,
+        EVSE_OBSERVED_IDLE,
+        EVSE_RESTORED_POWER_UNTIL,
+    )
+
+    coord = coordinator_factory()
+    serial = coord.iter_serials()[0]
+    expiry = dt_util.utcnow() + timedelta(minutes=1)
+    previous = {
+        "derived_power_w": 0,
+        "derived_power_method": "idle",
+        EVSE_OBSERVED_IDLE: True,
+        EVSE_RESTORED_POWER_UNTIL: expiry,
+    }
+    coord.evse_runtime.restore_power_baseline({serial: previous})
+    payload = {}
+    coord.evse_runtime.apply_power_observation(
+        serial, payload, previous, has_live_charging_state=False, lifetime=None
+    )
+    assert payload[EVSE_RESTORED_POWER_UNTIL] == expiry
+    assert payload[EVSE_OBSERVED_IDLE] is True
+    assert EVSE_LIVE_POWER not in payload
+
+
+async def test_reload_auto_resume_does_not_cache_a_level_it_did_not_send(
+    coordinator_factory, monkeypatch
+):
+    coord = coordinator_factory()
+    serial = coord.iter_serials()[0]
+    coord.begin_cached_reload(None)
+    confirm_cached_reload_chargers(coord, serial)
+
+    async def read_capability_during_start(*args, **kwargs):
+        coord.data[serial].update(charging_amps_supported=True, charging_level=12)
+        return {"status": "not_ready"}
+
+    start = AsyncMock(side_effect=read_capability_during_start)
+    monkeypatch.setattr(coord.client, "start_charging", start)
+    await coord.evse_runtime.async_auto_resume(serial, {"plugged": True})
+    assert start.await_args.kwargs["include_level"] is False
+    assert start.await_args.kwargs["strict_preference"] is True
+    assert serial not in coord.last_set_amps
+    assert coord.pick_start_amps(serial) == 12
+
+
+async def test_unconfirmed_amp_start_does_not_supersede_an_in_flight_stop(
+    coordinator_factory, monkeypatch
+):
+    coord = coordinator_factory()
+    serial = coord.iter_serials()[0]
+    coord.begin_cached_reload(None)
+    confirm_cached_reload_chargers(coord, serial)
+    coord.set_desired_charging(serial, True)
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def stop(_serial, *, on_dispatch):
+        on_dispatch()
+        entered.set()
+        await release.wait()
+        return {"status": "ok"}
+
+    start = AsyncMock()
+    monkeypatch.setattr(coord.client, "stop_charging", stop)
+    monkeypatch.setattr(coord.client, "start_charging", start)
+    monkeypatch.setattr(coord, "async_start_streaming", AsyncMock())
+    monkeypatch.setattr(coord, "async_request_refresh", AsyncMock())
+    stopping = asyncio.create_task(coord.async_stop_charging(serial))
+    try:
+        await asyncio.wait_for(entered.wait(), timeout=1)
+        token = coord.charging_command_token(serial)
+        with pytest.raises(ServiceValidationError):
+            await coord.async_start_charging(serial, requested_amps=32)
+        assert coord.charging_command_token(serial) is token
+    finally:
+        release.set()
+        assert await stopping == {"status": "ok"}
+    start.assert_not_called()
+    assert coord.get_desired_charging(serial) is False
+
+
+async def test_queued_start_rechecks_status_after_command_lock(
+    coordinator_factory, monkeypatch
+):
+    coord = coordinator_factory()
+    serial = coord.iter_serials()[0]
+    coord.begin_cached_reload(None)
+    confirm_cached_reload_chargers(coord, serial)
+    start = AsyncMock()
+    monkeypatch.setattr(coord.client, "start_charging", start)
+    token = coord.charging_command_token(serial)
+
+    async with coord.evse_runtime._charging_command_lock(serial):
+        queued = asyncio.create_task(
+            coord.async_start_charging(serial, allow_unplugged=True)
+        )
+        await asyncio.sleep(0)
+        assert coord.charging_command_token(serial) is not token
+        assert not queued.done()
+        coord.evse_status_health.available = False
+
+    with pytest.raises(ServiceValidationError):
+        await queued
+    start.assert_not_called()
+
+
+async def test_start_fallback_rechecks_status_before_retry(
+    coordinator_factory, monkeypatch
+):
+    coord = coordinator_factory()
+    serial = coord.iter_serials()[0]
+
+    async def reject_level(*args, **kwargs):
+        coord.evse_status_health.available = False
+        raise _client_response_error(500, message="invalid charge level")
+
+    start = AsyncMock(side_effect=reject_level)
+    monkeypatch.setattr(coord.client, "start_charging", start)
+    with pytest.raises(ServiceValidationError):
+        await coord.evse_runtime.async_issue_start_charging(
+            serial, 16, ChargeModeStartPreferences(include_level=True)
+        )
+    start.assert_awaited_once()
+
+
+async def test_explicit_start_amps_require_capability_at_the_dispatch_boundary(
+    coordinator_factory, monkeypatch
+):
+    coord = coordinator_factory()
+    serial = coord.iter_serials()[0]
+    coord.begin_cached_reload(None)
+    start = AsyncMock()
+    monkeypatch.setattr(coord.client, "start_charging", start)
+
+    with pytest.raises(ServiceValidationError):
+        await coord.evse_runtime.async_issue_start_charging(
+            serial,
+            16,
+            ChargeModeStartPreferences(include_level=True),
+            requested_amps=16,
+        )
+    start.assert_not_awaited()
+
+
+@asynccontextmanager
+async def _serve_guarded_charger_requests(coord, monkeypatch, respond):
+    from custom_components.enphase_ev.api_client import battery_surface, evse_surface
+    from custom_components.enphase_ev.api_client.common import guarded_write_trace
+
+    app = web.Application()
+    app.router.add_route("*", "/{path:.*}", respond)
+    async with (
+        TestServer(app) as server,
+        aiohttp.ClientSession(trace_configs=[guarded_write_trace()]) as session,
+    ):
+        with monkeypatch.context() as patch:
+            patch.setattr(
+                evse_surface, "BASE_URL", str(server.make_url("/")).rstrip("/")
+            )
+            patch.setattr(battery_surface, "BASE_URL", evse_surface.BASE_URL)
+            patch.setattr(coord.client, "_guarded_read_session", session)
+            patch.setattr(coord.client, "_s", session)
+            yield
+
+
+@pytest.mark.parametrize(
+    "revoked",
+    ["status", "status_expiry", "amp_capability", "command", "runtime", "auth_replay"],
+)
+@pytest.mark.usefixtures("loopback_sockets")
+async def test_reload_start_transport_rechecks_authority_for_each_variant(
+    coordinator_factory, monkeypatch, revoked
+):
+    coord = coordinator_factory()
+    serial = coord.iter_serials()[0]
+    coord.begin_cached_reload(None)
+    confirm_cached_reload_chargers(coord, serial)
+    coord.data[serial]["charging_amps_supported"] = True
+
+    requests = []
+
+    async def reject_variant(request):
+        requests.append(await request.json())
+        if revoked == "status":
+            coord.evse_status_health.available = False
+        elif revoked == "status_expiry":
+            coord.data[serial][EVSE_STATUS_VALID_UNTIL] = dt_util.utcnow()
+        elif revoked == "amp_capability":
+            coord.data[serial]["charging_amps_supported"] = False
+        elif revoked == "command":
+            coord.evse_runtime._begin_charging_command(serial)
+        elif revoked == "runtime":
+            coord.mark_runtime_stopped()
+        return web.json_response({}, status=401 if revoked == "auth_replay" else 405)
+
+    async def reauthenticate():
+        coord.evse_status_health.available = False
+        return True
+
+    refresh_auth = AsyncMock(side_effect=reauthenticate)
+    monkeypatch.setattr(coord.client, "_reauth_cb", refresh_auth)
+    async with _serve_guarded_charger_requests(coord, monkeypatch, reject_variant):
+        if revoked in ("command", "runtime"):
+            assert await coord.async_start_charging(serial, allow_unplugged=True) == {
+                "status": "superseded"
+            }
+        else:
+            with pytest.raises(ServiceValidationError):
+                await coord.async_start_charging(serial, allow_unplugged=True)
+    assert requests == [{"chargingLevel": 32, "connectorId": 1}]
+    assert refresh_auth.await_count == int(revoked == "auth_replay")
+
+
+@pytest.mark.parametrize("include_level", [False, True])
+@pytest.mark.usefixtures("loopback_sockets")
+async def test_reload_start_records_amps_only_for_an_accepted_level_variant(
+    coordinator_factory, monkeypatch, include_level
+):
+    coord = coordinator_factory()
+    serial = coord.iter_serials()[0]
+    coord.begin_cached_reload(None)
+    confirm_cached_reload_chargers(coord, serial)
+    coord.data[serial].update(
+        charging_amps_supported=True,
+        charge_mode_pref="MANUAL_CHARGING" if include_level else "SMART_CHARGING",
+    )
+    requests = []
+
+    async def start(request):
+        requests.append(await request.json() if request.can_read_body else {})
+        return web.json_response({"status": "ok"})
+
+    monkeypatch.setattr(coord, "async_start_streaming", AsyncMock())
+    monkeypatch.setattr(coord, "async_request_refresh", AsyncMock())
+    async with _serve_guarded_charger_requests(coord, monkeypatch, start):
+        assert await coord.async_start_charging(serial, allow_unplugged=True) == {
+            "status": "ok"
+        }
+    assert len(requests) == 1
+    assert ("chargingLevel" in requests[0]) is include_level
+    assert (serial in coord.last_set_amps) is include_level
+
+
+@pytest.mark.parametrize(
+    "state", ["outage", "retired", "expired", "expired_before_stop"]
+)
+@pytest.mark.usefixtures("loopback_sockets")
+async def test_reload_stop_checks_target_authority_on_retry(
+    coordinator_factory, monkeypatch, state
+):
+    from datetime import timedelta
+
+    from homeassistant.util import dt as dt_util
+    from custom_components.enphase_ev.const import EVSE_STATUS_VALID_UNTIL
+
+    coord = coordinator_factory()
+    serial = coord.iter_serials()[0]
+    coord.begin_cached_reload(None)
+    confirm_cached_reload_chargers(coord, serial)
+    coord._devices_inventory_ready = True
+    requests = []
+
+    def expire_status():
+        coord.data[serial][EVSE_STATUS_VALID_UNTIL] = dt_util.utcnow() - timedelta(
+            seconds=1
+        )
+
+    async def stop(request):
+        requests.append(request.method)
+        if len(requests) == 1:
+            if state == "retired":
+                coord.evse_runtime.prune_serial_runtime_state(())
+            elif state == "expired":
+                expire_status()
+            else:
+                coord.evse_status_health.available = False
+            return web.json_response({}, status=405)
+        return web.json_response({"status": "ok"})
+
+    monkeypatch.setattr(coord, "async_start_streaming", AsyncMock())
+    monkeypatch.setattr(coord, "async_request_refresh", AsyncMock())
+    async with _serve_guarded_charger_requests(coord, monkeypatch, stop):
+        if state.startswith("expired"):
+            if state == "expired_before_stop":
+                expire_status()
+            with pytest.raises(ServiceValidationError) as unavailable:
+                await coord.async_stop_charging(serial)
+            assert unavailable.value.translation_key == "charger_status_unavailable"
+        else:
+            result = await coord.async_stop_charging(serial)
+            assert result == {"status": "ok" if state == "outage" else "superseded"}
+    expected = ["PUT", "POST"] if state == "outage" else ["PUT"]
+    assert requests == ([] if state == "expired_before_stop" else expected)
+
+
+@pytest.mark.parametrize("control", ["app_auth", "default_level"])
+@pytest.mark.parametrize("revoked", ["charger", "capability"])
+@pytest.mark.usefixtures("loopback_sockets")
+async def test_reload_config_write_rechecks_capability_on_auth_replay(
+    coordinator_factory, monkeypatch, control, revoked
+):
+    from custom_components.enphase_ev.const import DEFAULT_CHARGE_LEVEL_SETTING
+
+    coord = coordinator_factory()
+    serial = coord.iter_serials()[0]
+    coord.begin_cached_reload(None)
+    confirm_cached_reload_chargers(coord, serial)
+    runtime = coord.evse_runtime
+    now = time.monotonic()
+    runtime.state._auth_settings_cache[serial] = (False, None, True, False, now)
+    runtime.state._charger_config_cache[serial] = (
+        {DEFAULT_CHARGE_LEVEL_SETTING: 12},
+        now,
+    )
+    sent = []
+
+    async def reauthenticate():
+        if revoked == "charger":
+            coord.evse_runtime.confirm_reload_status(())
+        elif control == "app_auth":
+            runtime.state._auth_settings_cache.clear()
+        else:
+            runtime.state._charger_config_cache.clear()
+        return True
+
+    async def reject(request):
+        sent.append(await request.json())
+        return web.json_response({}, status=401)
+
+    monkeypatch.setattr(coord.client, "_reauth_cb", reauthenticate)
+    async with _serve_guarded_charger_requests(coord, monkeypatch, reject):
+        with pytest.raises(ServiceValidationError):
+            if control == "app_auth":
+                await runtime.async_set_app_authentication(serial, enabled=True)
+            else:
+                await runtime.async_set_default_charge_level(serial, 16)
+    expected = (
+        {"key": "sessionAuthentication", "value": "enabled"}
+        if control == "app_auth"
+        else {"key": DEFAULT_CHARGE_LEVEL_SETTING, "value": 16}
+    )
+    assert sent == [[expected]]
+
+
+@pytest.mark.parametrize("fallback", [False, True])
+@pytest.mark.usefixtures("loopback_sockets")
+async def test_stale_write_scope_does_not_block_charger_config_reads(
+    coordinator_factory, monkeypatch, fallback
+):
+    from custom_components.enphase_ev.api_client.common import evse_write_dispatch_scope
+    from custom_components.enphase_ev.const import DEFAULT_CHARGE_LEVEL_SETTING
+
+    coord = coordinator_factory()
+    target = coord.iter_serials()[0]
+    other = "OTHER-CHARGER"
+    requests = []
+
+    def deny_stale_write():
+        raise ServiceValidationError("Status expired")
+
+    async def read_config(request):
+        requests.append((request.method, request.path))
+        if fallback and len(requests) == 1:
+            return web.json_response({}, status=403)
+        return web.json_response(
+            {"data": [{"key": DEFAULT_CHARGE_LEVEL_SETTING, "value": 16}]}
+        )
+
+    monkeypatch.setattr(
+        coord.client,
+        "_control_request_headers",
+        lambda headers: {**headers(), "Authorization": "Bearer synthetic"},
+    )
+    async with _serve_guarded_charger_requests(coord, monkeypatch, read_config):
+        with evse_write_dispatch_scope(deny_stale_write):
+            assert await coord.client.charger_config(
+                other, [DEFAULT_CHARGE_LEVEL_SETTING]
+            ) == [{"key": DEFAULT_CHARGE_LEVEL_SETTING, "value": 16}]
+            with pytest.raises(ServiceValidationError, match="Status expired"):
+                await coord.client.set_default_charge_level(target, 16)
+    assert len(requests) == 1 + fallback
+    assert all(
+        method == "POST" and path.endswith(f"/{other}/ev_charger_config")
+        for method, path in requests
+    )
+
+
+@pytest.mark.usefixtures("loopback_sockets")
+async def test_reload_charge_mode_write_rechecks_status_after_preference_read(
+    coordinator_factory, monkeypatch
+):
+    coord = coordinator_factory()
+    serial = coord.iter_serials()[0]
+    coord.begin_cached_reload(None)
+    confirm_cached_reload_chargers(coord, serial)
+    runtime = coord.evse_runtime
+    runtime.set_charge_mode_cache(serial, "MANUAL_CHARGING")
+    methods = []
+
+    async def preference(request):
+        methods.append(request.method)
+        coord.evse_runtime.confirm_reload_status(())
+        return web.json_response(
+            {
+                "data": {
+                    "modes": {
+                        "manualCharging": {
+                            "chargingMode": "MANUAL_CHARGING",
+                            "enabled": True,
+                        },
+                    }
+                }
+            }
+        )
+
+    async with _serve_guarded_charger_requests(coord, monkeypatch, preference):
+        with pytest.raises(ServiceValidationError):
+            await runtime.async_set_charge_mode(serial, "SCHEDULED_CHARGING")
+    assert methods == ["GET"]
+
+
+@pytest.mark.usefixtures("loopback_sockets")
+async def test_reload_charge_mode_readback_stops_after_runtime_retires(
+    coordinator_factory, monkeypatch
+):
+    from custom_components.enphase_ev.api_client import evse_surface
+
+    coord = coordinator_factory()
+    serial = coord.iter_serials()[0]
+    coord.begin_cached_reload(None)
+    confirm_cached_reload_chargers(coord, serial)
+    runtime = coord.evse_runtime
+    runtime.set_charge_mode_cache(serial, "MANUAL_CHARGING")
+    methods = []
+
+    async def preference(request):
+        methods.append(request.method)
+        if request.method == "PUT":
+            return web.json_response({}, status=400)
+        return web.json_response(
+            {
+                "data": {
+                    "modes": {
+                        "manualCharging": {
+                            "chargingMode": "MANUAL_CHARGING",
+                            "enabled": True,
+                        },
+                    }
+                }
+            }
+        )
+
+    async def retire_during_delay(_seconds):
+        coord.mark_runtime_stopped()
+
+    monkeypatch.setattr(
+        evse_surface,
+        "asyncio",
+        SimpleNamespace(**(vars(asyncio) | {"sleep": retire_during_delay})),
+    )
+    async with _serve_guarded_charger_requests(coord, monkeypatch, preference):
+        with pytest.raises(ServiceValidationError):
+            await runtime.async_set_charge_mode(
+                serial, "SCHEDULED_CHARGING", previous_mode="MANUAL_CHARGING"
+            )
+    assert methods == ["PUT", "GET"]
+
+
+@pytest.mark.parametrize("failed", [False, True])
+async def test_charge_mode_response_does_not_schedule_reads_after_retirement(
+    coordinator_factory, monkeypatch, failed
+):
+    coord = coordinator_factory()
+    serial = coord.iter_serials()[0]
+    refresh = AsyncMock()
+    cooldown = Mock()
+
+    async def set_mode(*_args, **_kwargs):
+        coord.mark_runtime_stopped()
+        if failed:
+            raise SchedulerUnavailable("down")
+
+    monkeypatch.setattr(coord.client, "set_charge_mode", set_mode)
+    monkeypatch.setattr(coord, "async_request_refresh", refresh)
+    monkeypatch.setattr(coord, "note_scheduler_unavailable", cooldown)
+    write = coord.evse_runtime.async_set_charge_mode(serial, "SCHEDULED_CHARGING")
+    if failed:
+        with pytest.raises(SchedulerUnavailable):
+            await write
+    else:
+        await write
+    cooldown.assert_not_called()
+    refresh.assert_not_awaited()
+
+
+@pytest.mark.usefixtures("loopback_sockets")
+async def test_reload_ocpp_trigger_rechecks_charger_authority_on_replay(
+    coordinator_factory, monkeypatch
+):
+    coord = coordinator_factory()
+    serial = coord.iter_serials()[0]
+    coord.begin_cached_reload(None)
+    confirm_cached_reload_chargers(coord, serial)
+    messages = []
+
+    async def reauthenticate():
+        coord.evse_runtime.confirm_reload_status(())
+        return True
+
+    async def trigger(request):
+        messages.append(await request.json())
+        return web.json_response({}, status=401)
+
+    monkeypatch.setattr(coord.client, "_reauth_cb", reauthenticate)
+    async with _serve_guarded_charger_requests(coord, monkeypatch, trigger):
+        coord.evse_status_health.available = False
+        with pytest.raises(ServiceValidationError):
+            await coord.async_trigger_ocpp_message(serial, "StatusNotification")
+        assert not messages
+        coord.evse_status_health.available = True
+        with pytest.raises(ServiceValidationError):
+            await coord.async_trigger_ocpp_message(serial, "StatusNotification")
+    assert messages == [{"requestedMessage": "StatusNotification"}]
+
+
+@pytest.mark.usefixtures("loopback_sockets")
+async def test_ocpp_acknowledgement_survives_retirement_without_refresh(
+    coordinator_factory, monkeypatch
+):
+    coord = coordinator_factory()
+    serial = coord.iter_serials()[0]
+    coord.begin_cached_reload(None)
+    confirm_cached_reload_chargers(coord, serial)
+    refreshed = AsyncMock()
+    monkeypatch.setattr(coord, "async_request_refresh", refreshed)
+
+    async def trigger(_request):
+        coord.mark_runtime_stopped()
+        return web.json_response({"status": "accepted"})
+
+    async with _serve_guarded_charger_requests(coord, monkeypatch, trigger):
+        assert await coord.async_trigger_ocpp_message(serial, "StatusNotification") == {
+            "status": "accepted"
+        }
+    refreshed.assert_not_awaited()
+
+
+@pytest.mark.parametrize("command", ["start", "stop"])
+@pytest.mark.usefixtures("loopback_sockets")
+async def test_charging_acknowledgement_survives_retirement_without_followups(
+    coordinator_factory, monkeypatch, command
+):
+    coord = coordinator_factory()
+    serial = coord.iter_serials()[0]
+    coord.begin_cached_reload(None)
+    confirm_cached_reload_chargers(coord, serial)
+    stream, refresh, desired = AsyncMock(), AsyncMock(), Mock()
+    monkeypatch.setattr(coord, "async_start_streaming", stream)
+    monkeypatch.setattr(coord, "async_request_refresh", refresh)
+    monkeypatch.setattr(coord, "set_desired_charging", desired)
+
+    async def acknowledge(_request):
+        coord.mark_runtime_stopped()
+        return web.json_response({"status": "accepted"})
+
+    async with _serve_guarded_charger_requests(coord, monkeypatch, acknowledge):
+        result = await getattr(coord, f"async_{command}_charging")(
+            serial, allow_unplugged=True
+        )
+    assert result == {"status": "accepted"}
+    stream.assert_not_awaited()
+    refresh.assert_not_awaited()
+    desired.assert_not_called()
+    assert serial not in coord.last_set_amps
+
+
+@pytest.mark.usefixtures("loopback_sockets")
+async def test_reload_schedule_write_cannot_replay_after_schedule_sync_stops(
+    coordinator_factory, monkeypatch
+):
+    coord = coordinator_factory()
+    serial = coord.iter_serials()[0]
+    coord.begin_cached_reload(None)
+    confirm_cached_reload_chargers(coord, serial)
+    sync = coord.schedule_sync
+    from datetime import timedelta
+
+    sync._schedule_confirmed_until[serial] = dt_util.utcnow() + timedelta(minutes=5)
+    sync._slot_cache[serial] = {"first": {"id": "first", "enabled": True}}
+    methods = []
+
+    async def reauthenticate():
+        await sync.async_stop()
+        return True
+
+    async def reject(request):
+        methods.append(request.method)
+        return web.json_response({}, status=401)
+
+    monkeypatch.setattr(coord.client, "_reauth_cb", reauthenticate)
+    async with _serve_guarded_charger_requests(coord, monkeypatch, reject):
+        assert not await sync.async_set_slot_enabled(serial, "first", False)
+    assert methods == ["PATCH"]
+
+
+@pytest.mark.parametrize(
+    ("control", "revoked"),
+    [
+        ("storm_guard", "charger"),
+        ("storm_guard", "companion"),
+        ("storm_guard", "site"),
+        ("storm_guard", None),
+        ("green_battery", "charger"),
+        ("green_battery", "site"),
+        ("green_battery", "companion"),
+        ("green_battery", None),
+    ],
+)
+@pytest.mark.usefixtures("loopback_sockets")
+async def test_reload_battery_backed_charger_write_checks_status_after_xsrf_setup(
+    coordinator_factory, monkeypatch, control, revoked
+):
+    coord = coordinator_factory()
+    serial = coord.iter_serials()[0]
+    coord.begin_cached_reload(None)
+    confirm_cached_reload_chargers(coord, serial)
+    coord._battery_user_is_owner = True
+    coord._storm_guard_state = "enabled"
+    coord._storm_evse_enabled = False
+    coord.battery_runtime.ev_preferences.seen = True
+    methods = []
+    monkeypatch.setattr(coord, "async_refresh_storm_guard_profile", AsyncMock())
+    monkeypatch.setattr(
+        coord.battery_runtime,
+        "async_ensure_battery_write_access_confirmed",
+        AsyncMock(),
+    )
+    monkeypatch.setattr(
+        coord.client,
+        "battery_settings_details",
+        AsyncMock(
+            side_effect=lambda: {
+                "data": {
+                    "devices": {
+                        "iqEvse": {
+                            "useBatteryForEVSE": bool(methods),
+                            "batteryLimit": 90,
+                            "minBatteryLimit": 10,
+                        }
+                    }
+                }
+            }
+        ),
+    )
+
+    async def prepare_xsrf(*args, **kwargs):
+        if revoked == "charger":
+            coord.evse_runtime.confirm_reload_status(())
+        elif revoked == "site" and control == "storm_guard":
+            coord._battery_user_is_owner = False
+        elif revoked == "site":
+            coord.battery_runtime.ev_preferences.observe_site_capabilities(
+                {"isUseBatteryForEVSESupported": False}
+            )
+        elif revoked == "companion" and control == "storm_guard":
+            coord._storm_guard_state = "disabled"
+        elif revoked == "companion":
+            coord.battery_runtime.ev_preferences.observe(
+                {
+                    "data": {
+                        "devices": {
+                            "iqEvse": {
+                                "useBatteryForEVSE": False,
+                                "batteryLimit": 75,
+                                "minBatteryLimit": 10,
+                            }
+                        }
+                    }
+                }
+            )
+
+    async def write():
+        if control == "storm_guard":
+            await coord.async_set_storm_evse_enabled(True, serial=serial)
+        else:
+            await coord.evse_runtime.async_set_green_battery_setting(
+                serial, enabled=True
+            )
+
+    async def accept(request):
+        methods.append(request.method)
+        return web.json_response(
+            {"type": "iqevse-battery-preference", "data": {"message": "success"}}
+        )
+
+    xsrf = AsyncMock(side_effect=prepare_xsrf)
+    monkeypatch.setattr(coord.client, "_acquire_xsrf_token", xsrf)
+    async with _serve_guarded_charger_requests(coord, monkeypatch, accept):
+        if revoked is None:
+            await write()
+            assert methods == ["PUT"]
+            xsrf.assert_awaited_once()
+            return
+        with pytest.raises(ServiceValidationError) as error:
+            await write()
+    assert (
+        error.value.translation_key
+        == {
+            ("storm_guard", "charger"): "charger_status_unavailable",
+            ("storm_guard", "companion"): "storm_guard_settings_unavailable",
+            ("storm_guard", "site"): "storm_guard_update_not_permitted",
+            ("green_battery", "charger"): "charger_status_unavailable",
+            ("green_battery", "site"): "battery_settings_updates_unavailable",
+            ("green_battery", "companion"): "ev_battery_update_unconfirmed",
+        }[(control, revoked)]
+    )
+    xsrf.assert_awaited_once()
+    assert not methods
+
+
+async def test_cached_reload_storm_evse_requires_feature_readback(
+    coordinator_factory, monkeypatch
+):
+    coord = coordinator_factory()
+    serial = coord.iter_serials()[0]
+    coord.begin_cached_reload(None)
+    confirm_cached_reload_chargers(coord, serial)
+    coord._battery_user_is_owner = True
+    coord._storm_guard_state = "enabled"
+    monkeypatch.setattr(coord, "async_refresh_storm_guard_profile", AsyncMock())
+    write = AsyncMock()
+    monkeypatch.setattr(coord.client, "set_storm_guard", write)
+
+    with pytest.raises(ServiceValidationError) as error:
+        await coord.async_set_storm_evse_enabled(True, serial=serial)
+    assert error.value.translation_key == "storm_guard_settings_unavailable"
+    write.assert_not_awaited()
+
+
+async def test_green_battery_rechecks_lifecycle_before_queued_permission_read(
+    coordinator_factory, monkeypatch
+):
+    coord = coordinator_factory()
+    serial = coord.iter_serials()[0]
+    coord.begin_cached_reload(None)
+    confirm_cached_reload_chargers(coord, serial)
+    preferences = coord.battery_runtime.ev_preferences
+    preferences.seen = True
+    site_settings = AsyncMock()
+    monkeypatch.setattr(coord.client, "battery_site_settings", site_settings)
+
+    async with preferences._lock:
+        pending = asyncio.create_task(
+            coord.evse_runtime.async_set_green_battery_setting(serial, enabled=True)
+        )
+        await asyncio.sleep(0)
+        assert not pending.done()
+        coord.mark_runtime_stopped()
+
+    with pytest.raises(ServiceValidationError) as error:
+        await pending
+    assert error.value.translation_key == "charger_status_unavailable"
+    site_settings.assert_not_awaited()
+
+
+@pytest.mark.usefixtures("loopback_sockets")
+async def test_storm_evse_ignores_permission_response_after_retirement(
+    coordinator_factory, monkeypatch
+):
+    coord = coordinator_factory()
+    serial = coord.iter_serials()[0]
+    coord.begin_cached_reload(None)
+    confirm_cached_reload_chargers(coord, serial)
+    coord._battery_user_is_owner = coord._battery_user_is_installer = None
+    requests = []
+
+    async def permission(request):
+        requests.append(request.method)
+        coord.mark_runtime_stopped()
+        return web.json_response({"data": {"userDetails": {"isOwner": True}}})
+
+    profile = AsyncMock()
+    monkeypatch.setattr(
+        coord.client,
+        "battery_site_settings",
+        type(coord.client).battery_site_settings.__get__(coord.client),
+    )
+    monkeypatch.setattr(coord, "async_refresh_storm_guard_profile", profile)
+    async with _serve_guarded_charger_requests(coord, monkeypatch, permission):
+        with pytest.raises(ServiceValidationError) as error:
+            await coord.async_set_storm_evse_enabled(True, serial=serial)
+    assert error.value.translation_key == "charger_status_unavailable"
+    assert requests == ["GET"]
+    assert coord.battery_user_is_owner is None
+    profile.assert_not_awaited()
+
+
+async def test_storm_evse_rechecks_lifecycle_after_profile_lock(
+    coordinator_factory, monkeypatch
+):
+    coord = coordinator_factory()
+    serial = coord.iter_serials()[0]
+    coord.begin_cached_reload(None)
+    confirm_cached_reload_chargers(coord, serial)
+    coord._battery_user_is_owner = True
+    profile, write = AsyncMock(), AsyncMock()
+    monkeypatch.setattr(coord.client, "storm_guard_profile", profile)
+    monkeypatch.setattr(coord.client, "set_storm_guard", write)
+
+    async with coord.battery_runtime._profile_read_locks["storm_guard"]:
+        queued = asyncio.create_task(
+            coord.async_set_storm_evse_enabled(True, serial=serial)
+        )
+        await asyncio.sleep(0)
+        assert not queued.done()
+        coord.mark_runtime_stopped()
+
+    with pytest.raises(ServiceValidationError) as error:
+        await queued
+    assert error.value.translation_key == "charger_status_unavailable"
+    profile.assert_not_called()
+    write.assert_not_called()
+
+
+@pytest.mark.parametrize("retired_at", ["acknowledgement", "readback", "active"])
+async def test_green_battery_acknowledgement_retirement_and_readback(
+    coordinator_factory, monkeypatch, retired_at
+):
+    from custom_components.enphase_ev.api_client.errors import EnlightenReadSuperseded
+
+    coord = coordinator_factory()
+    serial = coord.iter_serials()[0]
+    coord.begin_cached_reload(None)
+    confirm_cached_reload_chargers(coord, serial)
+    coord._battery_user_is_owner = True
+    coord.battery_runtime.ev_preferences.seen = True
+    monkeypatch.setattr(
+        coord.battery_runtime,
+        "async_ensure_battery_write_access_confirmed",
+        AsyncMock(),
+    )
+    settings = AsyncMock(
+        return_value={
+            "data": {
+                "devices": {
+                    "iqEvse": {
+                        "useBatteryForEVSE": False,
+                        "batteryLimit": 90,
+                        "minBatteryLimit": 10,
+                    }
+                }
+            }
+        }
+    )
+
+    async def read_settings():
+        if settings.await_count == 0:
+            return await settings()
+        if retired_at == "readback":
+            coord.mark_runtime_stopped()
+        raise EnlightenReadSuperseded
+
+    read = AsyncMock(side_effect=read_settings)
+    monkeypatch.setattr(coord.client, "battery_settings_details", read)
+
+    async def acknowledge(**kwargs):
+        if retired_at == "acknowledgement":
+            coord.mark_runtime_stopped()
+        return {"type": "iqevse-battery-preference", "data": {"message": "success"}}
+
+    write = AsyncMock(side_effect=acknowledge)
+    monkeypatch.setattr(coord.client, "set_ev_battery_preference", write)
+    action = coord.evse_runtime.async_set_green_battery_setting(serial, enabled=True)
+    if retired_at == "active":
+        with pytest.raises(ServiceValidationError) as error:
+            await action
+        assert error.value.translation_key == "charger_status_unavailable"
+    else:
+        await action
+    write.assert_awaited_once_with(enabled=True, limit=90)
+    assert read.await_count == (1 if retired_at == "acknowledgement" else 2)

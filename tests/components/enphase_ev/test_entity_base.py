@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
@@ -13,11 +14,12 @@ class DummyEntity(EnphaseBaseEntity):
     """Concrete subclass for exercising base entity logic."""
 
 
-def test_charge_mode_ignores_blank_resolved_and_raw_modes():
+@pytest.mark.parametrize("resolver_error", [None, RuntimeError("read unavailable")])
+def test_charge_mode_falls_back_to_last_published_mode(resolver_error):
     from custom_components.enphase_ev.entity import evse_resolved_charge_mode
 
     coord = SimpleNamespace(
-        _resolve_charge_mode_pref=lambda serial: " ",
+        _resolve_charge_mode_pref=Mock(return_value=" ", side_effect=resolver_error),
         data={
             RANDOM_SERIAL: {"charge_mode_pref": " ", "charge_mode": "manual_charging"}
         },

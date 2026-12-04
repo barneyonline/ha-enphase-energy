@@ -620,6 +620,19 @@ def test_request_failure_debug_family_matches_curated_endpoint_families() -> Non
     assert api._request_failure_debug_family("GET", "/systems/SITE/summary") is None
 
 
+@pytest.mark.parametrize("origin", ["", api.BASE_URL])
+@pytest.mark.parametrize("suffix", ["", "?format=json"])
+def test_request_failure_debug_family_recognizes_charger_config_reads(origin, suffix):
+    target = (
+        f"{origin}/service/evse_controller/api/v1/SITE/"
+        f"ev_chargers/SN/ev_charger_config{suffix}"
+    )
+    assert (
+        api._request_failure_debug_family("POST", target) == "EVSE configuration read"
+    )
+    assert api._request_failure_debug_family("PUT", target) == "EVSE control write"
+
+
 def test_request_failure_debug_family_handles_bad_inputs() -> None:
     class _BadText:
         def __str__(self) -> str:
@@ -3344,6 +3357,11 @@ async def test_get_schedules_normalizes_payload() -> None:
         {"data": {"slots": "invalid"}},
         {"data": {"slots": ["invalid"]}},
         {"data": {"slots": [{"id": "slot-1"}, {}]}},
+        {"data": {"slots": [{"id": True}]}},
+        {"data": {"slots": [{"id": 0}]}},
+        {"data": {"slots": [{"id": " padded "}]}},
+        {"data": {"slots": [{"id": {"invalid": "object"}}]}},
+        {"data": {"slots": [{"id": "slot-1"}, {"id": "slot-1 "}]}},
     ],
 )
 async def test_get_schedules_handles_bad_payloads(payload) -> None:

@@ -7,11 +7,12 @@ resolve request status independently while leaving the observed value unchanged.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Iterator, Mapping
+from contextlib import contextmanager
 from contextvars import ContextVar
 from copy import deepcopy
 from dataclasses import dataclass, field
-from functools import wraps
+from functools import partial, wraps
 from inspect import signature
 import time
 from typing import Any, ParamSpec, TypeVar, cast
@@ -20,6 +21,7 @@ from homeassistant.core import callback as ha_callback
 from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers.event import async_call_later
 
+from .api_client.common import evse_write_dispatch_scope
 from .const import DEFAULT_CHARGE_LEVEL_SETTING, DOMAIN
 
 CONFIRMATION_WINDOW_S = 600.0
@@ -300,6 +302,93 @@ def control_request_status(coord: Any, control: str) -> str:
     return update.status if update is not None else "idle"
 
 
+def evse_control_status_ready(coord: object, serial: str | None = None) -> bool:
+    ready: Callable[[str], object] | None = getattr(
+        coord, "evse_control_status_available_for", None
+    )
+    if getattr(coord, "cached_reload", False) is True:
+        return (
+            getattr(coord, "runtime_active", False) is True
+            and serial is not None
+            and callable(ready)
+            and ready(serial) is True
+        )
+    if getattr(coord, "runtime_active", True) is False:
+        return False
+    if serial is not None and callable(ready):
+        return ready(serial) is not False
+    return (
+        getattr(
+            coord,
+            "evse_control_status_available",
+            getattr(coord, "evse_status_available", True),
+        )
+        is not False
+    )
+
+
+def require_evse_control_status(
+    coord: object, serial: str | None = None, *, stopping: bool = False
+) -> None:
+    """Require a live charger observation before sending a control command."""
+    if stopping:
+        if getattr(coord, "cached_reload", False) is not True:
+            return
+        stop_ready: Callable[[str], object] | None = getattr(
+            coord, "evse_stop_status_available_for", None
+        )
+        ready = (
+            serial is not None and callable(stop_ready) and stop_ready(serial) is True
+        )
+    else:
+        ready = evse_control_status_ready(coord, serial)
+    if not ready:
+        raise ServiceValidationError(
+            translation_domain=DOMAIN,
+            translation_key="charger_status_unavailable",
+        )
+
+
+def evse_amp_capability_ready(coord: object, serial: str) -> bool:
+    """Require current runtime amp evidence before changing a level on reload."""
+    if getattr(coord, "cached_reload", False) is not True:
+        return True
+    ready = getattr(coord, "evse_amp_control_available", None)
+    return callable(ready) and ready(serial) is True
+
+
+@contextmanager
+def cached_evse_dispatch_scope(
+    coord: object,
+    serial: str | None,
+    require_capability: Callable[[], None] | None = None,
+    *,
+    stopping: bool = False,
+) -> Iterator[None]:
+    """Recheck a cached charger's authority at each scoped cloud dispatch."""
+    if getattr(coord, "cached_reload", False) is not True:
+        yield
+        return
+
+    def authorize() -> None:
+        require_evse_control_status(coord, serial, stopping=stopping)
+        if require_capability is not None:
+            require_capability()
+
+    with evse_write_dispatch_scope(
+        authorize, readback_current=lambda: evse_control_status_ready(coord, serial)
+    ):
+        yield
+
+
+def require_evse_amp_capability(coord: object, serial: str) -> None:
+    """Reject a setpoint request while charger amp capability is unknown."""
+    if not evse_amp_capability_ready(coord, serial):
+        raise ServiceValidationError(
+            translation_domain=DOMAIN, translation_key="charger_status_unavailable"
+        )
+
+
 def tracked_control(
     control: str,
     *,
@@ -308,6 +397,7 @@ def tracked_control(
     group: str | None = None,
     supersede: bool = False,
     fixed_enabled: bool | None = None,
+    require_dispatch_capability: Callable[[Any, str], None] | None = None,
 ) -> Callable[[Callable[_P, Awaitable[_R]]], Callable[_P, Awaitable[_R]]]:
     """Track runtime commands at the boundary shared by entities and services."""
 
@@ -330,15 +420,29 @@ def tracked_control(
             )
             runtime = getattr(coord, "control_updates", None)
             serial = str(bound.arguments[serial_argument]) if serial_argument else None
-            if (
-                serial is not None
-                and getattr(coord, "evse_status_available", True) is False
-                and not (control == "charging" and fixed_enabled is False)
-            ):
-                raise ServiceValidationError(
-                    translation_domain=DOMAIN,
-                    translation_key="charger_status_unavailable",
+            stopping = control == "charging" and fixed_enabled is False
+            if serial is not None:
+                require_evse_control_status(coord, serial, stopping=stopping)
+                if (
+                    control == "charging"
+                    and bound.arguments.get("requested_amps") is not None
+                ):
+                    require_evse_amp_capability(coord, serial)
+
+            async def invoke() -> _R:
+                if serial is None:
+                    return await func(*args, **kwargs)
+
+                check_capability = (
+                    partial(require_dispatch_capability, host, serial)
+                    if require_dispatch_capability is not None
+                    else None
                 )
+                with cached_evse_dispatch_scope(
+                    coord, serial, check_capability, stopping=stopping
+                ):
+                    return await func(*args, **kwargs)
+
             group_key = group or control
             active = _active_command.get()
             task = asyncio.current_task()
@@ -347,7 +451,7 @@ def tracked_control(
                 or not getattr(coord, "runtime_active", True)
                 or active == (runtime, task, group_key, serial)
             ):
-                return await func(*args, **kwargs)
+                return await invoke()
             requested = requested_control_values(
                 control, {key: bound.arguments[key] for key in arguments}, coord
             )
@@ -370,7 +474,7 @@ def tracked_control(
                 )
             token = _active_command.set((runtime, task, group_key, serial))
             try:
-                result = await func(*args, **kwargs)
+                result = await invoke()
             except BaseException:
                 runtime.finish((control, serial), update, failed=True)
                 raise

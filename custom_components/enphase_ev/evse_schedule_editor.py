@@ -18,6 +18,7 @@ from .schedule_editor_helpers import (
     time_to_text as _time_to_text,
 )
 from .runtime_data import EnphaseConfigEntry, get_runtime_data
+from .serial_entity_metadata import EVSE_SCHEDULE_DAY_KEYS
 
 if TYPE_CHECKING:  # pragma: no cover
 
@@ -44,15 +45,7 @@ def callback(func: _CallbackT) -> _CallbackT:
     return cast(_CallbackT, ha_callback(func))
 
 
-DAY_ORDER: list[tuple[str, int]] = [
-    ("mon", 1),
-    ("tue", 2),
-    ("wed", 3),
-    ("thu", 4),
-    ("fri", 5),
-    ("sat", 6),
-    ("sun", 7),
-]
+DAY_ORDER = [(day, index) for index, day in enumerate(EVSE_SCHEDULE_DAY_KEYS, start=1)]
 DAY_KEY_BY_INDEX = {index: key for key, index in DAY_ORDER}
 NEW_SCHEDULE_OPTION = "new_schedule"
 
@@ -239,6 +232,7 @@ class EvseScheduleEditorManager:
         self.coordinator = coordinator
         self.forms: dict[str, EvseScheduleFormState] = {}
         self.schedules_by_serial: dict[str, list[EvseScheduleRecord]] = {}
+        self._schedule_controls_ready: set[str] = set()
         self._listeners: list[Callable[[], None]] = []
         self._auto_create_mode: dict[str, bool] = {}
 
@@ -325,6 +319,14 @@ class EvseScheduleEditorManager:
             serials.update(str(sn) for sn in slot_cache if sn)
 
         changed = False
+        if getattr(self.coordinator, "cached_reload", False) is True:
+            ready = {
+                sn
+                for sn in serials
+                if self.coordinator.evse_schedule_control_available(sn)
+            }
+            changed = ready != self._schedule_controls_ready
+            self._schedule_controls_ready = ready
         for sn in serials:
             if self._sync_serial(sn):
                 changed = True
@@ -495,6 +497,8 @@ class EvseScheduleEditorManager:
 
 
 class EvseScheduleEditorEntity(_EnphaseBaseEntity):
+    _requires_fresh_charger_status = True
+
     def __init__(
         self,
         coord: EnphaseCoordinator,

@@ -8,10 +8,13 @@ import inspect
 import logging
 import time as _time
 from contextlib import ExitStack
-from typing import TYPE_CHECKING, Any, Coroutine
+from collections.abc import Callable
+from typing import TYPE_CHECKING, Any, Coroutine, cast
+from weakref import ReferenceType, ref
 
 from homeassistant.config_entries import ConfigEntryState, OperationNotAllowed
 from homeassistant.core import HomeAssistant, SupportsResponse
+from homeassistant.exceptions import ConfigEntryNotReady
 from homeassistant.helpers import (
     config_validation as cv,
     device_registry as dr,
@@ -60,13 +63,14 @@ from .export_limit_runtime import clear_export_limit_entry_access
 from .grid_profile_runtime import clear_grid_profile_entry_writes
 from .log_redaction import redact_site_id, redact_text
 from .runtime_data import EnphaseConfigEntry, EnphaseRuntimeData, get_runtime_data
-from .reload_snapshot import ReloadSnapshot
+from .reload_snapshot import ReloadHandoff, ReloadSnapshot, reload_identity
 from .repair_issues import async_remove_entry_issues
 from .config_selection import (
     normalize_selected_type_keys as _normalize_selected_type_keys,
 )
 
 from .registry_sync import (
+    RegistryCleanupRetry,
     _sync_type_devices as _sync_type_devices,
     _inventory_type_device_sw_version_for_registry as _inventory_type_device_sw_version_for_registry,
     _sync_charger_devices as _sync_charger_devices,
@@ -431,7 +435,7 @@ async def async_setup(hass: HomeAssistant, _config: dict[str, Any]) -> bool:
 async def _async_setup_entry_impl(
     hass: HomeAssistant,
     entry: EnphaseConfigEntry,
-    preserved_snapshot: ReloadSnapshot | None,
+    handoff: ReloadHandoff | None,
 ) -> bool:
     setup_started = _time.monotonic()
     setup_timings: dict[str, float] = {}
@@ -451,7 +455,14 @@ async def _async_setup_entry_impl(
 
     entry.async_on_unload(entry.add_update_listener(_async_update_listener))
 
+    import_started = _time.monotonic()
     await hass.async_add_import_executor_job(_load_setup_modules)
+    _record_phase("setup_import_s", import_started)
+    # Core can set the flag before a queued disable acquires the setup lock.
+    if entry.disabled_by is not None:
+        return False
+    if handoff is not None and handoff.identity != reload_identity(entry.data):
+        handoff = None
 
     # Create and prime the coordinator once, used by all platforms
     from .coordinator import (
@@ -471,67 +482,70 @@ async def _async_setup_entry_impl(
     )
     from .labels import async_prime_label_translations as async_prime_label_translations
 
-    coordinator_started = _time.monotonic()
-    reused_runtime = isinstance(preserved_snapshot, ReloadSnapshot)
     import aiohttp
 
     from .api_client.common import guarded_read_trace, guarded_write_trace
 
     shared_session = async_get_clientsession(hass)
-    with ExitStack() as sessions:
-        guarded_session = async_create_clientsession(
-            hass,
-            auto_cleanup=True,
-            cookie_jar=shared_session.cookie_jar,
-            trace_configs=[guarded_read_trace(), guarded_write_trace()],
-        )
-        sessions.callback(guarded_session.detach)
-        cookie_header_session = async_create_clientsession(
-            hass,
-            auto_cleanup=True,
-            cookie_jar=aiohttp.DummyCookieJar(),
-            trace_configs=[guarded_read_trace(), guarded_write_trace()],
-        )
-        sessions.callback(cookie_header_session.detach)
-        coord = EnphaseCoordinator(
-            hass,
-            entry.data,
-            config_entry=entry,
-            session=shared_session,
-            cookie_header_session=cookie_header_session,
-            guarded_read_session=guarded_session,
-        )
-        entry.runtime_data = EnphaseRuntimeData(coordinator=coord)
-        sessions.pop_all()
-    firmware_catalog = get_firmware_catalog_manager(hass)
-    evse_firmware_details = EvseFirmwareDetailsManager(lambda: coord.client)
-    gateway_software_update = GatewaySoftwareUpdateManager(
-        lambda: coord.client,
-        lambda: coord.inventory_view.type_device_serial_number("envoy"),
-    )
-    battery_schedule_editor = BatteryScheduleEditorManager(coord)
-    evse_schedule_editor = EvseScheduleEditorManager(coord)
-    setattr(coord, "firmware_catalog_manager", firmware_catalog)
-    setattr(coord, "evse_firmware_details_manager", evse_firmware_details)
-    entry.runtime_data.firmware_catalog = firmware_catalog
-    entry.runtime_data.evse_firmware_details = evse_firmware_details
-    entry.runtime_data.gateway_software_update = gateway_software_update
-    entry.runtime_data.battery_schedule_editor = battery_schedule_editor
-    entry.runtime_data.evse_schedule_editor = evse_schedule_editor
-    entry.runtime_data.applied_data = dict(entry.data)
-    entry.runtime_data.applied_options = dict(entry.options)
-    if preserved_snapshot is not None:
-        coord.restore_reload_snapshot(preserved_snapshot)
-    _record_phase("coordinator_init_s", coordinator_started)
     setup_milestones: dict[str, float] = {}
-    begin_setup_tracking = getattr(coord, "begin_setup_tracking", None)
-    if callable(begin_setup_tracking):
-        begin_setup_tracking(setup_started, setup_timings, setup_milestones)
-    else:
-        # Compatibility for lightweight coordinators supplied by downstream tests.
-        coord._setup_started_mono = setup_started
-        coord._setup_phase_timings = setup_timings
-        coord._setup_milestones = setup_milestones
+
+    def _create_coordinator() -> EnphaseCoordinator:
+        coordinator_started = _time.monotonic()
+        with ExitStack() as sessions:
+            guarded_session = async_create_clientsession(
+                hass,
+                auto_cleanup=True,
+                cookie_jar=shared_session.cookie_jar,
+                trace_configs=[guarded_read_trace(), guarded_write_trace()],
+            )
+            sessions.callback(guarded_session.detach)
+            cookie_header_session = async_create_clientsession(
+                hass,
+                auto_cleanup=True,
+                cookie_jar=aiohttp.DummyCookieJar(),
+                trace_configs=[guarded_read_trace(), guarded_write_trace()],
+            )
+            sessions.callback(cookie_header_session.detach)
+            coord = EnphaseCoordinator(
+                hass,
+                entry.data,
+                config_entry=entry,
+                session=shared_session,
+                cookie_header_session=cookie_header_session,
+                guarded_read_session=guarded_session,
+            )
+            entry.runtime_data = EnphaseRuntimeData(coordinator=coord)
+            sessions.pop_all()
+        firmware_catalog = get_firmware_catalog_manager(hass)
+        evse_firmware_details = EvseFirmwareDetailsManager(lambda: coord.client)
+        gateway_software_update = GatewaySoftwareUpdateManager(
+            lambda: coord.client,
+            lambda: coord.inventory_view.type_device_serial_number("envoy"),
+        )
+        battery_schedule_editor = BatteryScheduleEditorManager(coord)
+        evse_schedule_editor = EvseScheduleEditorManager(coord)
+        setattr(coord, "firmware_catalog_manager", firmware_catalog)
+        setattr(coord, "evse_firmware_details_manager", evse_firmware_details)
+        entry.runtime_data.firmware_catalog = firmware_catalog
+        entry.runtime_data.evse_firmware_details = evse_firmware_details
+        entry.runtime_data.gateway_software_update = gateway_software_update
+        entry.runtime_data.battery_schedule_editor = battery_schedule_editor
+        entry.runtime_data.evse_schedule_editor = evse_schedule_editor
+        entry.runtime_data.applied_data = dict(entry.data)
+        entry.runtime_data.applied_options = dict(entry.options)
+        _record_phase("coordinator_init_s", coordinator_started)
+        begin_setup_tracking = getattr(coord, "begin_setup_tracking", None)
+        if callable(begin_setup_tracking):
+            begin_setup_tracking(setup_started, setup_timings, setup_milestones)
+        else:
+            # Compatibility for lightweight coordinators supplied by downstream tests.
+            coord._setup_started_mono = setup_started
+            coord._setup_phase_timings = setup_timings
+            coord._setup_milestones = setup_milestones
+        return coord
+
+    coord = _create_coordinator()
+    reused_runtime = handoff is not None
 
     async def _prime_labels() -> None:
         started = _time.monotonic()
@@ -547,18 +561,9 @@ async def _async_setup_entry_impl(
         finally:
             _record_phase("integration_version_s", started)
 
-    label_task = asyncio.create_task(
-        _prime_labels(), name=f"{DOMAIN}_startup_translations"
-    )
-    version_task = asyncio.create_task(
-        _prime_version(), name=f"{DOMAIN}_startup_version"
-    )
-    try:
+    async def _bootstrap_first_refresh() -> None:
         bootstrap_first_refresh = getattr(coord, "async_bootstrap_first_refresh", None)
-        if reused_runtime:
-            await coord.async_bootstrap_cached_refresh()
-            setup_timings["first_refresh_s"] = 0.0
-        elif callable(bootstrap_first_refresh):
+        if callable(bootstrap_first_refresh):
             await bootstrap_first_refresh()
         else:
             # Compatibility for lightweight coordinators supplied by downstream tests.
@@ -579,12 +584,68 @@ async def _async_setup_entry_impl(
             first_refresh_started = _time.monotonic()
             await coord.async_config_entry_first_refresh()
             _record_phase("first_refresh_s", first_refresh_started)
-        mark_setup_milestone = getattr(coord, "mark_setup_milestone", None)
-        if callable(mark_setup_milestone):
-            mark_setup_milestone("core_ready")
-        else:
-            setup_milestones["core_ready"] = round(_time.monotonic() - setup_started, 3)
-        await asyncio.gather(label_task, version_task)
+
+    async def _discard_setup_runtime() -> None:
+        await _async_release_runtime(entry, entry.runtime_data)
+        entry.runtime_data = None
+
+    label_task = asyncio.create_task(
+        _prime_labels(), name=f"{DOMAIN}_startup_translations"
+    )
+    version_task = asyncio.create_task(
+        _prime_version(), name=f"{DOMAIN}_startup_version"
+    )
+    try:
+        if handoff is not None:
+            phase = "apply"
+            try:
+                coord.restore_reload_snapshot(handoff.snapshot)
+                phase = "bootstrap"
+                await coord.async_bootstrap_cached_refresh()
+            except Exception as err:  # noqa: BLE001 - discard partially restored state
+                _LOGGER.debug(
+                    "Enphase reload handoff %s failed (%s), using first refresh",
+                    phase,
+                    type(err).__name__,
+                )
+                await _discard_setup_runtime()
+                coord = _create_coordinator()
+                reused_runtime = False
+            else:
+                setup_timings["reload_unload_s"] = handoff.unload_s
+                setup_timings["first_refresh_s"] = 0.0
+        restarted = False
+        while True:
+            if entry.disabled_by is None:
+                if not reused_runtime:
+                    await _bootstrap_first_refresh()
+                mark_setup_milestone = getattr(coord, "mark_setup_milestone", None)
+                if callable(mark_setup_milestone):
+                    mark_setup_milestone("core_ready")
+                else:
+                    setup_milestones["core_ready"] = round(
+                        _time.monotonic() - setup_started, 3
+                    )
+            await asyncio.gather(label_task, version_task)
+            if entry.disabled_by is not None:
+                await _discard_setup_runtime()
+                return False
+            runtime = entry.runtime_data
+            runtime.consume_internal_data_updates()
+            if (
+                runtime.applied_data == entry.data
+                and runtime.applied_options == entry.options
+            ):
+                break
+            # Give concurrent edits one fresh setup attempt before Core retries.
+            if restarted:
+                _LOGGER.debug("Enphase configuration changed again during setup")
+                raise ConfigEntryNotReady
+            await _discard_setup_runtime()
+            setup_timings.pop("reload_unload_s", None)
+            reused_runtime = False
+            restarted = True
+            coord = _create_coordinator()
     except BaseException:
         for task in (label_task, version_task):
             if not task.done():
@@ -603,6 +664,9 @@ async def _async_setup_entry_impl(
                 await asyncio.gather(startup_power_task, return_exceptions=True)
         raise
 
+    battery_schedule_editor = entry.runtime_data.battery_schedule_editor
+    evse_schedule_editor = entry.runtime_data.evse_schedule_editor
+    assert battery_schedule_editor is not None and evse_schedule_editor is not None
     editor_sync_started = _time.monotonic()
     battery_schedule_editor.sync_from_coordinator()
     evse_schedule_editor.sync_from_coordinator()
@@ -616,8 +680,18 @@ async def _async_setup_entry_impl(
     last_registry_signature = _registry_metadata_signature(coord)
     _record_phase("registry_reconcile_s", registry_started)
 
+    reload_topology_pending = reused_runtime
+    registry_cleanup_retry = RegistryCleanupRetry()
+
+    def _reload_topology_ready() -> bool:
+        return (
+            reload_topology_pending
+            and not coord.reload_core_refresh_pending
+            and coord.has_authoritative_evse_status()
+        )
+
     def _sync_registry_on_update(*, cleanup: bool = True) -> None:
-        nonlocal last_registry_signature
+        nonlocal last_registry_signature, reload_topology_pending
 
         try:
             current_signature = _registry_metadata_signature(coord)
@@ -625,15 +699,24 @@ async def _async_setup_entry_impl(
                 return
             if current_signature != last_registry_signature:
                 _sync_registry_devices(
-                    entry, coord, dev_reg, site_id, hass=hass, cleanup=cleanup
+                    entry, coord, dev_reg, site_id, hass=hass, cleanup=False
                 )
                 last_registry_signature = current_signature
-            else:
-                _prune_inactive_serial_entities(hass, entry, coord, site_id)
+            if cleanup:
+                _prune_inactive_serial_entities(
+                    hass,
+                    entry,
+                    coord,
+                    site_id,
+                    dev_reg=dev_reg,
+                    retry=registry_cleanup_retry,
+                )
                 _remove_empty_inactive_serial_devices(
                     hass, entry, coord, dev_reg, site_id
                 )
             _complete_startup_migrations_if_ready(hass, entry, coord, dev_reg, site_id)
+            if cleanup and _reload_topology_ready():
+                reload_topology_pending = False
         except Exception as err:  # noqa: BLE001
             _LOGGER.debug(
                 "Skipping registry sync for site %s after update: %s",
@@ -645,11 +728,14 @@ async def _async_setup_entry_impl(
     if callable(add_topology_listener):
         entry.async_on_unload(add_topology_listener(_sync_registry_on_update))
 
+    def _sync_registry_on_state() -> None:
+        _sync_registry_on_update(
+            cleanup=_reload_topology_ready() or registry_cleanup_retry.pending
+        )
+
     add_state_listener = getattr(coord, "async_add_listener", None)
     if callable(add_state_listener):
-        entry.async_on_unload(
-            add_state_listener(lambda: _sync_registry_on_update(cleanup=False))
-        )
+        entry.async_on_unload(add_state_listener(_sync_registry_on_state))
         entry.async_on_unload(
             add_state_listener(battery_schedule_editor.sync_from_coordinator)
         )
@@ -669,16 +755,10 @@ async def _async_setup_entry_impl(
         if callable(track_background_task):
             track_background_task(task)
 
+    coord.start_startup_readiness()
+
     platform_started = _time.monotonic()
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
-    if entry.options.get(
-        OPT_DESCRIPTIVE_ACTIVITY_ENTRIES, DEFAULT_DESCRIPTIVE_ACTIVITY_ENTRIES
-    ):
-        from .activity import ActivityPublisher
-
-        publisher = ActivityPublisher(hass, entry, coord)
-        entry.runtime_data.activity_publisher = publisher
-        entry.async_on_unload(publisher.stop)
     _record_phase("platform_forward_s", platform_started)
     mark_setup_milestone = getattr(coord, "mark_setup_milestone", None)
     if callable(mark_setup_milestone):
@@ -687,6 +767,47 @@ async def _async_setup_entry_impl(
         setup_milestones["entities_forwarded"] = round(
             _time.monotonic() - setup_started, 3
         )
+    if entry.options.get(
+        OPT_DESCRIPTIVE_ACTIVITY_ENTRIES, DEFAULT_DESCRIPTIVE_ACTIVITY_ENTRIES
+    ):
+        activity_started = _time.monotonic()
+        from .activity import ActivityPublisher
+
+        publisher = ActivityPublisher(hass, entry, coord)
+        entry.runtime_data.activity_publisher = publisher
+        entry.async_on_unload(publisher.stop)
+        _record_phase("activity_setup_s", activity_started)
+
+    if reused_runtime:
+
+        async def _refresh_after_reload() -> None:
+            # Core commits LOADED after this setup callback returns.
+            await asyncio.sleep(0)
+            if (
+                entry.state is ConfigEntryState.LOADED
+                and coord.runtime_active
+                and coord.cloud_retry_delay == 0
+            ):
+                await coord.async_request_background_refresh()
+
+        _schedule_background_task(
+            _refresh_after_reload(),
+            f"{DOMAIN}_reload_refresh",
+        )
+
+    def _schedule_startup_read(
+        callback: Callable[[], Coroutine[Any, Any, Any]], name: str
+    ) -> None:
+        async def read() -> None:
+            if reused_runtime:
+                while (delay := coord.cloud_retry_delay) > 0:
+                    await asyncio.sleep(delay)
+                if not coord.runtime_active:
+                    return
+            await callback()
+
+        _schedule_background_task(read(), name)
+
     # Start background work only after entities have been forwarded so restored
     # topology can create entities first and warmup can fill in live state later.
     # Schedule warmup first so the bounded startup power stage gets priority over
@@ -696,21 +817,15 @@ async def _async_setup_entry_impl(
         refresh_runner = getattr(coord, "refresh_runner", None)
         startup_warmup = getattr(refresh_runner, "async_start_startup_warmup", None)
     if callable(startup_warmup):
-        _schedule_background_task(
-            startup_warmup(),
+        _schedule_startup_read(
+            startup_warmup,
             f"{DOMAIN}_startup_warmup",
-        )
-
-    if reused_runtime:
-        _schedule_background_task(
-            coord.async_request_refresh(),
-            f"{DOMAIN}_reload_refresh",
         )
 
     export_runtime = getattr(coord, "export_limit_runtime", None)
     if export_runtime is not None and export_runtime.enabled:
-        _schedule_background_task(
-            export_runtime.async_start(), f"{DOMAIN}_export_limit_start"
+        _schedule_startup_read(
+            export_runtime.async_start, f"{DOMAIN}_export_limit_start"
         )
 
     grid_profile_startup_probe = getattr(
@@ -723,15 +838,15 @@ async def _async_setup_entry_impl(
         )
     )
     if grid_profile_controls_enabled and callable(grid_profile_startup_probe):
-        _schedule_background_task(
-            grid_profile_startup_probe(force=True),
+        _schedule_startup_read(
+            lambda: grid_profile_startup_probe(force=not reused_runtime),
             f"{DOMAIN}_grid_profile_startup_probe",
         )
 
     schedule_sync = getattr(coord, "schedule_sync", None)
     if schedule_sync is not None and hasattr(schedule_sync, "async_start"):
-        _schedule_background_task(
-            schedule_sync.async_start(),
+        _schedule_startup_read(
+            schedule_sync.async_start,
             f"{DOMAIN}_schedule_sync_start",
         )
 
@@ -788,7 +903,9 @@ async def _async_release_runtime(
         try:
             result = cleanup()
             if inspect.isawaitable(result):
-                await result
+                result = await result
+            if result is False:
+                cleanup_failed = True
         except Exception:  # noqa: BLE001 - continue releasing the remaining resources
             cleanup_failed = True
             _LOGGER.exception(
@@ -805,12 +922,15 @@ async def async_setup_entry(hass: HomeAssistant, entry: EnphaseConfigEntry) -> b
     """Set up an Enphase config entry, restoring detached cached state when safe."""
 
     handoffs = hass.data.get(_RUNTIME_HANDOFF_KEY)
-    snapshot = (
-        handoffs.pop(entry.entry_id, None) if isinstance(handoffs, dict) else None
-    )
+    handoff = handoffs.pop(entry.entry_id, None) if isinstance(handoffs, dict) else None
+    if (
+        isinstance(handoff, ReloadHandoff)
+        and handoff.owner() is not asyncio.current_task()
+    ):
+        handoff = None
     try:
         return await _async_setup_entry_impl(
-            hass, entry, snapshot if isinstance(snapshot, ReloadSnapshot) else None
+            hass, entry, handoff if isinstance(handoff, ReloadHandoff) else None
         )
     except BaseException:
         runtime_data = getattr(entry, "runtime_data", None)
@@ -829,17 +949,48 @@ async def async_remove_entry(hass: HomeAssistant, entry: EnphaseConfigEntry) -> 
 
 
 async def _async_finish_unload(
-    hass: HomeAssistant, entry: EnphaseConfigEntry, runtime_data: EnphaseRuntimeData
+    hass: HomeAssistant,
+    entry: EnphaseConfigEntry,
+    runtime_data: EnphaseRuntimeData,
+    started: float,
+    owner: ReferenceType[asyncio.Task[Any]],
 ) -> bool:
     """Release the runtime and publish a handoff only if the entry still owns it."""
 
+    runtime_data.consume_internal_data_updates()
+    applied = runtime_data.applied_data
+    identity = reload_identity(entry.data)
+    can_handoff = (
+        entry.setup_lock.locked()
+        and not hass.is_stopping
+        and entry.disabled_by is None
+        and applied is not None
+        and reload_identity(applied) == identity
+        and (runtime_data.preserve_for_reload or applied == entry.data)
+    )
     snapshot = await _async_release_runtime(
-        entry, runtime_data, preserve_for_reload=runtime_data.preserve_for_reload
+        entry, runtime_data, preserve_for_reload=can_handoff
     )
     if getattr(entry, "runtime_data", None) is runtime_data:
-        if snapshot is not None:
+        if isinstance(snapshot, ReloadSnapshot):
             handoffs = hass.data.setdefault(_RUNTIME_HANDOFF_KEY, {})
-            handoffs[entry.entry_id] = snapshot
+            handoff = ReloadHandoff(
+                snapshot, identity, round(_time.monotonic() - started, 3), owner
+            )
+            handoffs[entry.entry_id] = handoff
+
+            async def expire_after_unload() -> None:
+                # The owner check rejects requests queued ahead of this cleanup.
+                # Core calls setup in the same task when it holds the reload lock.
+                async with entry.setup_lock:
+                    if handoffs.get(entry.entry_id) is handoff:
+                        handoffs.pop(entry.entry_id)
+
+            hass.async_create_background_task(
+                expire_after_unload(),
+                f"{DOMAIN}_expire_reload_handoff",
+                eager_start=True,
+            )
         entry.runtime_data = None
     return True
 
@@ -848,7 +999,9 @@ async def _async_unload_platforms_and_runtime(
     hass: HomeAssistant,
     entry: EnphaseConfigEntry,
     runtime_data: EnphaseRuntimeData | None,
+    owner: ReferenceType[asyncio.Task[Any]],
 ) -> bool:
+    started = _time.monotonic()
     await hass.config_entries.async_unload_platforms_or_raise(entry, PLATFORMS)
     if runtime_data is None:
         entry.runtime_data = None
@@ -857,7 +1010,7 @@ async def _async_unload_platforms_and_runtime(
     # Platform unload has succeeded. Keep release running even if the
     # operation that unloaded the platforms is cancelled.
     teardown = asyncio.create_task(
-        _async_finish_unload(hass, entry, runtime_data),
+        _async_finish_unload(hass, entry, runtime_data, started, owner),
         name=f"{DOMAIN}_release_runtime",
         eager_start=True,
     )
@@ -872,8 +1025,9 @@ async def async_unload_entry(hass: HomeAssistant, entry: EnphaseConfigEntry) -> 
 
     unload = runtime_data.unload_task if runtime_data is not None else None
     if unload is None or unload.done():
+        owner = ref(cast(asyncio.Task[Any], asyncio.current_task()))
         unload = hass.async_create_task(
-            _async_unload_platforms_and_runtime(hass, entry, runtime_data),
+            _async_unload_platforms_and_runtime(hass, entry, runtime_data, owner),
             f"{DOMAIN}_unload",
         )
         if runtime_data is not None:
