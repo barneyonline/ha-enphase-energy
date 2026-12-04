@@ -56,6 +56,13 @@ class DirectionalBatteryPowerSnapshot:
     qualified: bool = False
     interval: DirectionalBatteryPowerReading | None = None
     average: DirectionalBatteryPowerReading | None = None
+    checkpoint_load_failed: bool = False
+    checkpoint_save_failed: bool = False
+    registration_ready: bool = False
+
+    @property
+    def checkpoint_blocked(self) -> bool:
+        return self.checkpoint_load_failed or self.checkpoint_save_failed
 
 
 class DirectionalBatteryPower:
@@ -96,10 +103,30 @@ class DirectionalBatteryPower:
     def average(self) -> DirectionalBatteryPowerReading | None:
         return self._snapshot.average
 
+    def set_checkpoint_load_status(
+        self, *, failed: bool, registration_ready: bool
+    ) -> None:
+        """Record whether stored restart protection could be loaded."""
+        self._snapshot = replace(
+            self._snapshot,
+            checkpoint_load_failed=failed,
+            registration_ready=registration_ready,
+        )
+
+    def set_checkpoint_save_status(
+        self, *, failed: bool, registration_ready: bool
+    ) -> None:
+        """Keep save failures visible until storage acknowledges a new write."""
+        self._snapshot = replace(
+            self._snapshot,
+            checkpoint_save_failed=failed,
+            registration_ready=registration_ready,
+        )
+
     def invalidate(self) -> None:
         """Discard the window while retaining the source timestamp watermark."""
         self._reset_window()
-        self._snapshot = DirectionalBatteryPowerSnapshot(self._snapshot.qualified)
+        self._snapshot = replace(self._snapshot, interval=None, average=None)
 
     def publish(self, received_at: datetime) -> None:
         """Expose the staged window after the source checkpoint is acknowledged."""
@@ -111,10 +138,11 @@ class DirectionalBatteryPower:
             < CLOUD_TELEMETRY_STALE_AFTER_S
         ):
             return
-        self._snapshot = DirectionalBatteryPowerSnapshot(
-            self._snapshot.qualified or self._next_interval is not None,
-            self._next_interval,
-            self._next_average,
+        self._snapshot = replace(
+            self._snapshot,
+            qualified=self._snapshot.qualified or self._next_interval is not None,
+            interval=self._next_interval,
+            average=self._next_average,
         )
 
     def source_clock_is_current(self, reported_at: datetime) -> bool:

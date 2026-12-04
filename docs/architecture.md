@@ -82,8 +82,10 @@ entities. Changes that alter platform topology still reload the config entry, bu
 platforms can recreate entities promptly. Setup constructs a new coordinator and
 private session. The previous lifecycle cancels its tasks and shuts down.
 New option and device selections are applied before restored data is published,
-followed by a background refresh. Cold setup requires an authoritative first refresh except for isolated
-charger-status server failures.
+followed by a background refresh. Cold setup normally runs an authoritative
+first refresh. Isolated charger-status server failures allow degraded setup.
+Site-only startup reads lifetime energy in the background when directional power
+is enabled.
 Battery status and inverter inventory readiness also participate in topology
 comparison. Restored discovery metadata preserves device identities without
 restoring authoritative endpoint payloads. The first successful refresh must
@@ -793,9 +795,18 @@ was revised. The group's qualification and both power readings participate in
 coordinator snapshot equality. Each entity uses the group's source timestamp
 for freshness. Reloads use saved raw counters and a checksum of closed history
 to detect a dropout or revision. The group publishes after storage acknowledges
-the checkpoint and the refresh is still current. First-time entity registration requires
-the opt-in directional power setting and a
-[verified short-window reading](api/directional_battery_power.md).
+the checkpoint and the refresh is still current. The opt-in directional power
+setting registers the sensors on the known IQ Battery device. Startup can
+discover the IQ Battery and load the sensor platform while the background power
+task reads lifetime energy. The group shows
+**Unknown** while waiting for its first
+[verified short-window reading](api/directional_battery_power.md) in the current
+run and becomes unavailable when a checkpoint cannot be read or saved. The
+integration saves an initial waiting checkpoint before registering the sensors.
+This allows recovery after a restart or entity removal before the cloud supplies
+a baseline. If storage is temporarily unavailable, new entities appear when the
+integration can acknowledge the initial checkpoint. Later checkpoints protect
+the verified source history.
 
 Current Grid Power and Current Battery Power reseed their cumulative-energy
 baselines when missing source channels return, including during reload or reauth.

@@ -169,10 +169,12 @@ WARMUP_DISCOVERY_STAGE = RefreshStage(
     defer_topology=True,
     deadline_s=WARMUP_STAGE_DEADLINE_S,
     parallel_tasks=(
-        method_task(
+        callback_task(
             "battery_site_settings_s",
             "battery site settings",
-            "_async_refresh_battery_site_settings",
+            lambda owner: owner.refresh_runner.async_refresh_battery_discovery_for_warmup(
+                owner._async_refresh_battery_site_settings
+            ),
         ),
     ),
     ordered_tasks=(
@@ -182,11 +184,12 @@ WARMUP_DISCOVERY_STAGE = RefreshStage(
             "battery_runtime",
             "async_refresh_battery_status",
         ),
-        object_method_task(
+        callback_task(
             "devices_inventory_s",
             "device inventory",
-            "inventory_runtime",
-            "_async_refresh_devices_inventory",
+            lambda owner: owner.refresh_runner.async_refresh_battery_discovery_for_warmup(
+                owner.inventory_runtime._async_refresh_devices_inventory
+            ),
         ),
         object_method_task(
             "hems_devices_s",

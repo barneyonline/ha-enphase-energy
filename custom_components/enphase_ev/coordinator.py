@@ -63,6 +63,7 @@ from .api import (
 from .auth_refresh_runtime import AuthRefreshRuntime, ManualAuthRefreshResult
 from .control_updates import ControlUpdates, current_control_value
 from .const import (
+    DIRECTIONAL_BATTERY_ENERGY_FIELDS,
     AUTH_BLOCKED_COOLDOWN_S,
     BATTERY_MIN_SOC_FALLBACK,
     CONF_ACCESS_TOKEN,
@@ -1115,8 +1116,8 @@ class EnphaseCoordinator(
                 if config_entry is not None
                 else None
             ),
-            publish_directional_energy=(
-                self._publish_directional_battery_energy
+            publish_directional_battery_state=(
+                self._publish_directional_battery_state
                 if config_entry is not None
                 else None
             ),
@@ -1440,9 +1441,34 @@ class EnphaseCoordinator(
         current = self.data if isinstance(self.data, dict) else {}
         self.publish_enrichment(dict(current))
 
-    def _publish_directional_battery_energy(self) -> None:
+    def _publish_directional_battery_state(self, source: str) -> None:
         if self.data is not None:
-            self.publish_runtime_state_update("directional_battery_energy")
+            self.publish_runtime_state_update(source)
+
+    async def async_prepare_directional_battery_power_registration(self) -> None:
+        """Prepare the stored checkpoint before the sensor platform registers."""
+        await self.energy.async_prepare_directional_battery_power_registration()
+
+    def directional_battery_power_supported(self) -> bool:
+        """Check the option and require positive evidence for the IQ Battery."""
+        power = self.directional_battery_power_snapshot
+        return (
+            power is not None
+            and site_battery_device_available(self)
+            and (
+                self.battery_has_encharge is True
+                or self.inventory_view.has_type("encharge")
+                or power.qualified
+                or has_directional_battery_entities(
+                    self.hass,
+                    self.site_id,
+                    (
+                        *DIRECTIONAL_BATTERY_ENERGY_FIELDS,
+                        *DIRECTIONAL_BATTERY_POWER_FIELDS,
+                    ),
+                )
+            )
+        )
 
     def _directional_battery_energy_active(self) -> bool:
         """Allow directional writes only while platforms can receive the state."""
@@ -3512,17 +3538,23 @@ class EnphaseCoordinator(
         self._has_successful_refresh = True
         if context.first_refresh and not context.minimal_setup_refresh:
             self._start_first_refresh_followups(context)
-        site_energy_start = time.monotonic()
-        try:
-            await self.energy._async_refresh_site_energy()
-            if not self.runtime_active:
-                raise asyncio.CancelledError
-        except (asyncio.CancelledError, Exception):
-            await self._async_cancel_first_refresh_followups(context)
-            raise
-        self.discovery_snapshot.sync_site_energy_discovery_state()
-        self._sync_site_energy_issue()
-        phase_timings["site_energy_s"] = round(time.monotonic() - site_energy_start, 3)
+        if not (
+            context.minimal_setup_refresh
+            and self.directional_battery_power_snapshot is not None
+        ):
+            site_energy_start = time.monotonic()
+            try:
+                await self.energy._async_refresh_site_energy()
+                if not self.runtime_active:
+                    raise asyncio.CancelledError
+            except (asyncio.CancelledError, Exception):
+                await self._async_cancel_first_refresh_followups(context)
+                raise
+            self.discovery_snapshot.sync_site_energy_discovery_state()
+            self._sync_site_energy_issue()
+            phase_timings["site_energy_s"] = round(
+                time.monotonic() - site_energy_start, 3
+            )
         if context.first_refresh and not context.minimal_setup_refresh:
             await self._async_await_first_refresh_followups(context)
         elif not context.first_refresh:

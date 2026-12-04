@@ -47,7 +47,8 @@ _LOGGER = logging.getLogger(__name__)
 type DirectionalBatterySource = tuple[date, str]
 type _BatteryBucket = tuple[float | None, ...]
 _PENDING_ENERGY_RESTORES = f"{DOMAIN}_directional_battery_energy_restores"
-_ENERGY_STORE_LOCKS = f"{DOMAIN}_directional_battery_energy_store_locks"
+_STORE_LOCKS = f"{DOMAIN}_directional_battery_store_locks"
+_POWER_AWAITING_FIRST_WINDOW = {"awaiting_first_window": True}
 _MAX_PAIR_OFFSET_CHARS = len(str(round(float_info.max))) + 1
 # Below this Wh value the float kWh conversion round-trips whole Wh safely.
 _EXACT_RECORDER_WH_THRESHOLD = 2**50
@@ -95,8 +96,25 @@ def directional_battery_store(
     feature = "power" if for_power else "energy"
     key = f"{DOMAIN}.directional_battery_{feature}.{site_key}"
     if for_power:
-        return AcknowledgedStore(hass, 1, key, private=True)
+        return _DirectionalBatteryPowerStore(hass, key)
     return _DirectionalBatteryEnergyStore(hass, key)
+
+
+def _directional_battery_store_lock(hass: HomeAssistant, key: str) -> asyncio.Lock:
+    locks: WeakValueDictionary[str, asyncio.Lock] = hass.data.setdefault(
+        _STORE_LOCKS, WeakValueDictionary()
+    )
+    lock = locks.get(key) or asyncio.Lock()
+    locks[key] = lock
+    return lock
+
+
+class _DirectionalBatteryPowerStore(AcknowledgedStore):
+    """Share checkpoint transactions between runtimes for the same site."""
+
+    def __init__(self, hass: HomeAssistant, key: str) -> None:
+        super().__init__(hass, 1, key, private=True)
+        self.checkpoint_lock = _directional_battery_store_lock(hass, key)
 
 
 @dataclass(frozen=True, slots=True)
@@ -122,11 +140,7 @@ class _DirectionalBatteryEnergyStore(AcknowledgedStore):
         self._pending_restores: dict[str, _PendingEnergyRestore] = hass.data.setdefault(
             _PENDING_ENERGY_RESTORES, {}
         )
-        locks: WeakValueDictionary[str, asyncio.Lock] = hass.data.setdefault(
-            _ENERGY_STORE_LOCKS, WeakValueDictionary()
-        )
-        self._operation_lock = locks.get(key) or asyncio.Lock()
-        locks[key] = self._operation_lock
+        self._operation_lock = _directional_battery_store_lock(hass, key)
 
     @property
     def restore_pending(self) -> bool:
@@ -850,6 +864,13 @@ class DirectionalBatteryEnergy:
         self._loaded = store is None
         self._history_readable = store is None
         self._power_loaded = power_store is None
+        self._power_checkpoint_lock = (
+            power_store.checkpoint_lock
+            if isinstance(power_store, _DirectionalBatteryPowerStore)
+            else asyncio.Lock()
+        )
+        self._power_registration_requested = False
+        self._power_registration_prepared = False
         self._history: _BatteryHistory | None = None
         self._saved_history: _BatteryHistory | None = None
         self._history_save_needs_retry = False
@@ -861,6 +882,7 @@ class DirectionalBatteryEnergy:
         self._pending_power_source_history: _BatteryHistory | None = None
         self._load_warning_logged = False
         self._power_load_warning_logged = False
+        self._power_registration_warning_logged = False
 
     def site_context_refresh_due(self) -> bool:
         """Retry once startup supplies site metadata after a lifetime read."""
@@ -876,8 +898,37 @@ class DirectionalBatteryEnergy:
 
     async def async_load(
         self,
+        *,
+        prepare_power_registration: bool = False,
     ) -> tuple[DirectionalBatteryRecovery, DirectionalBatteryRecovery | None] | None:
         """Load both histories and return any cumulative floor discovered late."""
+        async with self._power_checkpoint_lock:
+            self._power_registration_requested |= prepare_power_registration
+            recovery = await self._async_load()
+            if (
+                self._power_registration_requested
+                and self.power_checkpoint_ready
+                and self._power_store is not None
+                and self._saved_power_checkpoint is None
+                and not self._power_registration_prepared
+            ):
+                try:
+                    await self._power_store.async_save(
+                        dict(_POWER_AWAITING_FIRST_WINDOW)
+                    )
+                except (HomeAssistantError, OSError):
+                    if not self._power_registration_warning_logged:
+                        _LOGGER.warning(
+                            "Unable to save the initial directional battery power checkpoint"
+                        )
+                        self._power_registration_warning_logged = True
+                else:
+                    self._power_registration_prepared = True
+            return recovery
+
+    async def _async_load(
+        self,
+    ) -> tuple[DirectionalBatteryRecovery, DirectionalBatteryRecovery | None] | None:
         if not self._enabled:
             return None
         if self._site_timezone is not None:
@@ -944,6 +995,13 @@ class DirectionalBatteryEnergy:
             self._warn_power_load_once(
                 "Unable to load directional battery power checkpoint"
             )
+            return
+        if (
+            isinstance(saved, dict)
+            and len(saved) == 1
+            and saved.get("awaiting_first_window") is True
+        ):
+            self._power_registration_prepared = self._power_loaded = True
             return
         checkpoint = await self._decode_power_checkpoint(saved)
         if saved is None and self._stored_history_record is not None:
@@ -1072,6 +1130,12 @@ class DirectionalBatteryEnergy:
         """Persist the power checkpoint before publishing a window."""
         if self._power_store is None:
             return True
+        async with self._power_checkpoint_lock:
+            return await self._async_save_power(self._power_store, recovery)
+
+    async def _async_save_power(
+        self, store: Store[dict[str, object]], recovery: DirectionalBatteryRecovery
+    ) -> bool:
         previous = self._saved_power_checkpoint
         prior_recovery = (
             previous.recovery
@@ -1112,7 +1176,7 @@ class DirectionalBatteryEnergy:
         checkpoint = _PowerCheckpoint(signature, signature_size, recovery)
         if checkpoint != previous or self._power_checkpoint_needs_migration:
             try:
-                await self._power_store.async_save(checkpoint.as_dict())
+                await store.async_save(checkpoint.as_dict())
             except (HomeAssistantError, OSError):
                 _LOGGER.warning("Unable to save directional battery power checkpoint")
                 return False
@@ -1210,15 +1274,35 @@ class DirectionalBatteryEnergy:
         )
 
     @property
+    def power_registration_ready(self) -> bool:
+        """Return whether adding registry rows can preserve restart protection."""
+        return (
+            self._power_store is None
+            or self._power_registration_prepared
+            or self._saved_power_checkpoint is not None
+            or (
+                self._has_previous_power_entities is not None
+                and self._has_previous_power_entities()
+            )
+        )
+
+    @property
+    def power_checkpoint_retry_pending(self) -> bool:
+        """Retry local checkpoint recovery even when cloud reads are paused."""
+        return self._power_registration_requested and (
+            not self.power_checkpoint_ready or not self.power_registration_ready
+        )
+
+    @property
+    def power_checkpoint_ready(self) -> bool:
+        """Return whether the stored power and cumulative references can be used."""
+        return self._power_loaded and self._history_readable
+
+    @property
     def power_source_context_ready(self) -> bool:
         # A transient read failure can still conceal a newer cumulative floor.
         # A successful read may establish that there is no usable floor.
-        return (
-            self._enabled
-            and self._power_loaded
-            and self._history_readable
-            and self._zone is not None
-        )
+        return self._enabled and self.power_checkpoint_ready and self._zone is not None
 
     @property
     def power_history_pending(self) -> bool:

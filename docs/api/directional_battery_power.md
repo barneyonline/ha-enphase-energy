@@ -18,11 +18,12 @@ between Enphase report timestamps. For example, 50 Wh over 300 seconds is
 600 W. Reports under five minutes accumulate toward the minimum window.
 Daily bucket width describes the aggregation period and can contain several
 closer report timestamps for the current partial day. A valid interval with
-unchanged counters can report 0 W. Missing channels or an invalid interval make
-the group unavailable. A reconciled decrease in the current day's counters on
-an advancing report clock resets both calculations and seeds a new power
-baseline. During a verified revision, the last measured readings stay
-visible with their original timestamps. They expire at the normal deadline.
+unchanged counters can report 0 W. After the integration publishes a reading,
+missing channels or an invalid interval make the group unavailable. A reconciled
+decrease in the current day's counters on an advancing report clock resets both
+calculations and seeds a new power baseline. During a verified revision, the last
+measured readings stay visible with their original timestamps. They expire at
+the normal deadline.
 Power updates after a full, reconciled window following the new baseline. The
 counters for one or both directions and their direct aggregate can fall during
 a cloud dropout, sometimes over successive reports. The group waits for both
@@ -87,8 +88,10 @@ total is negligible. The calculator accepts an unchanged directional pair
 only when its direct counter also has zero raw change. The final readings round
 to the nearest watt, so movement below half a watt can display as 0 W.
 These checks have fixture coverage. The available
-recordings do not establish a real-world window error bound. Registration
-requires the power option and an accepted window.
+recordings do not establish a real-world window error bound. On sites with a
+known IQ Battery, the sensors are registered when directional power is enabled.
+They show **Unknown** while waiting for the first accepted window after startup
+or re-enabling. A checkpoint failure makes them unavailable.
 
 ## Captures needed to validate accuracy
 
