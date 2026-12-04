@@ -1394,6 +1394,7 @@ class TariffRuntime:
     def __init__(self, coordinator: EnphaseCoordinator) -> None:
         self.coordinator = coordinator
         self._write_lock = asyncio.Lock()
+        self._refresh_lock = asyncio.Lock()
         self._last_write_partial = False
         self._acknowledged_history: tuple[
             tuple[float, dict[str, object], dict[str, object], dict[str, object]], ...
@@ -1494,10 +1495,14 @@ class TariffRuntime:
             self.coordinator._endpoint_family_should_run(TARIFF_ENDPOINT_FAMILY)
         )
 
-    @control_readback("tariff")
     async def async_refresh(self, *, force: bool = False) -> None:
         """Refresh tariff billing and rate snapshots."""
 
+        async with self._refresh_lock:
+            await self._async_read_tariff(force=force)
+
+    @control_readback("tariff")
+    async def _async_read_tariff(self, *, force: bool) -> None:
         coord = self.coordinator
         if not self._runtime_active():
             return

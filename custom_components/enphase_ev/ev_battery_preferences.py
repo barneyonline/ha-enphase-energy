@@ -12,6 +12,12 @@ from aiohttp import ClientResponseError
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 
 from .const import DOMAIN
+from .api_client.common import (
+    check_evse_write_authority,
+    evse_paired_write_scope,
+    evse_write_readback_scope,
+)
+from .api_client.errors import EnlightenReadSuperseded
 
 if TYPE_CHECKING:
     from .battery_runtime import BatteryRuntime
@@ -147,6 +153,16 @@ class EVBatteryPreferences:
         """Report an in-flight Settings read or preference write."""
         return self._lock.locked()
 
+    def require_write_capability(self) -> None:
+        """Confirm the charger can still use the site battery preference."""
+        self.runtime.assert_ai_managed_settings_writable()
+        if not self.available:
+            raise ServiceValidationError(
+                "Battery-to-EV preferences are unavailable.",
+                translation_domain=DOMAIN,
+                translation_key="battery_settings_updates_unavailable",
+            )
+
     def _observe_manual_write_settings(
         self, payload: object, read_generation: int, started: float
     ) -> EVBatteryPreference | None:
@@ -178,12 +194,20 @@ class EVBatteryPreferences:
         async with self._lock:
             self.runtime.assert_ai_managed_settings_writable()
             coord = self.runtime.coordinator
-            await self.runtime.async_ensure_battery_write_access_confirmed()
+            try:
+                with evse_write_readback_scope(require_capability=False):
+                    await self.runtime.async_ensure_battery_write_access_confirmed()
+            except EnlightenReadSuperseded as err:
+                raise ServiceValidationError(
+                    translation_domain=DOMAIN,
+                    translation_key="charger_status_unavailable",
+                ) from err
             self.generation += 1
             try:
                 read_generation = self.runtime.profile_read_generation
                 started = time.monotonic()
-                payload = await coord.client.battery_settings_details()
+                with evse_write_readback_scope(require_capability=False):
+                    payload = await coord.client.battery_settings_details()
                 self.runtime.storm_guard_stuck_profile.note_settings(payload, started)
                 current = self._observe_manual_write_settings(
                     payload, read_generation, started
@@ -220,10 +244,24 @@ class EVBatteryPreferences:
                 expected = EVBatteryPreference(
                     target_enabled, int(target_limit), current.minimum
                 )
+                check_evse_write_authority()
+
+                def require_companion() -> None:
+                    latest = self.value
+                    if latest is None or (
+                        (enabled is None and latest.enabled != current.enabled)
+                        or (limit is None and latest.limit != current.limit)
+                    ):
+                        raise ServiceValidationError(
+                            translation_domain=DOMAIN,
+                            translation_key="ev_battery_update_unconfirmed",
+                        )
+
                 try:
-                    response = await coord.client.set_ev_battery_preference(
-                        enabled=expected.enabled, limit=expected.limit
-                    )
+                    with evse_paired_write_scope(require_companion):
+                        response = await coord.client.set_ev_battery_preference(
+                            enabled=expected.enabled, limit=expected.limit
+                        )
                 except ClientResponseError as err:
                     if err.status != HTTPStatus.BAD_REQUEST:
                         raise
@@ -243,8 +281,16 @@ class EVBatteryPreferences:
                         translation_domain=DOMAIN,
                         translation_key="ev_battery_update_unconfirmed",
                     )
+                if getattr(coord, "runtime_active", True) is False:
+                    return
                 started = time.monotonic()
-                readback = await coord.client.battery_settings_details()
+                try:
+                    with evse_write_readback_scope():
+                        readback = await coord.client.battery_settings_details()
+                except EnlightenReadSuperseded:
+                    if getattr(coord, "runtime_active", True) is False:
+                        return
+                    raise
                 confirmed = self._observe_manual_write_settings(
                     readback, read_generation, started
                 )
@@ -259,6 +305,11 @@ class EVBatteryPreferences:
                     )
             except ServiceValidationError:
                 raise
+            except EnlightenReadSuperseded as err:
+                raise ServiceValidationError(
+                    translation_domain=DOMAIN,
+                    translation_key="charger_status_unavailable",
+                ) from err
             except (Exception, asyncio.CancelledError):
                 # A failure can follow an accepted write. Do not report cached success.
                 self.value = None

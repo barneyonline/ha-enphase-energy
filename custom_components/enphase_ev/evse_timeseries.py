@@ -14,7 +14,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.util import dt as dt_util
 
 from .api import EVSETimeseriesUnavailable, InvalidPayloadError
-from .cloud_retry import retry_after_delay, transient_backoff_delay
+from .cloud_retry import ReadCooldown, retry_after_delay, transient_backoff_delay
 from .log_redaction import redact_text
 
 _LOGGER = logging.getLogger(__name__)
@@ -205,6 +205,29 @@ class EVSETimeseriesManager:
         if self._lifetime_cache is None:
             return 0
         return len(self._lifetime_cache[1])
+
+    def capture_cooldowns(self) -> tuple[tuple[str, ReadCooldown], ...]:
+        return tuple(
+            (endpoint, cooldown)
+            for endpoint, state in self._endpoint_state.items()
+            if (
+                cooldown := ReadCooldown.active(
+                    state["backoff_until"], int(str(state["failures"]))
+                )
+            )
+            is not None
+        )
+
+    def restore_cooldowns(
+        self, cooldowns: tuple[tuple[str, ReadCooldown], ...]
+    ) -> None:
+        for endpoint, cooldown in cooldowns:
+            self._endpoint_state_for(endpoint).update(
+                available=False,
+                failures=cooldown.failures,
+                backoff_until=cooldown.until,
+                backoff_ends_utc=cooldown.utc_deadline,
+            )
 
     def _endpoint_state_for(self, endpoint: str) -> dict[str, object]:
         return self._endpoint_state[endpoint]
@@ -472,10 +495,17 @@ class EVSETimeseriesManager:
         payloads: dict[str, dict[str, object]],
         *,
         day_local: datetime,
+        fresh_only: bool = False,
     ) -> None:
+        include_daily = not fresh_only or self._daily_cache_fresh(
+            self._day_key(day_local)
+        )
+        include_lifetime = not fresh_only or self._lifetime_cache_fresh()
         for serial, entry in payloads.items():
-            daily = self.daily_entry(serial, day_local=day_local)
-            lifetime = self.lifetime_entry(serial)
+            daily = (
+                self.daily_entry(serial, day_local=day_local) if include_daily else None
+            )
+            lifetime = self.lifetime_entry(serial) if include_lifetime else None
             if isinstance(daily, dict):
                 value = daily.get("energy_kwh")
                 if value is not None:

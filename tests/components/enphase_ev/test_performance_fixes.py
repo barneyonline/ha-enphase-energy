@@ -473,11 +473,9 @@ async def test_warmup_and_poll_share_timeseries_acquisition(
     coord.client.evse_timeseries_daily_energy = AsyncMock(return_value=PAYLOAD)
     monkeypatch.setattr(coord.energy, "site_energy_refresh_due", lambda: False)
     monkeypatch.setattr(coord.inventory_runtime, "inverters_refresh_due", lambda: False)
-    working = {"EV": {}}
+    coord.data = {"EV": {}}
     warmup = asyncio.create_task(
-        coord.refresh_runner.async_refresh_evse_timeseries_for_warmup(
-            working_data=working
-        )
+        coord.refresh_runner.async_refresh_evse_timeseries_for_warmup()
     )
     await entered.wait()
     plan = build_post_session_followup_plan(coord, DAY)
@@ -489,7 +487,7 @@ async def test_warmup_and_poll_share_timeseries_acquisition(
     await asyncio.gather(warmup, poll)
     coord.client.evse_timeseries_lifetime_energy.assert_awaited_once()
     coord.client.evse_timeseries_daily_energy.assert_awaited_once_with(start_date=DAY)
-    assert working["EV"]["evse_daily_energy_kwh"] == 2.0
+    assert coord.data["EV"]["evse_daily_energy_kwh"] == 2.0
     assert coord.evse_timeseries._acquisitions == {}
 
 
@@ -1019,7 +1017,7 @@ async def test_old_hems_credentials_cannot_change_lifetime_fallback(
     assert coord.energy.site_energy["heat_pump"].value_kwh == 2
 
 
-async def test_retirement_during_startup_power_skips_warmup_discovery(
+async def test_retirement_during_startup_power_prevents_late_publication(
     coordinator_factory, monkeypatch
 ):
     from custom_components.enphase_ev import refresh_runner
@@ -1051,7 +1049,7 @@ async def test_retirement_during_startup_power_skips_warmup_discovery(
     release.set()
     await warmup
 
-    plan.assert_not_called()
+    plan.assert_called_once_with(coord)
     publish.assert_not_called()
     assert coord.setup_milestones == {"core_ready": 0.0}
     assert coord.startup_power_phase_timings == {}
@@ -1123,7 +1121,7 @@ async def test_retirement_during_energy_refresh_stops_followups(
         monkeypatch.setattr(coord, "_async_refresh_inverters", queue_topology)
         monkeypatch.setattr(coord, "_refresh_cached_topology", topology_rebuild)
         refresh = coord._async_run_post_session_refresh_pipeline(
-            coord._start_refresh_pipeline(), {}, DAY
+            coord._start_refresh_pipeline(), DAY
         )
     else:
         followup = AsyncMock()
@@ -1250,7 +1248,7 @@ async def test_retirement_during_later_followups_skips_refresh_finalization(
             coord.inventory_runtime, "inverters_refresh_due", lambda: False
         )
         refresh = coord._async_run_post_session_refresh_pipeline(
-            coord._start_refresh_pipeline(), {}, DAY
+            coord._start_refresh_pipeline(), DAY
         )
 
     task = asyncio.create_task(refresh)
@@ -1347,7 +1345,7 @@ async def test_retirement_stops_secondary_warmup_lookups(
 ):
     coord = coordinator_factory()
     serial = next(iter(coord.serials))
-    working_data = {serial: {"sn": serial}}
+    coord.data = {serial: {"sn": serial}}
     entered, release = asyncio.Event(), asyncio.Event()
 
     async def hold_lookup(*_args, **_kwargs):
@@ -1376,22 +1374,22 @@ async def test_retirement_stops_secondary_warmup_lookups(
         runner.async_run_refresh_call(
             "secondary_evse_state_s",
             "secondary EVSE state",
-            lambda: runner.async_refresh_secondary_evse_state_for_warmup(
-                working_data=working_data
-            ),
+            runner.async_refresh_secondary_evse_state_for_warmup,
         )
     )
     try:
         await asyncio.wait_for(entered.wait(), timeout=1)
+        issued = [lookup.await_count for lookup in lookups]
         coord.mark_runtime_stopped()
     finally:
         release.set()
         (result,) = await asyncio.gather(refresh, return_exceptions=True)
 
-    for lookup in lookups[paused_lookup + 1 :]:
-        lookup.assert_not_awaited()
+    assert [lookup.await_count for lookup in lookups] == issued
+    if paused_lookup == 0:
+        lookups[1].assert_not_awaited()
     assert isinstance(result, asyncio.CancelledError)
-    assert working_data == {serial: {"sn": serial}}
+    assert coord.data == {serial: {"sn": serial}}
 
 
 @pytest.mark.parametrize("disconnect", [False, True])
@@ -1428,9 +1426,7 @@ async def test_retired_warmup_config_read_does_not_start_backoff(
         )
         monkeypatch.setattr(coord.client, "_s", session)
         refresh = asyncio.create_task(
-            coord.refresh_runner.async_refresh_secondary_evse_state_for_warmup(
-                working_data={serial: {"sn": serial}}
-            )
+            coord.refresh_runner.async_refresh_secondary_evse_state_for_warmup()
         )
         try:
             await asyncio.wait_for(entered.wait(), timeout=1)

@@ -1,7 +1,7 @@
 """Verify runtime-owned charger state and cancellation at the request boundary."""
 
 import asyncio
-import inspect
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -44,30 +44,36 @@ def test_prune_removes_inactive_serials_from_every_cache():
     assert all(set(getattr(state, name)) == {"active"} for name in state.__slots__)
 
 
-async def test_cancelled_lookup_closes_requests_waiting_for_capacity(
+async def test_cancelled_lookup_never_creates_requests_waiting_for_capacity(
     coordinator_factory,
 ):
     runtime = coordinator_factory().evse_runtime
     runtime._lookup_semaphore = asyncio.Semaphore(1)
     entered = asyncio.Event()
+    stopped = asyncio.Event()
 
     async def request():
         entered.set()
-        await asyncio.Event().wait()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            stopped.set()
 
-    first, queued = request(), request()
-    task = asyncio.create_task(runtime._run_lookup_tasks({"one": first, "two": queued}))
+    queued = AsyncMock()
+    task = asyncio.create_task(
+        runtime._run_lookup_tasks("test", {"one": request, "two": queued})
+    )
     await entered.wait()
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
-    assert inspect.getcoroutinestate(first) == inspect.CORO_CLOSED
-    assert inspect.getcoroutinestate(queued) == inspect.CORO_CLOSED
+    assert stopped.is_set()
+    queued.assert_not_called()
 
 
 async def test_lookup_can_share_future_results(coordinator_factory):
     future = asyncio.get_running_loop().create_future()
     future.set_result("value")
     assert await coordinator_factory().evse_runtime._run_lookup_tasks(
-        {"one": future}
+        "test", {"one": lambda: future}
     ) == {"one": "value"}

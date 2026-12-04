@@ -131,6 +131,9 @@ Enter your Home Assistant URL if prompted by the link.
 
 Requires **Home Assistant 2026.11.0+** (Python 3.14+).
 
+After a manual **Reload**, recent charger readings can appear while the integration reconnects.
+Charger controls become available as Enphase confirms current charger status and any settings they require.
+
 See the [Wiki](https://github.com/barneyonline/ha-enphase-energy/wiki) for installation, setup and troubleshooting.
 
 <details>

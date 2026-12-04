@@ -48,6 +48,7 @@ from .parsing_helpers import (
 )
 from .runtime_helpers import (
     coerce_int,
+    coerce_optional_int,
     copy_diagnostics_value,
     normalize_iso_date,
     redact_battery_payload,
@@ -57,6 +58,7 @@ from .runtime_helpers import (
 )
 from .runtime_health import RuntimeAuthServices, RuntimeHealthServices
 from .scalar_helpers import coerce_binary_bool
+from .serial_discovery import battery_storage_discovery
 from .state_models import (
     InventoryState,
     StateBackedAttribute,
@@ -138,15 +140,23 @@ INVERTER_PARAMETER_MAX_PAGES = (
 @dataclass(frozen=True)
 class CoordinatorTopologySnapshot:
     charger_serials: tuple[str, ...]
-    battery_serials: tuple[str, ...]
+    battery_serials: frozenset[str]
     inverter_serials: tuple[str, ...]
     active_type_keys: tuple[str, ...]
     gateway_iq_router_keys: tuple[str, ...]
-    inventory_ready: bool
+    devices_inventory_ready: bool = False
+    hems_inventory_ready: bool = False
     inverter_telemetry_serials: tuple[str, ...] = ()
-    # Restored serials alone cannot authorize per-device entity discovery.
-    battery_status_ready: bool = False
+    # Registry cleanup requires a complete live roster.
+    confirmed_battery_serials: frozenset[str] | None = None
+    discoverable_battery_serials: frozenset[str] = frozenset()
     inverter_inventory_ready: bool = False
+    gateway_router_inventory_ready: bool = False
+    charger_inventory_ready: bool = False
+
+    @property
+    def inventory_ready(self) -> bool:
+        return self.devices_inventory_ready or self.hems_inventory_ready
 
 
 @dataclass(frozen=True)
@@ -199,6 +209,9 @@ class InventoryRuntime:
         self.coordinator = coordinator
         self.health = RuntimeHealthServices(coordinator)
         self.auth = RuntimeAuthServices(coordinator)
+        self._devices_inventory_lock = asyncio.Lock()
+        self._hems_devices_lock = asyncio.Lock()
+        self._inverters_lock = asyncio.Lock()
         self._hems_devices_auth_backoff_until: float | None = None
         self._inverter_parameter_last_request_mono: float | None = None
         self._inverter_diagnostic_attempts: dict[str, float] = {}
@@ -208,6 +221,10 @@ class InventoryRuntime:
         self._gateway_inventory_verified_until: float | None = None
         self._gateway_inventory_restored = False
         self._dashboard_inventory_observed = False
+        self._dashboard_router_groups: list[dict[str, object]] = []
+        self._explicit_empty_evse_inventory = False
+        self._gateway_router_inventory_source: tuple[object, object, bool] | None = None
+        self._gateway_router_inventory_confirmed = False
         self._ambiguous_gateway_preferences: set[str] = set()
         self._ambiguous_phase_map_serials: set[str] = set()
         self.discovery_state = coordinator.discovery_state
@@ -821,11 +838,9 @@ class InventoryRuntime:
         self, snapshot: CoordinatorTopologySnapshot
     ) -> dict[str, object]:
         return {
-            "inventory_ready": bool(snapshot.inventory_ready),
-            "devices_inventory_ready": bool(
-                getattr(self, "_devices_inventory_ready", False)
-            ),
-            "hems_inventory_ready": bool(getattr(self, "_hems_inventory_ready", False)),
+            "inventory_ready": snapshot.inventory_ready,
+            "devices_inventory_ready": snapshot.devices_inventory_ready,
+            "hems_inventory_ready": snapshot.hems_inventory_ready,
             "charger_count": len(snapshot.charger_serials),
             "battery_count": len(snapshot.battery_serials),
             "inverter_count": len(snapshot.inverter_serials),
@@ -951,22 +966,24 @@ class InventoryRuntime:
             if key
         )
         inverter_serials = tuple(self.iter_inverter_serials())
+        battery_discovery = battery_storage_discovery(self.coordinator)
         return CoordinatorTopologySnapshot(
             charger_serials=tuple(self.iter_serials()),
-            battery_serials=tuple(self.iter_battery_serials()),
-            battery_status_ready=isinstance(
-                getattr(self.coordinator, "_battery_status_payload", None), dict
-            ),
+            battery_serials=frozenset(self.iter_battery_serials()),
+            confirmed_battery_serials=battery_discovery.confirmed_serials,
+            discoverable_battery_serials=battery_discovery.discoverable_serials,
             inverter_serials=inverter_serials,
             inverter_inventory_ready=isinstance(
                 getattr(self.coordinator, "_inverters_inventory_payload", None), dict
             ),
             active_type_keys=tuple(self.iter_type_keys()),
             gateway_iq_router_keys=router_keys,
-            inventory_ready=bool(
+            devices_inventory_ready=bool(
                 getattr(self, "_devices_inventory_ready", False)
-                or getattr(self, "_hems_inventory_ready", False)
             ),
+            hems_inventory_ready=bool(getattr(self, "_hems_inventory_ready", False)),
+            gateway_router_inventory_ready=self.gateway_router_inventory_ready,
+            charger_inventory_ready=self.coordinator.active_evse_serials() is not None,
             inverter_telemetry_serials=tuple(
                 serial
                 for serial in inverter_serials
@@ -992,6 +1009,9 @@ class InventoryRuntime:
             # Batch refreshes coalesce Home Assistant entity-registry notifications.
             self._topology_refresh_pending = True
             return False
+        return self._publish_topology()
+
+    def _publish_topology(self) -> bool:
         try:
             self._rebuild_inventory_summary_caches()
             snapshot = self._current_topology_snapshot()
@@ -1021,7 +1041,14 @@ class InventoryRuntime:
     def _end_topology_refresh_batch(self) -> bool:
         if self._topology_refresh_suppressed > 0:
             self._topology_refresh_suppressed -= 1
-        if self._topology_refresh_suppressed > 0 or not self._topology_refresh_pending:
+        if self._topology_refresh_suppressed > 0:
+            return False
+        return self.publish_pending_topology()
+
+    @_typed_callback
+    def publish_pending_topology(self) -> bool:
+        """Publish completed discovery even when another refresh has an open batch."""
+        if not self._topology_refresh_pending:
             return False
         self._topology_refresh_pending = False
         if not self.coordinator.runtime_active:
@@ -1031,7 +1058,7 @@ class InventoryRuntime:
         )
         if callable(override):
             return bool(override())
-        return self._refresh_cached_topology()
+        return self._publish_topology()
 
     async def async_ensure_system_dashboard_diagnostics(self) -> None:
         if (
@@ -1155,18 +1182,9 @@ class InventoryRuntime:
         for bucket in result:
             if not isinstance(bucket, dict):
                 continue
-            raw_type = bucket.get("type")
-            if raw_type is None:
-                raw_type = bucket.get("deviceType")
-            if raw_type is None:
-                raw_type = bucket.get("device_type")
+            raw_type, devices = self._device_inventory_group(bucket)
             type_key = normalize_type_key(raw_type)
-            devices = bucket.get("devices")
-            if not isinstance(devices, list):
-                devices = bucket.get("items")
-            if not isinstance(devices, list):
-                devices = bucket.get("members")
-            if not type_key or not isinstance(devices, list):
+            if not type_key or devices is None:
                 continue
             if type_key not in grouped:
                 grouped[type_key] = {
@@ -1295,27 +1313,64 @@ class InventoryRuntime:
             self._gateway_inventory_restored = True
 
     @staticmethod
-    def _devices_inventory_buckets(payload: object) -> list[dict[str, object]]:
+    def _device_inventory_group(
+        bucket: dict[str, object],
+    ) -> tuple[object, list[object] | None]:
+        raw_type = bucket.get("type")
+        if raw_type is None:
+            raw_type = bucket.get("deviceType")
+        if raw_type is None:
+            raw_type = bucket.get("device_type")
+        for field in ("devices", "items", "members"):
+            members = bucket.get(field)
+            if isinstance(members, list):
+                return raw_type, members
+        return raw_type, None
+
+    def _dashboard_confirms_empty_evse(self, payload: object) -> bool:
+        found = False
+        for bucket in self._devices_inventory_buckets(payload, strict=True):
+            raw_type, members = self._device_inventory_group(bucket)
+            if normalize_type_key(raw_type) != "iqevse":
+                continue
+            if members != [] or (
+                "count" in bucket and coerce_optional_int(bucket["count"]) != 0
+            ):
+                return False
+            found = True
+        return found
+
+    @property
+    def evse_inventory_explicitly_empty(self) -> bool:
+        return self._explicit_empty_evse_inventory
+
+    @staticmethod
+    def _devices_inventory_buckets(
+        payload: object, *, strict: bool = False
+    ) -> list[dict[str, object]]:
         if isinstance(payload, list):
-            return [item for item in payload if isinstance(item, dict)]
-        if not isinstance(payload, dict):
+            result: object = payload
+        elif isinstance(payload, dict):
+            result = payload.get("result")
+            if not isinstance(result, list) and isinstance(
+                wrapped := payload.get("value"), dict
+            ):
+                result = wrapped.get("result")
+        else:
+            result = None
+        if not isinstance(result, list):
             return []
-        result = payload.get("result")
-        if isinstance(result, list):
-            return [item for item in result if isinstance(item, dict)]
-        wrapped = payload.get("value")
-        if isinstance(wrapped, dict):
-            wrapped_result = wrapped.get("result")
-            if isinstance(wrapped_result, list):
-                return [item for item in wrapped_result if isinstance(item, dict)]
-        return []
+        buckets = [item for item in result if isinstance(item, dict)]
+        return [] if strict and len(buckets) != len(result) else buckets
 
     _hems_devices_groups = staticmethod(hems_devices_groups)
 
     @classmethod
-    def _legacy_hems_devices_groups(cls, payload: object) -> list[dict[str, object]]:
+    def _legacy_hems_devices_groups(
+        cls, payload: object, *, strict: bool = False
+    ) -> list[dict[str, object]]:
         groups: list[dict[str, object]] = []
-        for bucket in cls._devices_inventory_buckets(payload):
+        for bucket in cls._devices_inventory_buckets(payload, strict=strict):
             bucket_type = cls._hems_bucket_type(
                 bucket.get("type")
                 if bucket.get("type") is not None
@@ -1329,7 +1384,11 @@ class InventoryRuntime:
                 continue
             grouped_devices = bucket.get("devices")
             if not isinstance(grouped_devices, list):
+                if strict:
+                    return []
                 continue
+            if strict and any(not isinstance(group, dict) for group in grouped_devices):
+                return []
             groups.extend(
                 grouped for grouped in grouped_devices if isinstance(grouped, dict)
             )
@@ -1397,7 +1456,7 @@ class InventoryRuntime:
         requested_keys: set[str],
     ) -> tuple[bool, list[dict[str, object]]]:
         members: list[dict[str, object]] = []
-        seen_keys: set[str] = set()
+        seen_keys: set[tuple[str, str]] = set()
         found_group = False
         for grouped in groups:
             for group_key in requested_keys:
@@ -1414,12 +1473,19 @@ class InventoryRuntime:
                     normalized = self._normalize_hems_member(raw_member)
                     if not normalized:
                         continue
-                    dedupe = (
-                        self._type_member_text(
+                    if (
+                        group_key == "gateway"
+                        and self._hems_gateway_device_type(normalized)
+                        == "IQ_ENERGY_ROUTER"
+                    ):
+                        kind = "router"
+                        identity = self._gateway_router_uid(normalized)
+                    else:
+                        kind = "device"
+                        identity = self._type_member_text(
                             normalized, "device_uid", "uid", "serial_number", "name"
                         )
-                        or f"idx:{len(members)}"
-                    )
+                    dedupe = kind, identity or f"idx:{len(members)}"
                     if dedupe in seen_keys:
                         continue
                     seen_keys.add(dedupe)
@@ -1434,13 +1500,101 @@ class InventoryRuntime:
         )
         if dedicated_found:
             return dedicated_members
-        _legacy_found, legacy_members = self._extract_hems_group_members(
-            self._legacy_hems_devices_groups(
+        legacy_groups = (
+            self._dashboard_router_groups
+            if requested_keys == {"gateway"} and self._dashboard_inventory_observed
+            else self._legacy_hems_devices_groups(
                 getattr(self, "_devices_inventory_payload", None)
-            ),
-            requested_keys,
+            )
+        )
+        _legacy_found, legacy_members = self._extract_hems_group_members(
+            legacy_groups, requested_keys
         )
         return legacy_members
+
+    @staticmethod
+    def _hems_gateway_device_type(member: dict[str, object]) -> str | None:
+        raw_type = member.get("device-type")
+        if raw_type is None:
+            raw_type = member.get("device_type", member.get("deviceType"))
+        return (raw_type.strip().upper() or None) if isinstance(raw_type, str) else None
+
+    def hems_gateway_router_members(self) -> list[dict[str, object]]:
+        """Return the router rows used by discovery and entity presentation."""
+        return [
+            member
+            for member in self._hems_group_members("gateway")
+            if isinstance(member, dict)
+            and self._hems_gateway_device_type(member) == "IQ_ENERGY_ROUTER"
+        ]
+
+    @property
+    def gateway_router_inventory_ready(self) -> bool:
+        """Require an explicit, usable gateway roster before retiring routers."""
+        hems_payload = getattr(self, "_hems_devices_payload", None)
+        dashboard_groups = self._dashboard_router_groups
+        stale = bool(getattr(self, "_hems_devices_using_stale", False))
+        previous = self._gateway_router_inventory_source
+        if (
+            previous is None
+            or previous[0] is not hems_payload
+            or previous[1] is not dashboard_groups
+            or previous[2] != stale
+        ):
+            self._gateway_router_inventory_confirmed = (
+                self._validate_gateway_router_inventory(
+                    hems_payload,
+                    dashboard_groups,
+                    stale=stale,
+                )
+            )
+            self._gateway_router_inventory_source = (
+                hems_payload,
+                dashboard_groups,
+                stale,
+            )
+        return self._gateway_router_inventory_confirmed
+
+    def _validate_gateway_router_inventory(
+        self,
+        hems_payload: object,
+        dashboard_groups: list[dict[str, object]],
+        *,
+        stale: bool,
+    ) -> bool:
+        groups = self._hems_devices_groups(hems_payload, strict=True)
+        gateway_lists = [group["gateway"] for group in groups if "gateway" in group]
+        if gateway_lists and stale:
+            return False
+        if not gateway_lists and dashboard_groups:
+            if any(
+                "gateway" in group for group in self._hems_devices_groups(hems_payload)
+            ):
+                return False
+            gateway_lists = [group["gateway"] for group in dashboard_groups]
+        if not gateway_lists:
+            return False
+        seen_routers: set[str] = set()
+        for members in gateway_lists:
+            if not isinstance(members, list):
+                return False
+            for member in members:
+                if not isinstance(member, dict):
+                    return False
+                device_type = self._hems_gateway_device_type(member)
+                if device_type is None:
+                    return False
+                if device_type != "IQ_ENERGY_ROUTER":
+                    continue
+                # Unstable fallback keys are useful for display but can't prove
+                # that a UID-keyed registry entry belongs to a removed router.
+                uid = self._gateway_router_uid(
+                    self._normalize_hems_member(member), require_text=True
+                )
+                if not uid or uid in seen_routers:
+                    return False
+                seen_routers.add(uid)
+        return True
 
     @staticmethod
     def _hems_bucket_type(raw_type: object) -> str | None:
@@ -1638,18 +1792,29 @@ class InventoryRuntime:
     def _gateway_iq_energy_router_records_marker(self) -> tuple[object, ...]:
         return (
             id(getattr(self, "_hems_devices_payload", None)),
-            id(getattr(self, "_devices_inventory_payload", None)),
             id(
-                self._coordinator_backed_attr(
-                    "_restored_gateway_iq_energy_router_records"
-                )
+                self._dashboard_router_groups
+                if self._dashboard_inventory_observed
+                else getattr(self, "_devices_inventory_payload", None)
             ),
+            self.gateway_router_inventory_ready,
+            self.coordinator.discovery_snapshot.router_identity_marker,
         )
 
     @staticmethod
     def _heatpump_status_text(member: dict[str, object] | None) -> str | None:
         status = heatpump_status_text(member)
         return str(status) if status is not None else None
+
+    @classmethod
+    def _gateway_router_uid(
+        cls, member: dict[str, object], *, require_text: bool = False
+    ) -> str | None:
+        for key in ("device-uid", "device_uid", "uid"):
+            value = member.get(key)
+            if identity := cls._summary_identity(value):
+                return identity if not require_text or isinstance(value, str) else None
+        return None
 
     @classmethod
     def _gateway_iq_energy_router_summary_records(
@@ -1659,11 +1824,7 @@ class InventoryRuntime:
         key_counts: dict[str, int] = {}
         for member in members:
             index = len(records) + 1
-            base_key = None
-            for key in ("device-uid", "device_uid", "uid"):
-                base_key = cls._summary_identity(member.get(key))
-                if base_key:
-                    break
+            base_key = cls._gateway_router_uid(member)
             if base_key is None:
                 name_identity = cls._summary_identity(member.get("name"))
                 base_key = (
@@ -2258,6 +2419,12 @@ class InventoryRuntime:
             self._update_shared_state(**updates)
 
     async def _async_refresh_devices_inventory(self, *, force: bool = False) -> None:
+        async with self._devices_inventory_lock:
+            if not self.coordinator.runtime_active:
+                raise asyncio.CancelledError
+            await self._async_read_devices_inventory(force=force)
+
+    async def _async_read_devices_inventory(self, *, force: bool) -> None:
         now = time.monotonic()
         await self._async_refresh_gateway_phase_map(force=force)
         family = "inventory_topology"
@@ -2294,6 +2461,14 @@ class InventoryRuntime:
             return
         gateway_inventory_ready = self.gateway_inventory_ready
         self._dashboard_inventory_observed = True
+        router_groups = [
+            {"gateway": self._redact_battery_payload(group["gateway"])}
+            for group in self._legacy_hems_devices_groups(payload, strict=True)
+            if "gateway" in group
+        ]
+        router_inventory_changed = router_groups != self._dashboard_router_groups
+        if router_inventory_changed:
+            self._dashboard_router_groups = router_groups
         self._gateway_inventory_observed |= "envoy" in grouped
         if "envoy" in grouped:
             self._gateway_inventory_verified_until = now + DEVICES_INVENTORY_CACHE_TTL
@@ -2321,6 +2496,9 @@ class InventoryRuntime:
                     break
             except Exception:
                 continue
+        self._explicit_empty_evse_inventory = (
+            has_active_members and self._dashboard_confirms_empty_evse(payload)
+        )
         if has_active_members:
             if "envoy" not in grouped and (
                 previous_envoys := self._summary_type_bucket_source("envoy")
@@ -2337,7 +2515,11 @@ class InventoryRuntime:
                     else {"value": redacted_payload}
                 ),
             )
+        self.coordinator.discovery_snapshot.remember_gateway_router_identities()
+        if has_active_members:
             self._merge_heatpump_type_bucket()
+        elif router_inventory_changed:
+            self._refresh_cached_topology()
         if grouped and not has_active_members:
             _LOGGER.debug(
                 "Device inventory refresh returned no active members; keeping previous type mapping: %s",
@@ -2374,6 +2556,11 @@ class InventoryRuntime:
         return phase_map_due or callable(fetcher)
 
     async def _async_refresh_hems_devices(self, *, force: bool = False) -> None:
+        async with self._hems_devices_lock:
+            if self.coordinator.runtime_active:
+                await self._async_read_hems_devices(force=force)
+
+    async def _async_read_hems_devices(self, *, force: bool) -> None:
         coord = self.coordinator
         if not coord._heatpump_hems_polling_enabled():
             self._mark_hems_inventory_polling_disabled()
@@ -2561,6 +2748,7 @@ class InventoryRuntime:
             _hems_devices_using_stale=False,
             _hems_inventory_ready=True,
         )
+        coord.discovery_snapshot.remember_gateway_router_identities()
         self._merge_heatpump_type_bucket()
         self._set_shared_state_attr("_hems_devices_cache_until", now + cache_ttl)
         self.auth.note_hems_auth_success(endpoint="hems_devices")
@@ -3801,6 +3989,11 @@ class InventoryRuntime:
 
     async def _async_refresh_inverters(self) -> None:
         """Refresh inverter metadata/status/production and build serial snapshots."""
+        async with self._inverters_lock:
+            if self.coordinator.runtime_active:
+                await self._async_read_inverters()
+
+    async def _async_read_inverters(self) -> None:
         await async_refresh_array_capacity(self)
         coord = self.coordinator
         now = time.monotonic()

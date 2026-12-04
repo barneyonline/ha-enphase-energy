@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 import logging
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, field
+from enum import Enum, auto
 from typing import TYPE_CHECKING
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import (
@@ -20,6 +23,7 @@ from .device_info_helpers import (
 )
 from .device_registry_helpers import (
     device_belongs_to_config_entry,
+    device_config_entry_ids,
 )
 from .device_types import (
     is_dry_contact_type_key,
@@ -41,7 +45,14 @@ from .serial_entity_metadata import (
     BATTERY_ENTITY_UNIQUE_SUFFIXES,
     BATTERY_RETIRED_UNIQUE_SUFFIXES,
     CHARGER_BINARY_SENSOR_UNIQUE_SUFFIXES,
+    CHARGER_BUTTON_UNIQUE_SUFFIXES,
+    CHARGER_FIRMWARE_UPDATE_SUFFIX,
+    CHARGER_NUMBER_UNIQUE_SUFFIXES,
+    CHARGER_SCHEDULE_DAY_SWITCH_SUFFIXES,
+    CHARGER_SELECT_UNIQUE_SUFFIXES,
     CHARGER_SENSOR_UNIQUE_SUFFIXES,
+    CHARGER_SWITCH_UNIQUE_SUFFIXES,
+    CHARGER_TIME_UNIQUE_SUFFIXES,
     battery_entity_serial_from_unique_id,
     charger_entity_serial_from_unique_id,
     inverter_entity_serial_from_unique_id,
@@ -54,7 +65,31 @@ _LOGGER = logging.getLogger(__name__)
 _CHARGER_ENTITY_UNIQUE_ID_SUFFIXES_BY_DOMAIN: dict[str, tuple[str, ...]] = {
     "binary_sensor": CHARGER_BINARY_SENSOR_UNIQUE_SUFFIXES,
     "sensor": CHARGER_SENSOR_UNIQUE_SUFFIXES,
+    "button": CHARGER_BUTTON_UNIQUE_SUFFIXES,
+    "number": CHARGER_NUMBER_UNIQUE_SUFFIXES,
+    "select": CHARGER_SELECT_UNIQUE_SUFFIXES,
+    "switch": (*CHARGER_SWITCH_UNIQUE_SUFFIXES, *CHARGER_SCHEDULE_DAY_SWITCH_SUFFIXES),
+    "time": CHARGER_TIME_UNIQUE_SUFFIXES,
+    "update": (CHARGER_FIRMWARE_UPDATE_SUFFIX,),
 }
+
+
+class _DeviceRemovalResult(Enum):
+    REMOVED = auto()
+    IN_USE = auto()
+    FAILED = auto()
+
+
+@dataclass(slots=True)
+class RegistryCleanupRetry:
+    """Keep failed charger cleanup work until the next authoritative update."""
+
+    charger_devices: dict[str, str] = field(default_factory=dict)
+    charger_entities_pending: bool = False
+
+    @property
+    def pending(self) -> bool:
+        return self.charger_entities_pending or bool(self.charger_devices)
 
 
 def _sync_type_devices(
@@ -257,21 +292,14 @@ def _serial_entity_group_from_unique_id(
         site_text = str(site_id).strip()
     except Exception:  # noqa: BLE001
         site_text = ""
-    if domain == "binary_sensor":
-        serial = charger_entity_serial_from_unique_id(
-            unique_id,
-            _CHARGER_ENTITY_UNIQUE_ID_SUFFIXES_BY_DOMAIN["binary_sensor"],
-        )
-        return ("charger", serial) if serial is not None else None
-    if domain != "sensor":
-        return None
-
     charger_serial = charger_entity_serial_from_unique_id(
         unique_id,
-        _CHARGER_ENTITY_UNIQUE_ID_SUFFIXES_BY_DOMAIN["sensor"],
+        _CHARGER_ENTITY_UNIQUE_ID_SUFFIXES_BY_DOMAIN.get(domain, ()),
     )
     if charger_serial is not None:
         return ("charger", charger_serial)
+    if domain != "sensor":
+        return None
     if site_text:
         battery_serial = battery_entity_serial_from_unique_id(
             unique_id,
@@ -295,10 +323,16 @@ def _prune_inactive_serial_entities(
     entry: EnphaseConfigEntry,
     coord: EnphaseCoordinator,
     site_id: object,
+    *,
+    dev_reg: dr.DeviceRegistry | None = None,
+    retry: RegistryCleanupRetry | None = None,
 ) -> int:
     """Remove owned serial-backed entities no longer present in active discovery."""
 
-    if er is None or not bool(getattr(coord, "_devices_inventory_ready", False)):
+    active_serials_by_group = active_serial_registry_identifiers(coord)
+    if er is None or all(
+        serials is None for serials in active_serials_by_group.values()
+    ):
         return 0
     try:
         ent_reg = er.async_get(hass)
@@ -309,8 +343,15 @@ def _prune_inactive_serial_entities(
             redact_text(err, site_ids=(site_id,)),
         )
         return 0
-    active_serials_by_group = active_serial_registry_identifiers(coord)
     entry_id = getattr(entry, "entry_id", None)
+    retry = retry or RegistryCleanupRetry()
+    active_chargers = active_serials_by_group.get("charger")
+    track_charger_devices = (
+        dev_reg is not None and coord.cached_reload and active_chargers is not None
+    )
+    if track_charger_devices:
+        retry.charger_entities_pending = False
+    device_cleanup_deferred: set[str] = set()
     removed = 0
     for reg_entry in iter_entity_registry_entries(ent_reg):
         entry_domain = getattr(reg_entry, "domain", None)
@@ -337,16 +378,53 @@ def _prune_inactive_serial_entities(
         entity_id = getattr(reg_entry, "entity_id", None)
         if not entity_id:
             continue
+        track_charger = track_charger_devices and group == "charger"
+        device_id = getattr(reg_entry, "device_id", None) if track_charger else None
+        if isinstance(device_id, str):
+            retry.charger_devices[device_id] = serial
+        if entry_domain == "update":
+            # The firmware platform owns the update entity and its history.
+            if isinstance(device_id, str):
+                device_cleanup_deferred.add(device_id)
+            continue
         try:
             ent_reg.async_remove(entity_id)
             removed += 1
         except Exception as err:  # noqa: BLE001
+            if track_charger:
+                retry.charger_entities_pending = True
+                if isinstance(device_id, str):
+                    device_cleanup_deferred.add(device_id)
             _LOGGER.debug(
                 "Failed removing inactive serial entity %s for site %s: %s",
                 redact_identifier(entity_id),
                 redact_site_id(site_id),
                 redact_text(err, site_ids=(site_id,), identifiers=(serial, entity_id)),
             )
+    if (
+        dev_reg is not None
+        and retry.charger_devices
+        and track_charger_devices
+        and active_chargers is not None
+    ):
+        for device_id, serial in list(retry.charger_devices.items()):
+            device = dev_reg.async_get(device_id)
+            if (
+                device is not None
+                and serial not in active_chargers
+                and device.identifiers == {(DOMAIN, serial)}
+                and device_config_entry_ids(device, device_registry=dev_reg)
+                == (entry_id,)
+            ):
+                result = _remove_serial_device_if_empty(
+                    ent_reg, dev_reg.async_remove_device, device_id, (serial,), site_id
+                )
+                if result is _DeviceRemovalResult.FAILED or (
+                    result is _DeviceRemovalResult.IN_USE
+                    and device_id in device_cleanup_deferred
+                ):
+                    continue
+            del retry.charger_devices[device_id]
     if removed:
         _LOGGER.debug(
             "Removed %s inactive serial entities for site %s",
@@ -354,6 +432,35 @@ def _prune_inactive_serial_entities(
             redact_site_id(site_id),
         )
     return removed
+
+
+def _remove_serial_device_if_empty(
+    ent_reg: er.EntityRegistry,
+    remove_device: Callable[[str], object],
+    device_id: str,
+    inactive_serials: Sequence[str],
+    site_id: object,
+) -> _DeviceRemovalResult:
+    remaining_entries = entries_for_device(ent_reg, device_id)
+    if remaining_entries:
+        _LOGGER.debug(
+            "Keeping inactive serial device %s for site %s; %s entities remain",
+            redact_identifier(inactive_serials[0]),
+            redact_site_id(site_id),
+            len(remaining_entries),
+        )
+        return _DeviceRemovalResult.IN_USE
+    try:
+        remove_device(device_id)
+    except Exception as err:  # noqa: BLE001
+        _LOGGER.debug(
+            "Failed removing inactive serial device %s for site %s: %s",
+            redact_identifier(inactive_serials[0]),
+            redact_site_id(site_id),
+            redact_text(err, site_ids=(site_id,), identifiers=inactive_serials),
+        )
+        return _DeviceRemovalResult.FAILED
+    return _DeviceRemovalResult.REMOVED
 
 
 def _remove_empty_inactive_serial_devices(
@@ -418,25 +525,13 @@ def _remove_empty_inactive_serial_devices(
         device_id = getattr(device, "id", None)
         if not device_id:
             continue
-        remaining_entries = entries_for_device(ent_reg, device_id)
-        if remaining_entries:
-            _LOGGER.debug(
-                "Keeping inactive serial device %s for site %s; %s entities remain",
-                redact_identifier(inactive_serials[0]),
-                redact_site_id(site_id),
-                len(remaining_entries),
+        if (
+            _remove_serial_device_if_empty(
+                ent_reg, remove_device, device_id, inactive_serials, site_id
             )
-            continue
-        try:
-            remove_device(device_id)
+            is _DeviceRemovalResult.REMOVED
+        ):
             removed += 1
-        except Exception as err:  # noqa: BLE001
-            _LOGGER.debug(
-                "Failed removing inactive serial device %s for site %s: %s",
-                redact_identifier(inactive_serials[0]),
-                redact_site_id(site_id),
-                redact_text(err, site_ids=(site_id,), identifiers=inactive_serials),
-            )
     if removed:
         _LOGGER.debug(
             "Removed %s inactive serial devices for site %s",
@@ -458,7 +553,7 @@ def _sync_registry_devices(
     _sync_type_devices(entry, coord, dev_reg, site_id)
     _sync_charger_devices(entry, coord, dev_reg, site_id)
     if hass is not None and cleanup:
-        _prune_inactive_serial_entities(hass, entry, coord, site_id)
+        _prune_inactive_serial_entities(hass, entry, coord, site_id, dev_reg=dev_reg)
         _remove_empty_inactive_serial_devices(hass, entry, coord, dev_reg, site_id)
 
 

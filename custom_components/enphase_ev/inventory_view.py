@@ -887,6 +887,11 @@ class InventoryView:
         )
         return deepcopy(info)
 
+    @property
+    def gateway_router_inventory_ready(self) -> bool:
+        """Whether confirmed router membership can authorize registry cleanup."""
+        return self.inventory_runtime.gateway_router_inventory_ready
+
     def gateway_iq_energy_router_records(self) -> list[dict[str, object]]:
         records = self.coordinator.discovery_snapshot.gateway_iq_energy_router_records()
         return [dict(record) for record in records if isinstance(record, dict)]

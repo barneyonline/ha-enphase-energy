@@ -88,6 +88,15 @@ from custom_components.enphase_ev.services import async_setup_services
 from tests.components.enphase_ev.random_ids import RANDOM_SERIAL
 
 
+class _EntrySetupCoordinator:
+    """Provide the shared readiness lifecycle hook for setup doubles."""
+
+    cached_reload = False
+
+    def start_startup_readiness(self) -> None:
+        """Accept observer setup when this double does not publish entity states."""
+
+
 @pytest.fixture(autouse=True)
 def _expose_admin_service_handlers_for_unit_tests(monkeypatch) -> None:
     """Keep direct handler tests focused on routing, not HA authorization."""
@@ -372,7 +381,7 @@ def test_complete_startup_migrations_if_ready_ignores_failing_readiness_check(
     site_id = config_entry.data[CONF_SITE_ID]
     dev_reg = dr.async_get(hass)
 
-    class DummyCoordinator:
+    class DummyCoordinator(_EntrySetupCoordinator):
         def startup_migrations_ready(self) -> bool:
             raise RuntimeError("boom")
 
@@ -417,7 +426,7 @@ def test_complete_startup_migrations_clears_reload_suppression_when_update_not_a
         config_entry.runtime_data = EnphaseRuntimeData(coordinator=SimpleNamespace())
     object.__setattr__(config_entry, "state", ConfigEntryState.LOADED)
 
-    class DummyCoordinator:
+    class DummyCoordinator(_EntrySetupCoordinator):
         def startup_migrations_ready(self) -> bool:
             return True
 
@@ -722,7 +731,7 @@ async def test_async_setup_entry_updates_existing_device(
         sw_version="0.2",
     )
 
-    class DummyCoordinator:
+    class DummyCoordinator(_EntrySetupCoordinator):
         def __init__(self) -> None:
             self.serials = {RANDOM_SERIAL}
             self.data = {
@@ -848,7 +857,7 @@ async def test_async_setup_entry_restores_discovery_before_first_refresh(
     site_id = config_entry.data[CONF_SITE_ID]
     calls: list[str] = []
 
-    class DummyCoordinator:
+    class DummyCoordinator(_EntrySetupCoordinator):
         def __init__(self) -> None:
             self.site_id = site_id
             self.discovery_snapshot = SimpleNamespace(
@@ -903,8 +912,9 @@ async def test_async_setup_entry_restores_discovery_before_first_refresh(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("activity_enabled", [None, False, True])
+@pytest.mark.parametrize("loaded", [True, False])
 async def test_async_setup_entry_restores_handoff_without_blocking_refresh(
-    hass: HomeAssistant, config_entry, monkeypatch, activity_enabled
+    hass: HomeAssistant, config_entry, monkeypatch, activity_enabled, loaded
 ) -> None:
     if activity_enabled is not None:
         hass.config_entries.async_update_entry(
@@ -957,17 +967,18 @@ async def test_async_setup_entry_restores_handoff_without_blocking_refresh(
     )
     refresh = AsyncMock()
     monkeypatch.setattr(
-        "custom_components.enphase_ev.coordinator.EnphaseCoordinator.async_request_refresh",
+        "custom_components.enphase_ev.coordinator.EnphaseCoordinator.async_request_background_refresh",
         refresh,
     )
-    original_runtime.preserve_for_reload = True
-
-    assert await async_unload_entry(hass, config_entry)
-    if original_runtime.activity_publisher is not None:
-        assert original_runtime.activity_publisher._stopped
-        assert not original_runtime.activity_publisher._unsubscribers
-    assert config_entry.runtime_data is None
-    assert await async_setup_entry(hass, config_entry)
+    async with config_entry.setup_lock:
+        assert await async_unload_entry(hass, config_entry)
+        if original_runtime.activity_publisher is not None:
+            assert original_runtime.activity_publisher._stopped
+            assert not original_runtime.activity_publisher._unsubscribers
+        assert config_entry.runtime_data is None
+        assert await async_setup_entry(hass, config_entry)
+        if loaded:
+            object.__setattr__(config_entry, "state", ConfigEntryState.LOADED)
     assert (config_entry.runtime_data.activity_publisher is not None) is (
         activity_enabled is True
     )
@@ -979,11 +990,16 @@ async def test_async_setup_entry_restores_handoff_without_blocking_refresh(
         "available"
     )
     assert first_refresh.call_count == 1
-    refresh.assert_awaited_once_with()
+    if loaded:
+        refresh.assert_awaited_once_with()
+    else:
+        refresh.assert_not_awaited()
     assert (
         config_entry.runtime_data.coordinator.setup_phase_timings["first_refresh_s"]
         == 0.0
     )
+
+    assert await async_unload_entry(hass, config_entry)
 
 
 @pytest.mark.asyncio
@@ -1025,7 +1041,7 @@ async def test_async_setup_entry_uses_background_task_for_schedule_sync_start(
         options={OPT_GRID_PROFILE_CONTROLS_ENABLED: True},
     )
 
-    class DummyCoordinator:
+    class DummyCoordinator(_EntrySetupCoordinator):
         def __init__(self) -> None:
             self.site_id = site_id
             self.schedule_sync = SimpleNamespace(async_start=AsyncMock())
@@ -1072,8 +1088,7 @@ async def test_async_setup_entry_uses_background_task_for_schedule_sync_start(
         ("enphase_ev_schedule_sync_start", True),
     ]
     dummy_coord.refresh_runner.async_start_startup_warmup.assert_not_awaited()
-    dummy_coord.async_refresh_grid_profile_metadata.assert_called_once_with(force=True)
-    dummy_coord.async_refresh_grid_profile_metadata.assert_not_awaited()
+    dummy_coord.async_refresh_grid_profile_metadata.assert_not_called()
     dummy_coord.schedule_sync.async_start.assert_not_awaited()
     assert [
         call(task) for task in background_tasks
@@ -1092,7 +1107,7 @@ async def test_async_setup_entry_registers_evse_schedule_editor_runtime(
         async_start=AsyncMock(), async_add_listener=Mock(return_value=lambda: None)
     )
 
-    class DummyCoordinator:
+    class DummyCoordinator(_EntrySetupCoordinator):
         def __init__(self) -> None:
             self.site_id = site_id
             self.schedule_sync = schedule_sync
@@ -1142,7 +1157,7 @@ async def test_async_setup_entry_uses_background_task_for_startup_warmup(
 ) -> None:
     site_id = config_entry.data[CONF_SITE_ID]
 
-    class DummyCoordinator:
+    class DummyCoordinator(_EntrySetupCoordinator):
         def __init__(self) -> None:
             self.site_id = site_id
             self.refresh_runner = SimpleNamespace(
@@ -1197,7 +1212,7 @@ async def test_async_setup_entry_records_startup_migration_version(
         config_entry=config_entry,
     )
 
-    class DummyCoordinator:
+    class DummyCoordinator(_EntrySetupCoordinator):
         def __init__(self) -> None:
             self.site_id = site_id
 
@@ -1254,7 +1269,7 @@ async def test_async_setup_entry_skips_startup_migrations_when_version_current(
         data={**config_entry.data, "startup_migration_version": 1},
     )
 
-    class DummyCoordinator:
+    class DummyCoordinator(_EntrySetupCoordinator):
         def __init__(self) -> None:
             self.site_id = site_id
 
@@ -1308,7 +1323,7 @@ async def test_async_setup_entry_skips_legacy_cleanup_when_migration_current(
         model="Site",
     )
 
-    class DummyCoordinator:
+    class DummyCoordinator(_EntrySetupCoordinator):
         def __init__(self) -> None:
             self.site_id = site_id
 
@@ -1574,7 +1589,7 @@ async def test_async_setup_entry_updates_title_to_prefixed_site_id(
 ) -> None:
     site_id = config_entry.data[CONF_SITE_ID]
 
-    class DummyCoordinator:
+    class DummyCoordinator(_EntrySetupCoordinator):
         def __init__(self) -> None:
             self.site_id = site_id
             self.schedule_sync = SimpleNamespace(async_start=AsyncMock())
@@ -1625,7 +1640,7 @@ async def test_async_setup_entry_migrates_selected_type_keys_for_microinverters_
         },
     )
 
-    class DummyCoordinator:
+    class DummyCoordinator(_EntrySetupCoordinator):
         def __init__(self) -> None:
             self.site_id = site_id
             self.schedule_sync = SimpleNamespace(async_start=AsyncMock())
@@ -1684,7 +1699,7 @@ async def test_async_setup_entry_does_not_add_heatpump_without_gateway_selection
         },
     )
 
-    class DummyCoordinator:
+    class DummyCoordinator(_EntrySetupCoordinator):
         def __init__(self) -> None:
             self.site_id = site_id
             self.schedule_sync = SimpleNamespace(async_start=AsyncMock())
@@ -1721,7 +1736,7 @@ async def test_async_setup_entry_model_display_variants(
 
     site_id = config_entry.data[CONF_SITE_ID]
 
-    class DummyCoordinator:
+    class DummyCoordinator(_EntrySetupCoordinator):
         def __init__(self) -> None:
             self.site_id = site_id
             self.serials = {"MODEL_ONLY", "DISPLAY_ONLY"}
@@ -1785,7 +1800,7 @@ async def test_async_setup_entry_uses_fallback_name_for_model(
 
     site_id = config_entry.data[CONF_SITE_ID]
 
-    class DummyCoordinator:
+    class DummyCoordinator(_EntrySetupCoordinator):
         def __init__(self) -> None:
             self.site_id = site_id
             self.serials = {"FALLBACK_ONLY"}
@@ -1839,7 +1854,7 @@ async def test_async_setup_entry_registry_sync_listener_handles_exceptions(
     state_listeners: list = []
     state_listeners: list = []
 
-    class DummyCoordinator:
+    class DummyCoordinator(_EntrySetupCoordinator):
         def __init__(self) -> None:
             self.site_id = site_id
             self.serials = {RANDOM_SERIAL}
@@ -1955,6 +1970,9 @@ async def test_async_unload_entry_cancels_background_lifecycle_tasks(
     session_history.clear = Mock(side_effect=_clear_session_history)
 
     class CleanupCoordinator:
+        cached_reload = False
+        startup_readiness = None
+        _stop_runtime_publication = EnphaseCoordinator._stop_runtime_publication
         cleanup_runtime_state = EnphaseCoordinator.cleanup_runtime_state
 
         def __init__(self) -> None:
@@ -1997,7 +2015,9 @@ async def test_async_unload_entry_cancels_background_lifecycle_tasks(
     monkeypatch.setattr(hass.config_entries, "async_forward_entry_unload", unload)
 
     assert await async_unload_entry(hass, config_entry)
-    await asyncio.gather(auth_refresh_task, return_exceptions=True)
+    await asyncio.wait_for(
+        asyncio.gather(auth_refresh_task, return_exceptions=True), timeout=2
+    )
 
     schedule_sync.async_stop.assert_awaited_once()
     assert warmup_task.cancelled
@@ -2357,7 +2377,14 @@ async def test_async_unload_entry_hands_off_preserved_runtime(
     hass: HomeAssistant, config_entry, monkeypatch
 ) -> None:
     schedule_sync = SimpleNamespace(async_stop=AsyncMock())
-    snapshot = object()
+    snapshot = enphase_init.ReloadSnapshot(
+        site_id=config_entry.data[CONF_SITE_ID],
+        discovery={},
+        chargers={},
+        configured_serials=frozenset(),
+        last_success_utc=None,
+        last_update_success=True,
+    )
     coord = SimpleNamespace(
         capture_reload_snapshot=Mock(return_value=snapshot),
         schedule_sync=schedule_sync,
@@ -2368,6 +2395,7 @@ async def test_async_unload_entry_hands_off_preserved_runtime(
     runtime_data = EnphaseRuntimeData(
         coordinator=coord,
         preserve_for_reload=True,
+        applied_data=dict(config_entry.data),
     )
     config_entry.runtime_data = runtime_data
     object.__setattr__(config_entry, "state", ConfigEntryState.LOADED)
@@ -2377,15 +2405,17 @@ async def test_async_unload_entry_hands_off_preserved_runtime(
         AsyncMock(return_value=True),
     )
 
-    assert await async_unload_entry(hass, config_entry)
+    async with config_entry.setup_lock:
+        assert await async_unload_entry(hass, config_entry)
+        handoffs = hass.data[enphase_init._RUNTIME_HANDOFF_KEY]
+        assert handoffs[config_entry.entry_id].snapshot is snapshot
+    await hass.async_block_till_done()
+    assert config_entry.entry_id not in handoffs
 
     schedule_sync.async_stop.assert_awaited_once()
     coord.async_quiesce_for_reload.assert_awaited_once_with()
     coord.async_cleanup_runtime_state.assert_awaited_once_with()
     coord.async_close.assert_awaited_once_with()
-    assert (
-        hass.data[enphase_init._RUNTIME_HANDOFF_KEY][config_entry.entry_id] is snapshot
-    )
     assert config_entry.runtime_data is None
 
 
@@ -2403,6 +2433,7 @@ async def test_async_unload_entry_discards_handoff_when_quiesce_times_out(
     runtime_data = EnphaseRuntimeData(
         coordinator=coord,
         preserve_for_reload=True,
+        applied_data=dict(config_entry.data),
     )
     config_entry.runtime_data = runtime_data
     object.__setattr__(config_entry, "state", ConfigEntryState.LOADED)
@@ -2412,7 +2443,8 @@ async def test_async_unload_entry_discards_handoff_when_quiesce_times_out(
         AsyncMock(return_value=True),
     )
 
-    assert await async_unload_entry(hass, config_entry)
+    async with config_entry.setup_lock:
+        assert await async_unload_entry(hass, config_entry)
 
     coord.async_quiesce_for_reload.assert_awaited_once_with()
     coord.async_cleanup_runtime_state.assert_awaited_once_with()
@@ -3649,7 +3681,7 @@ def test_sync_registry_devices_runs_cleanup_when_requested(
 
     sync_types.assert_called_once_with(config_entry, coord, dev_reg, "site")
     sync_chargers.assert_called_once_with(config_entry, coord, dev_reg, "site")
-    prune.assert_called_once_with(hass, config_entry, coord, "site")
+    prune.assert_called_once_with(hass, config_entry, coord, "site", dev_reg=dev_reg)
     remove_empty.assert_called_once_with(hass, config_entry, coord, dev_reg, "site")
 
 
@@ -4104,7 +4136,7 @@ async def test_startup_migration_removes_evse_type_device_and_inventory_entity(
         device_id=evse_type.id,
     )
 
-    class DummyCoordinator:
+    class DummyCoordinator(_EntrySetupCoordinator):
         def __init__(self) -> None:
             self.site_id = site_id
 
@@ -5747,7 +5779,7 @@ async def test_async_setup_entry_registry_sync_runs_only_for_topology_updates(
     topology_listeners: list = []
     state_listeners: list = []
 
-    class DummyCoordinator:
+    class DummyCoordinator(_EntrySetupCoordinator):
         def __init__(self) -> None:
             self.site_id = site_id
             self.serials = {RANDOM_SERIAL}
@@ -5851,7 +5883,7 @@ async def test_async_setup_entry_registry_sync_listener_swallows_sync_errors(
     topology_listeners: list = []
     state_listeners: list = []
 
-    class DummyCoordinator:
+    class DummyCoordinator(_EntrySetupCoordinator):
         def __init__(self) -> None:
             self.site_id = site_id
             self.serials = {RANDOM_SERIAL}

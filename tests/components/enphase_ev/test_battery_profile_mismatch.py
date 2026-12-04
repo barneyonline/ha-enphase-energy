@@ -105,18 +105,26 @@ async def test_reload_preserves_ignore_until_fresh_observations_resolve(
     assert registry.async_get_issue(DOMAIN, issue_id) is None
 
 
-@pytest.mark.parametrize("payload", [None, {}, {"storages": None}, {"storages": []}])
+@pytest.mark.parametrize(
+    ("payload", "resolved"),
+    [
+        (None, False),
+        ({}, False),
+        ({"storages": None}, False),
+        ({"storages": []}, False),
+        ({"storages": [], "included_count": 1, "excluded_count": 0}, False),
+        ({"storages": [], "included_count": 0, "excluded_count": 0}, True),
+    ],
+)
 async def test_only_authoritative_absence_clears_a_retained_disagreement(
-    mismatch_repair, hass, payload
+    mismatch_repair, hass, payload, resolved
 ):
     coord, _clock, _manager = mismatch_repair
     mismatch = coord.battery_runtime.profile_mismatch
     issue_id = mismatch.issue_id
     coord.battery_runtime.parse_battery_status_payload(payload)
     mismatch.sync()
-    assert (ir.async_get(hass).async_get_issue(DOMAIN, issue_id) is None) == (
-        payload == {"storages": []}
-    )
+    assert (ir.async_get(hass).async_get_issue(DOMAIN, issue_id) is None) == resolved
 
 
 @pytest.mark.parametrize("observation", ["reload", "stale", "missing"])

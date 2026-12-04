@@ -103,3 +103,19 @@ def normalize_slot_payload(slot: dict[str, Any]) -> dict[str, Any]:
         sanitized["chargingLevelAmp"] = _coerce_int(sanitized["chargingLevelAmp"])
 
     return sanitized
+
+
+def accepted_slot_map(slots: object) -> dict[str, dict[str, Any]] | None:
+    """Validate a scheduler response, including an explicit empty slots list."""
+    if not isinstance(slots, list):
+        return None
+    result: dict[str, dict[str, Any]] = {}
+    for slot in slots:
+        raw_id = slot.get("id") if isinstance(slot, dict) else None
+        if not raw_id or isinstance(raw_id, bool) or not isinstance(raw_id, (str, int)):
+            return None
+        slot_id = str(raw_id)
+        if slot_id != slot_id.strip() or slot_id in result:
+            return None
+        result[slot_id] = slot
+    return result

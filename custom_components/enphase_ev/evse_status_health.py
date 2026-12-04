@@ -17,7 +17,7 @@ from homeassistant.helpers.event import async_call_later
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 
-from .cloud_retry import retry_after_delay
+from .cloud_retry import ReadCooldown, retry_after_delay
 from .const import DOMAIN
 
 _LOGGER = logging.getLogger(__name__)
@@ -127,6 +127,16 @@ class EvseStatusHealth:
             "failures": [dict(record) for record in self._failures],
         }
 
+    def capture_cooldown(self) -> ReadCooldown | None:
+        return ReadCooldown.active(self._next_retry_mono, self._consecutive_failures)
+
+    def restore_cooldown(self, cooldown: ReadCooldown) -> None:
+        remaining = cooldown.until - time.monotonic()
+        if remaining > 0:
+            self.available = False
+            self._consecutive_failures = cooldown.failures
+            self._schedule(remaining)
+
     async def async_restore(self) -> None:
         saved = await async_load_status_history(self.coordinator.hass, self.identity)
         if not self.coordinator.runtime_active:
@@ -145,7 +155,7 @@ class EvseStatusHealth:
         assert deadline is not None
         self.available = False
         remaining = (deadline - dt_util.utcnow()).total_seconds()
-        if remaining > 0:
+        if remaining > 0 and not self.cooldown_active:
             self._schedule(remaining)
 
     async def async_failure(self, error: aiohttp.ClientResponseError) -> None:
@@ -179,7 +189,7 @@ class EvseStatusHealth:
         self._failures = [*self._failures, record][-_HISTORY_LIMIT:]
         await self._async_save()
 
-    async def async_success(self) -> None:
+    async def async_success(self, *, publish: bool = True) -> None:
         if not self.coordinator.runtime_active:
             raise asyncio.CancelledError
         recovered = not self.available
@@ -188,6 +198,11 @@ class EvseStatusHealth:
         self.stop()
         if recovered:
             await self._async_save()
+        if publish:
+            self.publish_success()
+
+    def publish_success(self) -> None:
+        """Enable published charger readings after recovery work completes."""
         self.available = True
 
     async def _async_save(self) -> None:

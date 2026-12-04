@@ -3,6 +3,54 @@
 from __future__ import annotations
 
 from datetime import datetime
+import math
+
+
+def coerce_device_serial(value: object) -> str | None:
+    """Accept textual and integer serials from device inventories."""
+    if type(value) not in (str, int):
+        return None
+    return str(value or "").strip() or None
+
+
+def battery_charge_percent(value: float | str | None) -> int | None:
+    """Represent aggregate battery charge as a whole percent."""
+    if value is None:
+        return None
+    try:
+        return math.floor(float(value))
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
+def coerce_evse_bool(value: object) -> bool:
+    """Normalize the charger status and Summary flag encoding."""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return value != 0
+    if isinstance(value, str):
+        return value.strip().lower() in ("true", "1", "yes", "y")
+    return False
+
+
+def coerce_evse_int(value: object) -> int | None:
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, (int, float)):
+        try:
+            return int(value)
+        except Exception:
+            return None
+    if isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return None
+        try:
+            return int(float(text))
+        except Exception:
+            return None
+    return None
 
 
 def coerce_snapshot_bool(value: object) -> bool | None:

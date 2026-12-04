@@ -978,7 +978,7 @@ def test_session_history_apply_updates_merges_data(hass) -> None:
         publish_callback=lambda data: published.append(data),
     )
 
-    manager._apply_updates(
+    manager.publish_updates(
         {"EV-01": [{"energy_kwh": 1.5}], "EV-02": [{"energy_kwh": 2.5}]},
         datetime.now(timezone.utc),
     )
@@ -1001,7 +1001,9 @@ def test_session_history_apply_updates_reuses_untouched_payloads(hass) -> None:
         publish_callback=lambda data: published.append(data),
     )
 
-    manager._apply_updates({"EV-01": [{"energy_kwh": 1.5}]}, datetime.now(timezone.utc))
+    manager.publish_updates(
+        {"EV-01": [{"energy_kwh": 1.5}]}, datetime.now(timezone.utc)
+    )
 
     merged = published[-1]
     assert merged["EV-01"] is not base["EV-01"]
@@ -1332,8 +1334,8 @@ def test_session_history_apply_updates_noop_without_inputs(hass) -> None:
         data_supplier=None,
         publish_callback=None,
     )
-    manager._apply_updates(None, datetime.now(timezone.utc))
-    manager._apply_updates({}, datetime.now(timezone.utc))
+    manager.publish_updates(None, datetime.now(timezone.utc))
+    manager.publish_updates({}, datetime.now(timezone.utc))
 
 
 @pytest.mark.asyncio

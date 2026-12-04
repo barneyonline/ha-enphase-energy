@@ -51,6 +51,29 @@ HISTORICAL_CHARGER_SENSOR_UNIQUE_SUFFIXES: tuple[str, ...] = (
     "_reporting_interval",
     "_ip_address",
 )
+EVSE_SCHEDULE_DAY_KEYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
+CHARGER_SCHEDULE_DAY_SWITCH_SUFFIXES = tuple(
+    f"_schedule_edit_{day}" for day in EVSE_SCHEDULE_DAY_KEYS
+)
+CHARGER_SWITCH_UNIQUE_SUFFIXES = (
+    "_charging_switch",
+    "_storm_guard_evse_charge",
+    "_green_battery",
+    "_app_authentication",
+)
+CHARGER_BUTTON_UNIQUE_SUFFIXES = (
+    "_schedule_refresh",
+    "_schedule_save",
+    "_schedule_delete",
+)
+CHARGER_NUMBER_UNIQUE_SUFFIXES = (
+    "_amps_number",
+    "_default_charge_level_number",
+    "_schedule_edit_limit",
+)
+CHARGER_SELECT_UNIQUE_SUFFIXES = ("_charge_mode_select", "_schedule_selected")
+CHARGER_TIME_UNIQUE_SUFFIXES = ("_schedule_edit_start_time", "_schedule_edit_end_time")
+CHARGER_FIRMWARE_UPDATE_SUFFIX = "_charger_firmware"
 BATTERY_ENTITY_UNIQUE_SUFFIXES: tuple[str, ...] = (
     "_charge_level",
     "_status",

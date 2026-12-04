@@ -9,6 +9,7 @@ async def test_power_restore_continues_from_last_sample(monkeypatch):
     from homeassistant.util import dt as dt_util
 
     from custom_components.enphase_ev.coordinator import EnphaseCoordinator
+    from custom_components.enphase_ev.evse_runtime import EvseRuntime
     from custom_components.enphase_ev.sensor import EnphasePowerSensor
 
     sn = "555555555555"
@@ -32,6 +33,7 @@ async def test_power_restore_continues_from_last_sample(monkeypatch):
     coord.serials = {sn}
     coord.site_id = "1234567"
     coord.last_update_success = True
+    coord.evse_runtime = EvseRuntime(coord)
 
     ent = EnphasePowerSensor(coord, sn)
 
@@ -115,6 +117,7 @@ async def test_power_restore_uses_private_extra_data(monkeypatch):
     from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
     from custom_components.enphase_ev.coordinator import EnphaseCoordinator
+    from custom_components.enphase_ev.evse_runtime import EvseRuntime
     from custom_components.enphase_ev.sensor import EnphasePowerSensor
 
     sn = "555555555555"
@@ -132,6 +135,7 @@ async def test_power_restore_uses_private_extra_data(monkeypatch):
     coord.site_id = "1234567"
     coord.last_update_success = True
 
+    coord.evse_runtime = EvseRuntime(coord)
     sensor = EnphasePowerSensor(coord, sn)
 
     class _LastExtra:

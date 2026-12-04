@@ -126,6 +126,20 @@ def _seed_default_type_buckets(coord: Any) -> None:
     setter(grouped, list(grouped))
 
 
+def confirm_cached_reload_chargers(coord, *serials: str) -> None:
+    """Seed the evidence a successful core refresh publishes for control tests."""
+    from datetime import timedelta
+
+    from homeassistant.util import dt as dt_util
+
+    from custom_components.enphase_ev.const import EVSE_STATUS_VALID_UNTIL
+
+    coord.evse_runtime.confirm_reload_status(serials)
+    deadline = dt_util.utcnow() + timedelta(minutes=5)
+    for serial in serials:
+        coord.data.setdefault(serial, {})[EVSE_STATUS_VALID_UNTIL] = deadline
+
+
 @pytest.fixture
 def loopback_sockets():
     """Allow only loopback connections for real HTTP transport regression tests."""

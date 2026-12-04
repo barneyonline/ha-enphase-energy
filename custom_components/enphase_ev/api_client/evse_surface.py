@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from collections.abc import Callable
 from datetime import UTC, datetime
 from functools import partial
 from typing import TYPE_CHECKING, Any, Iterable, cast
@@ -17,6 +18,7 @@ from ..const import (
     DEFAULT_CHARGE_LEVEL_SETTING,
     GREEN_BATTERY_SETTING,
 )
+from ..schedule import accepted_slot_map
 from ..log_redaction import (
     redact_identifier,
     redact_text,
@@ -37,6 +39,7 @@ if TYPE_CHECKING:
     from ..api import EnphaseEVClient
 
 from .common import (
+    evse_write_readback_scope,
     _LOGGER,
     JsonDict,
     is_auth_settings_unavailable_error,
@@ -66,7 +69,7 @@ async def status(self: EnphaseEVClient) -> JsonDict:
     try:
         inner = data.get("data") if isinstance(data, dict) else None
         chargers = inner.get("chargers") if isinstance(inner, dict) else None
-        if isinstance(chargers, list) and chargers:
+        if isinstance(chargers, list):
             out = []
             for c in chargers:
                 conn = (c.get("connectors") or [{}])[0]
@@ -118,7 +121,7 @@ async def status(self: EnphaseEVClient) -> JsonDict:
                         "displayName": c.get("displayName"),
                         "connected": c.get("connected"),
                         "pluggedIn": bool(c.get("pluggedIn") or conn.get("pluggedIn")),
-                        "charging": bool(c.get("charging")),
+                        "charging": c.get("charging"),
                         "faulted": bool(c.get("faulted")),
                         "commissioned": c.get("commissioned"),
                         "mode": c.get("mode"),
@@ -129,7 +132,10 @@ async def status(self: EnphaseEVClient) -> JsonDict:
                         "smartEV": smart_ev,
                         "sch_d": sch,
                         "chargingLevel": c.get("chargingLevel"),
-                        "connectorStatusType": conn.get("connectorStatusType"),
+                        "connectorStatusType": (
+                            c.get("connectorStatusType")
+                            or conn.get("connectorStatusType")
+                        ),
                         "connectors": connectors,
                         "session_d": sess,
                     }
@@ -200,6 +206,22 @@ def _start_charging_candidates(
     ]
 
 
+async def _request_charging_variant(
+    client: EnphaseEVClient,
+    method: str,
+    url: str,
+    payload: JsonDict | None,
+    on_dispatch: Callable[[], None] | None,
+) -> object:
+    headers = partial(client._control_request_headers, client._today_json_headers)
+    kwargs: dict[str, Any] = {}
+    if on_dispatch is not None:
+        kwargs["on_dispatch"] = on_dispatch
+    if payload is not None:
+        kwargs["json"] = payload
+    return await client._json(method, url, headers=headers, **kwargs)
+
+
 async def start_charging(
     self: EnphaseEVClient,
     sn: str,
@@ -208,6 +230,7 @@ async def start_charging(
     *,
     include_level: bool | None = None,
     strict_preference: bool = False,
+    on_dispatch: Callable[[bool], None] | None = None,
 ) -> JsonDict:
     """Start charging or set the charging level.
 
@@ -215,6 +238,7 @@ async def start_charging(
     We try a sequence of known variants until one succeeds.
     When ``include_level`` is provided, variants that explicitly send the charging
     amps are preferred (include_level=True) or avoided (include_level=False).
+    ``on_dispatch`` authorizes each variant with its actual level capability.
     """
     level = int(amps)
     candidates = self._start_charging_candidates(sn, level, connector_id)
@@ -343,12 +367,15 @@ async def start_charging(
     base_headers = self._control_request_headers(self._today_json_headers)
     for idx in order:
         method, url, payload = candidates[idx]
-        headers = partial(self._control_request_headers, self._today_json_headers)
+        authorize = (
+            partial(on_dispatch, self._payload_has_level(payload))
+            if on_dispatch is not None
+            else None
+        )
         try:
-            if payload is None:
-                result = await self._json(method, url, headers=headers)
-            else:
-                result = await self._json(method, url, json=payload, headers=headers)
+            result = await _request_charging_variant(
+                self, method, url, payload, authorize
+            )
             # Cache the working variant index for future calls
             _record_variant(idx)
             return cast(JsonDict, result)
@@ -485,7 +512,9 @@ def _is_invalid_charge_level_error(message: str | None) -> bool:
     return "invalid charge level" in message.lower()
 
 
-async def stop_charging(self: EnphaseEVClient, sn: str) -> JsonDict:
+async def stop_charging(
+    self: EnphaseEVClient, sn: str, *, on_dispatch: Callable[[], None] | None = None
+) -> JsonDict:
     """Stop charging; try multiple endpoint variants."""
     candidates = self._stop_charging_candidates(sn)
     order = list(range(len(candidates)))
@@ -498,12 +527,10 @@ async def stop_charging(self: EnphaseEVClient, sn: str) -> JsonDict:
     last_exc: Exception | None = None
     for idx in order:
         method, url, payload = candidates[idx]
-        headers = partial(self._control_request_headers, self._today_json_headers)
         try:
-            if payload is None:
-                result = await self._json(method, url, headers=headers)
-            else:
-                result = await self._json(method, url, json=payload, headers=headers)
+            result = await _request_charging_variant(
+                self, method, url, payload, on_dispatch
+            )
             self._stop_variant_idx = idx
             return cast(JsonDict, result)
         except aiohttp.ClientResponseError as e:
@@ -629,7 +656,8 @@ async def set_charge_mode(
     observed_previous_mode = str(previous_mode) if previous_mode else None
     if observed_previous_mode is None:
         try:
-            observed_previous_mode = await self.charge_mode(sn)
+            with evse_write_readback_scope():
+                observed_previous_mode = await self.charge_mode(sn)
         except SchedulerUnavailable:
             raise
         except (aiohttp.ClientError, asyncio.TimeoutError):
@@ -669,7 +697,8 @@ async def _charge_mode_write_landed(self: EnphaseEVClient, sn: str, mode: str) -
         if attempt:
             await asyncio.sleep(2)
         try:
-            current_mode = await self.charge_mode(sn)
+            with evse_write_readback_scope():
+                current_mode = await self.charge_mode(sn)
         except (aiohttp.ClientError, asyncio.TimeoutError):
             return False
         if current_mode == mode:
@@ -897,10 +926,7 @@ async def get_schedules(self: EnphaseEVClient, sn: str) -> JsonDict:
         raise
     data = payload.get("data") if isinstance(payload, dict) else None
     slots = data.get("slots") if isinstance(data, dict) else None
-    if not isinstance(slots, list) or any(
-        not isinstance(slot, dict) or not str(slot.get("id") or "").strip()
-        for slot in slots
-    ):
+    if accepted_slot_map(slots) is None:
         raise self._invalid_payload_error(
             endpoint=url,
             summary="Scheduler response must include a valid slots list",

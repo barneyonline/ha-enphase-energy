@@ -2,12 +2,36 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from dataclasses import dataclass
+from datetime import datetime, timedelta
 from email.utils import parsedate_to_datetime
 import random
+import time
 
 import aiohttp
 from homeassistant.util import dt as dt_util
+
+
+@dataclass(frozen=True, slots=True)
+class ReadCooldown:
+    """Carry a provider deadline and its failure count within one process."""
+
+    until: float
+    failures: int
+
+    @classmethod
+    def active(cls, deadline: object, failures: int) -> ReadCooldown | None:
+        if isinstance(deadline, (int, float)) and deadline > time.monotonic():
+            return cls(float(deadline), failures)
+        return None
+
+    @property
+    def utc_deadline(self) -> datetime | None:
+        now: datetime = dt_util.utcnow()
+        try:
+            return now + timedelta(seconds=self.until - time.monotonic())
+        except OverflowError:
+            return None
 
 
 def transient_backoff_delay(failures: int) -> float:

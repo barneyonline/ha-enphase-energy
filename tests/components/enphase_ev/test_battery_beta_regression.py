@@ -51,7 +51,7 @@ def test_iq_battery_live_payload_keeps_all_per_device_sensors_available(
             assert sensor.native_value == expected
 
 
-async def test_restored_batteries_are_discovered_when_status_becomes_authoritative(
+async def test_cached_batteries_return_before_the_first_live_status(
     hass, config_entry, coordinator_factory
 ):
     from custom_components.enphase_ev import sensor as sensor_mod
@@ -76,16 +76,19 @@ async def test_restored_batteries_are_discovered_when_status_becomes_authoritati
         config_entry,
         lambda entities, update_before_add=False: added.extend(entities),
     )
-    assert not any(
-        isinstance(item, EnphaseBatteryStorageChargeSensor) for item in added
-    )
+    restored_sensors = [
+        item for item in added if isinstance(item, EnphaseBatteryStorageChargeSensor)
+    ]
+    assert len(restored_sensors) == 1
+    assert restored_sensors[0].native_value is None
+    assert not coord.battery_storage_discovery.roster_authoritative
     payload = {"storages": [{"serial_number": "BAT-1", "current_charge": "60%"}]}
     coord._battery_status_payload = payload
     coord._parse_battery_status_payload(payload)
     battery_sensors = [
         item for item in added if isinstance(item, EnphaseBatteryStorageChargeSensor)
     ]
-    assert len(battery_sensors) == 1
+    assert battery_sensors == restored_sensors
     assert battery_sensors[0].native_value == 60.0
     added_count = len(added)
     coord._parse_battery_status_payload(payload)

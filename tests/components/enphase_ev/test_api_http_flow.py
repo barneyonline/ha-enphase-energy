@@ -28,6 +28,16 @@ from custom_components.enphase_ev.cloud_retry import retry_after_delay
 from .api_test_helpers import ResponseContent
 
 
+def test_runtime_read_scope_skips_work_when_already_retired():
+    read = Mock()
+    with (
+        pytest.raises(asyncio.CancelledError),
+        api_common.runtime_read_scope(lambda: False),
+    ):
+        read()
+    read.assert_not_called()
+
+
 def _build_jwt(exp: int) -> str:
     payload = {"exp": exp}
     payload_b64 = base64.urlsafe_b64encode(json.dumps(payload).encode()).decode()

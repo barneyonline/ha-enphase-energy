@@ -1,4 +1,70 @@
+from typing import NamedTuple
+
+
+class _EvseSummaryReadKeys(NamedTuple):
+    """Provenance keys for one normalized charger Summary field."""
+
+    live_value: str
+    restored_until: str
+    valid_until: str
+    also_read_from_core: bool = False
+
+
 DOMAIN = "enphase_ev"
+
+# Internal provenance fields carried by normalized charger readings.
+EVSE_LIVE_STATUS = "_startup_live_status"
+EVSE_STATUS_VALID_UNTIL = "_status_valid_until"
+EVSE_LAST_REPORT_FALLBACK = "_last_report_from_status_envelope"
+EVSE_AMP_SUMMARY_VALID_UNTIL = "_summary_amp_valid_until"
+EVSE_AMP_BOUND_FIELDS = ("min_amp", "max_amp", "max_current", "amp_granularity")
+EVSE_LIVE_POWER = "_startup_live_power"
+EVSE_POWER_VALID_UNTIL = "derived_power_valid_until"
+EVSE_OBSERVED_IDLE = "_startup_observed_idle"
+EVSE_RESTORED_SUMMARY_UNTIL = "_reload_summary_until"
+EVSE_SUMMARY_READ_FIELDS = {
+    "status": _EvseSummaryReadKeys(
+        live_value=EVSE_LIVE_STATUS,
+        restored_until=EVSE_RESTORED_SUMMARY_UNTIL,
+        valid_until="_summary_status_valid_until",
+    ),
+    "phase_mode": _EvseSummaryReadKeys(
+        live_value="_startup_live_phase",
+        restored_until="_reload_phase_until",
+        valid_until="_summary_phase_valid_until",
+    ),
+    "last_reported_at": _EvseSummaryReadKeys(
+        live_value="_startup_live_last_report",
+        restored_until="_reload_last_report_until",
+        valid_until="_summary_last_report_valid_until",
+        also_read_from_core=True,
+    ),
+    "commissioned": _EvseSummaryReadKeys(
+        live_value="_startup_live_commissioned",
+        restored_until="_reload_commissioned_until",
+        valid_until="_summary_commissioned_valid_until",
+        also_read_from_core=True,
+    ),
+    "dlb_enabled": _EvseSummaryReadKeys(
+        live_value="_startup_live_dlb_enabled",
+        restored_until="_reload_dlb_enabled_until",
+        valid_until="_summary_dlb_enabled_valid_until",
+    ),
+}
+EVSE_RESTORED_POWER_UNTIL = "_reload_power_until"
+EVSE_TIMESERIES_PAYLOAD_FIELDS = (
+    "evse_daily_energy_kwh",
+    "evse_lifetime_energy_kwh",
+    "evse_timeseries_interval_minutes",
+    "evse_timeseries_last_reported_at",
+    "evse_timeseries_source",
+)
+EVSE_SESSION_HISTORY_DAY = "energy_today_sessions_day"
+EVSE_SESSION_HISTORY_PAYLOAD_FIELDS = (
+    EVSE_SESSION_HISTORY_DAY,
+    "energy_today_sessions",
+    "energy_today_sessions_kwh",
+)
 
 CONF_SITE_ID = "site_id"
 CONF_SITE_NAME = "site_name"
@@ -162,6 +228,33 @@ AUTH_APP_SETTING = "sessionAuthentication"
 AUTH_RFID_SETTING = "rfidSessionAuthentication"
 DEFAULT_CHARGE_LEVEL_SETTING = "DefaultChargeLevel"
 PHASE_SWITCH_CONFIG_SETTING = "phase_switch_config"
+EVSE_GREEN_BATTERY_PAYLOAD_FIELDS = (
+    "green_battery_supported",
+    "green_battery_enabled",
+)
+EVSE_AUTH_SETTINGS_PAYLOAD_FIELDS = (
+    "app_auth_supported",
+    "app_auth_enabled",
+    "rfid_auth_supported",
+    "rfid_auth_enabled",
+    "auth_required",
+)
+EVSE_DEFAULT_LEVEL_PAYLOAD_FIELDS = (
+    "default_charge_level_supported",
+    "default_charge_level_supported_source",
+    "default_charge_level",
+)
+EVSE_CHARGER_SETTINGS_PAYLOAD_FIELDS = (
+    *EVSE_GREEN_BATTERY_PAYLOAD_FIELDS,
+    *EVSE_AUTH_SETTINGS_PAYLOAD_FIELDS,
+    PHASE_SWITCH_CONFIG_SETTING,
+    *EVSE_DEFAULT_LEVEL_PAYLOAD_FIELDS,
+)
+EVSE_CHARGE_MODE_FALLBACK_SOURCES = (
+    None,
+    "schedule_type_fallback",
+    "battery_profile_fallback",
+)
 SAFE_LIMIT_AMPS = 8
 STORM_GUARD_CACHE_TTL = 300.0
 STORM_ALERT_CACHE_TTL = 300.0

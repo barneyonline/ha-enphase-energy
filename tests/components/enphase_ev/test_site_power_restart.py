@@ -2,6 +2,7 @@
 
 from datetime import timedelta
 import logging
+import time
 from unittest.mock import AsyncMock
 
 import pytest
@@ -174,30 +175,65 @@ async def test_all_power_first_publication_after_restart(
 
 
 async def test_bucket_only_consumption_restores_before_live_validation(
-    hass, config_entry, coordinator_factory, monkeypatch
+    hass, config_entry, coordinator_factory
 ):
-    now = [dt_util.utcnow()]
-    monkeypatch.setattr(dt_util, "utcnow", lambda: now[0])
+    accepted_at = dt_util.utcnow() - timedelta(minutes=1)
     coord = coordinator_factory()
-    inputs(coord, now[0] - timedelta(minutes=5), 0)
+    inputs(coord, accepted_at - timedelta(minutes=5), 0)
     entities, component = await add_entities(
         hass, config_entry, coord, (EnphaseSiteConsumptionPowerSensor,)
     )
-    inputs(coord, now[0], 1)
+    inputs(coord, accepted_at, 1)
     coord.async_update_listeners()
     await hass.async_block_till_done()
     entity = entities[0]
     assert hass.states.get(entity.entity_id).state == "1200"
     await remove_entities(component, entities)
     await async_mock_restore_state_shutdown_restart(hass)
-    now[0] += timedelta(minutes=1)
-    entities, component = await add_entities(
-        hass, config_entry, coordinator_factory(), (EnphaseSiteConsumptionPowerSensor,)
+    coord = coordinator_factory()
+    coord.config_entry = config_entry
+    restored_sensor = EnphaseSiteConsumptionPowerSensor(coord)
+    er.async_get(hass).async_get_or_create(
+        "sensor",
+        DOMAIN,
+        restored_sensor.unique_id,
+        config_entry=config_entry,
+        translation_key="site_consumption_power",
     )
-    state = hass.states.get(entities[0].entity_id)
-    assert state.state == "1200"
-    assert state.attributes["using_cached"] is True
-    await remove_entities(component, entities)
+    coord.begin_setup_tracking(time.monotonic(), {}, {})
+    coord.start_startup_readiness()
+    entities, component = await add_entities(
+        hass, config_entry, coord, (EnphaseSiteConsumptionPowerSensor,)
+    )
+    try:
+        readiness = coord.startup_readiness
+        assert readiness is not None
+        state = hass.states.get(entities[0].entity_id)
+        assert state.state == "1200"
+        assert state.attributes["using_cached"] is True
+        observed = readiness.diagnostics()["site_power"]
+        assert observed["first_usable_s"] is not None
+        assert observed["first_live_publication_s"] is None
+        inputs(coord, accepted_at, 1)
+        coord.energy.site_energy = {
+            "consumption": coord.energy.site_energy["consumption"]
+        }
+        coord.async_update_listeners()
+        await hass.async_block_till_done()
+        confirmed = hass.states.get(entities[0].entity_id)
+        assert confirmed.state == state.state
+        assert (
+            confirmed.attributes["sampled_at_utc"] == state.attributes["sampled_at_utc"]
+        )
+        assert confirmed.attributes.get("using_cached") is not True
+        assert (
+            readiness.diagnostics()["site_power"]["first_live_publication_s"]
+            is not None
+        )
+    finally:
+        if coord.startup_readiness is not None:
+            coord.startup_readiness.stop()
+        await remove_entities(component, entities)
 
 
 @pytest.mark.parametrize("cls", [EnphaseGridPowerSensor, EnphaseBatteryPowerSensor])

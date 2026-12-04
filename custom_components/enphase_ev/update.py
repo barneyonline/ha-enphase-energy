@@ -23,6 +23,7 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import DOMAIN
 from .coordinator import EnphaseCoordinator
+from .entity_cleanup import is_owned_entity
 from .evse_firmware import EvseFirmwareDetailsManager
 from .firmware_catalog import (
     FirmwareCatalogManager,
@@ -41,6 +42,10 @@ from .runtime_helpers import (
 )
 from .runtime_data import EnphaseConfigEntry, get_runtime_data
 from .serial_discovery import active_charger_serials_for_cleanup
+from .serial_entity_metadata import (
+    CHARGER_FIRMWARE_UPDATE_SUFFIX,
+    charger_entity_serial_from_unique_id,
+)
 
 PARALLEL_UPDATES = 0
 FIRMWARE_HISTORY_STORAGE_KEY = f"{DOMAIN}_firmware_version_history"
@@ -53,6 +58,13 @@ _LOGGER = logging.getLogger(__name__)
 
 _CallbackT = TypeVar("_CallbackT", bound=Callable[..., object])
 callback = cast(Callable[[_CallbackT], _CallbackT], ha_callback)
+
+
+def _cached_reload_cloud_delay(coordinator: EnphaseCoordinator) -> float:
+    """Honor a restored account cooldown in entities forwarded during reload."""
+    if getattr(coordinator, "cached_reload", False) is True:
+        return coordinator.cloud_retry_delay
+    return 0.0
 
 
 class FirmwareVersionHistoryStore:
@@ -251,9 +263,11 @@ async def async_setup_entry(
         async_add_entities(entities, update_before_add=False)
 
     known_serials: set[str] = set()
+    charger_cleanup_pending = False
 
     @callback
     def _async_sync_charger_updates() -> None:
+        nonlocal charger_cleanup_pending
         active_serials = active_charger_serials_for_cleanup(coord)
         current_serials = (
             active_serials
@@ -265,7 +279,7 @@ async def async_setup_entry(
             )
         )
         if active_serials is not None:
-            _async_prune_removed_charger_updates(
+            charger_cleanup_pending = not _async_prune_removed_charger_updates(
                 entry=entry,
                 ent_reg=ent_reg,
                 current_serials=current_serials,
@@ -298,10 +312,21 @@ async def async_setup_entry(
         async_add_entities(charger_entities, update_before_add=False)
         known_serials.update(serials)
 
+    @callback
+    def _retry_charger_cleanup() -> None:
+        if charger_cleanup_pending:
+            _async_sync_charger_updates()
+            if not charger_cleanup_pending:
+                coord.publish_runtime_state_update("charger_firmware_inventory")
+
     _async_sync_charger_updates()
-    add_listener = getattr(coord, "async_add_topology_listener", None)
-    if not callable(add_listener):
-        add_listener = getattr(coord, "async_add_listener", None)
+    add_topology_listener = getattr(coord, "async_add_topology_listener", None)
+    add_listener = getattr(coord, "async_add_listener", None)
+    if callable(add_topology_listener):
+        entry.async_on_unload(add_topology_listener(_async_sync_charger_updates))
+        if callable(add_listener):
+            entry.async_on_unload(add_listener(_retry_charger_cleanup))
+        return
     if callable(add_listener):
         unsubscribe = add_listener(_async_sync_charger_updates)
         entry.async_on_unload(unsubscribe)
@@ -448,7 +473,10 @@ class FirmwareUpdateEntity(CoordinatorEntity[EnphaseCoordinator], UpdateEntity):
 
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()
-        await self._async_refresh_catalog()
+        if getattr(self._coord, "cached_reload", False) is True:
+            self._schedule_catalog_refresh()
+        else:
+            await self._async_refresh_catalog()
         self._schedule_progress_refresh()
 
     async def async_will_remove_from_hass(self) -> None:
@@ -506,6 +534,9 @@ class FirmwareUpdateEntity(CoordinatorEntity[EnphaseCoordinator], UpdateEntity):
     async def _async_refresh_progress_loop(self) -> None:
         assert self._progress_manager is not None
         while True:
+            if (delay := _cached_reload_cloud_delay(self._coord)) > 0:
+                await asyncio.sleep(delay)
+                continue
             update_status = await self._progress_manager.async_get_status()
             self._apply_progress(update_status)
             self.async_write_ha_state()
@@ -709,7 +740,10 @@ class ChargerFirmwareUpdateEntity(CoordinatorEntity[EnphaseCoordinator], UpdateE
 
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()
-        await self._async_refresh_state()
+        if getattr(self._coord, "cached_reload", False) is True:
+            self._schedule_details_refresh()
+        else:
+            await self._async_refresh_state()
 
     async def async_will_remove_from_hass(self) -> None:
         if self._refresh_task is not None and not self._refresh_task.done():
@@ -745,6 +779,9 @@ class ChargerFirmwareUpdateEntity(CoordinatorEntity[EnphaseCoordinator], UpdateE
         )
 
     async def _async_refresh_details(self) -> None:
+        if _cached_reload_cloud_delay(self._coord) > 0:
+            self._refresh_from_details(self._manager.cached_details)
+            return
         try:
             details = await self._manager.async_get_details()
         except Exception as err:  # noqa: BLE001
@@ -908,7 +945,7 @@ def _charger_serials(coord: EnphaseCoordinator) -> list[str]:
 
 
 def _charger_update_unique_id(serial: str) -> str:
-    return f"{DOMAIN}_{serial}_charger_firmware"
+    return f"{DOMAIN}_{serial}{CHARGER_FIRMWARE_UPDATE_SUFFIX}"
 
 
 def _async_prune_removed_charger_updates(
@@ -918,33 +955,31 @@ def _async_prune_removed_charger_updates(
     current_serials: set[str],
     known_serials: set[str],
     version_history: FirmwareVersionHistoryStore | None = None,
-) -> None:
-    unique_suffix = "_charger_firmware"
-    unique_prefix = f"{DOMAIN}_"
+) -> bool:
+    complete = True
     for reg_entry in list(ent_reg.entities.values()):
-        entry_domain = getattr(reg_entry, "domain", None)
-        if entry_domain is None:
-            entry_domain = reg_entry.entity_id.partition(".")[0]
-        if entry_domain != "update":
-            continue
-        entry_platform = getattr(reg_entry, "platform", None)
-        if entry_platform is not None and entry_platform != DOMAIN:
-            continue
-        entry_config_id = getattr(reg_entry, "config_entry_id", None)
-        if entry_config_id is not None and entry_config_id != entry.entry_id:
+        if not is_owned_entity(reg_entry, entry.entry_id, "update"):
             continue
         unique_id = reg_entry.unique_id or ""
-        if not (
-            unique_id.startswith(unique_prefix) and unique_id.endswith(unique_suffix)
-        ):
-            continue
-        serial = unique_id[len(unique_prefix) : -len(unique_suffix)]
+        serial = charger_entity_serial_from_unique_id(
+            unique_id, (CHARGER_FIRMWARE_UPDATE_SUFFIX,)
+        )
         if not serial or serial in current_serials:
             continue
-        ent_reg.async_remove(reg_entry.entity_id)
+        try:
+            ent_reg.async_remove(reg_entry.entity_id)
+        except Exception as err:  # noqa: BLE001
+            complete = False
+            _LOGGER.debug(
+                "Skipping retired charger firmware entity %s: %s",
+                redact_identifier(reg_entry.entity_id),
+                redact_text(err, identifiers=(reg_entry.entity_id, serial)),
+            )
+            continue
         if version_history is not None:
             version_history.remove(unique_id)
         known_serials.discard(serial)
+    return complete
 
 
 def _gateway_installed_version(coord: EnphaseCoordinator) -> str | None:

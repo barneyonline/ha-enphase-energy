@@ -2,15 +2,72 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import datetime
 from datetime import timezone as _tz
 from typing import Mapping
 
 from .const import DEFAULT_NOMINAL_VOLTAGE
-from .evse_runtime import evse_power_is_actively_charging
+
+SUSPENDED_EVSE_STATUS = "SUSPENDED_EVSE"
+EVSE_INACTIVE_POWER_STATUSES: frozenset[str] = frozenset(
+    {"SUSPENDED", "SUSPENDED_EV", SUSPENDED_EVSE_STATUS}
+)
+EVSE_ACTIVE_POWER_STATUSES: frozenset[str] = frozenset({"CHARGING", "FINISHING"})
 
 _MAX_THROUGHPUT_W = 19200
 _THREE_PHASE_LINE_TO_LINE_MULTIPLIER = 1.7320508075688772
+
+
+@dataclass(frozen=True, slots=True)
+class EvseLifetimeObservation:
+    """Source clock and expiry for an accepted cumulative energy observation."""
+
+    sampled_at: datetime | None
+    expires_at: datetime | None
+
+
+def evse_power_reading_key(
+    payload: Mapping[str, object],
+) -> tuple[object, object, object]:
+    """Identify the charger power reading published by the coordinator."""
+    return (
+        payload.get("derived_power_w"),
+        payload.get("derived_power_method"),
+        payload.get("derived_last_sample_ts"),
+    )
+
+
+def evse_power_is_actively_charging(
+    connector_status: object,
+    charging: object,
+    *,
+    suspended_by_evse: object = False,
+) -> bool:
+    """Infer whether EVSE power should be treated as actively charging."""
+
+    def _coerce_bool_like(value: object) -> bool:
+        if isinstance(value, bool):
+            return value
+        if isinstance(value, (int, float)):
+            return value != 0
+        if isinstance(value, str):
+            normalized = value.strip().lower()
+            return normalized in {"true", "1", "yes", "y", "on"}
+        return bool(value)
+
+    if suspended_by_evse:
+        return False
+
+    status_norm = ""
+    if isinstance(connector_status, str):
+        status_norm = connector_status.strip().upper()
+
+    if status_norm in EVSE_INACTIVE_POWER_STATUSES:
+        return False
+    if status_norm in EVSE_ACTIVE_POWER_STATUSES:
+        return True
+    return _coerce_bool_like(charging)
 
 
 def _power_parse_timestamp(raw: object) -> float | None:
@@ -236,6 +293,7 @@ def build_evse_power_snapshot(
         and prior_sample_ts is not None
         and sample_ts == prior_sample_ts
         and not lifetime_changed
+        and not (previous_is_charging is False and is_charging)
     ):
         snapshot.update(previous)
         snapshot.update(
@@ -280,15 +338,13 @@ def build_evse_power_snapshot(
             snapshot["derived_last_energy_ts"] = sample_ts
         return snapshot
 
-    if lifetime is None:
+    if lifetime is None or sample_ts is None:
+        if lifetime is not None:
+            snapshot["derived_last_lifetime_kwh"] = lifetime
         if not is_charging:
             snapshot["derived_power_w"] = 0
             snapshot["derived_power_method"] = "idle"
             snapshot["derived_power_window_seconds"] = None
-        return snapshot
-
-    if sample_ts is None:
-        snapshot["derived_last_lifetime_kwh"] = lifetime
         return snapshot
 
     if last_lifetime_kwh is None:

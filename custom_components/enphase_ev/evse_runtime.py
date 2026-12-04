@@ -3,19 +3,21 @@
 from __future__ import annotations
 
 import asyncio
-import inspect
 import logging
 import time
 from dataclasses import dataclass
 from datetime import datetime
 from datetime import timedelta
 from datetime import timezone as _tz
-from collections.abc import Awaitable, Iterable, Mapping
-from typing import TYPE_CHECKING, TypeVar, cast
+from collections.abc import Awaitable, Callable, Iterable, Mapping
+from functools import partial
+from typing import TYPE_CHECKING, Any, TypeVar, cast
 
 import aiohttp
 
+from homeassistant.core import callback as ha_callback
 from homeassistant.exceptions import ServiceValidationError
+from homeassistant.helpers.event import async_call_later
 from homeassistant.util import dt as dt_util
 
 from .api import (
@@ -24,8 +26,17 @@ from .api import (
     SchedulerUnavailable,
     runtime_read_scope,
 )
+from .api_client.errors import EnlightenReadSuperseded
 from .ev_battery_preferences import preferences_for
-from .control_updates import control_readback, tracked_control
+from .control_updates import (
+    cached_evse_dispatch_scope,
+    control_readback,
+    evse_amp_capability_ready,
+    evse_control_status_ready,
+    require_evse_amp_capability,
+    require_evse_control_status,
+    tracked_control,
+)
 from .const import (
     AUTH_APP_SETTING,
     AUTH_RFID_SETTING,
@@ -33,25 +44,47 @@ from .const import (
     DEFAULT_FAST_POLL_INTERVAL,
     DEFAULT_SLOW_POLL_INTERVAL,
     DOMAIN,
+    EVSE_AMP_SUMMARY_VALID_UNTIL,
+    EVSE_LIVE_POWER,
+    EVSE_STATUS_VALID_UNTIL,
+    EVSE_SUMMARY_READ_FIELDS,
+    EVSE_OBSERVED_IDLE,
+    EVSE_POWER_VALID_UNTIL,
+    EVSE_RESTORED_POWER_UNTIL,
     FAST_TOGGLE_POLL_HOLD_S as FAST_TOGGLE_POLL_HOLD_S,
     GREEN_BATTERY_SETTING,
     MIN_FAST_POLL_INTERVAL,
     OPT_FAST_POLL_INTERVAL,
     OPT_FAST_WHILE_STREAMING,
     OPT_SLOW_POLL_INTERVAL,
+    PHASE_SWITCH_CONFIG_SETTING,
     STORM_GUARD_CACHE_TTL,
+)
+from .evse_power import (
+    EvseLifetimeObservation,
+    SUSPENDED_EVSE_STATUS as SUSPENDED_EVSE_STATUS,
+    build_evse_power_snapshot,
+    evse_power_is_actively_charging as evse_power_is_actively_charging,
+    evse_power_reading_key,
 )
 from .evse_state import EVSEState, EvseControlSnapshot
 from .log_redaction import redact_identifier, redact_text
 from .request_metrics import request_metrics_scope
 from .runtime_helpers import coerce_int, normalize_poll_intervals
 from .session_history import MIN_SESSION_HISTORY_CACHE_TTL
+from .summary import (
+    evse_amp_evidence_ready,
+    read_deadline_active,
+    summary_read_available,
+)
 
 if TYPE_CHECKING:
     from .coordinator import EnphaseCoordinator
 
 
 _LOGGER = logging.getLogger(__name__)
+_Callback = TypeVar("_Callback", bound=Callable[..., object])
+_callback = cast(Callable[[_Callback], _Callback], ha_callback)
 
 # Enphase scheduler/config endpoints are relatively slow and may rate-limit bursts.
 GREEN_BATTERY_CACHE_TTL = 300.0
@@ -83,15 +116,58 @@ EFFECTIVE_CHARGE_MODE_VALUES: frozenset[str] = frozenset(
         "IMMEDIATE",
     }
 )
-SUSPENDED_EVSE_STATUS = "SUSPENDED_EVSE"
 AMP_RESTART_DELAY_S = 30.0
 STREAMING_DEFAULT_DURATION_S = 900.0
-EVSE_INACTIVE_POWER_STATUSES: frozenset[str] = frozenset(
-    {"SUSPENDED", "SUSPENDED_EV", SUSPENDED_EVSE_STATUS}
-)
-EVSE_ACTIVE_POWER_STATUSES: frozenset[str] = frozenset({"CHARGING", "FINISHING"})
 _MISSING_CHARGER_CONFIG_VALUE = object()
-_LookupValueT = TypeVar("_LookupValueT")
+
+
+@dataclass(slots=True)
+class _SharedLookup:
+    task: asyncio.Task[object]
+    waiters: int = 0
+
+
+class _ChargingCommandSuperseded(Exception):
+    """Stop dispatch when a newer charging command owns the charger."""
+
+
+def apply_evse_settings_payload(
+    payload: dict[str, object],
+    *,
+    green: tuple[bool | None, bool] | None = None,
+    auth: tuple[bool | None, bool | None, bool, bool] | None = None,
+    config: dict[str, object] | None = None,
+) -> None:
+    """Apply the same optional settings to core and warmup charger rows."""
+    if green is not None:
+        enabled, supported = green
+        payload["green_battery_supported"] = supported
+        if supported:
+            payload["green_battery_enabled"] = enabled
+        else:
+            payload.pop("green_battery_enabled", None)
+    if auth is not None:
+        app_enabled, rfid_enabled, app_supported, rfid_supported = auth
+        values = [value for value in (app_enabled, rfid_enabled) if value is not None]
+        payload.update(
+            app_auth_enabled=app_enabled,
+            rfid_auth_enabled=rfid_enabled,
+            app_auth_supported=app_supported,
+            rfid_auth_supported=rfid_supported,
+            auth_required=(
+                any(values) if values and (app_supported or rfid_supported) else None
+            ),
+        )
+    if config is not None:
+        if PHASE_SWITCH_CONFIG_SETTING in config:
+            payload["phase_switch_config"] = config[PHASE_SWITCH_CONFIG_SETTING]
+        default_supported = DEFAULT_CHARGE_LEVEL_SETTING in config
+        payload["default_charge_level_supported"] = default_supported
+        payload["default_charge_level_supported_source"] = "charger_config"
+        if default_supported:
+            payload["default_charge_level"] = config[DEFAULT_CHARGE_LEVEL_SETTING]
+        else:
+            payload.pop("default_charge_level", None)
 
 
 @dataclass(slots=True)
@@ -115,47 +191,239 @@ class _AmpRestartIntent:
     owner: object | None = None
 
 
-def evse_power_is_actively_charging(
-    connector_status: object,
-    charging: object,
-    *,
-    suspended_by_evse: object = False,
-) -> bool:
-    """Infer whether EVSE power should be treated as actively charging."""
-
-    def _coerce_bool_like(value: object) -> bool:
-        if isinstance(value, bool):
-            return value
-        if isinstance(value, (int, float)):
-            return value != 0
-        if isinstance(value, str):
-            normalized = value.strip().lower()
-            return normalized in {"true", "1", "yes", "y", "on"}
-        return bool(value)
-
-    if suspended_by_evse:
-        return False
-
-    status_norm = ""
-    if isinstance(connector_status, str):
-        status_norm = connector_status.strip().upper()
-
-    if status_norm in EVSE_INACTIVE_POWER_STATUSES:
-        return False
-    if status_norm in EVSE_ACTIVE_POWER_STATUSES:
-        return True
-    return _coerce_bool_like(charging)
-
-
 class EvseRuntime:
     def __init__(self, coordinator: EnphaseCoordinator) -> None:
         self.coordinator = coordinator
         self.state = EVSEState()
         self._lookup_semaphore = asyncio.Semaphore(EVSE_LOOKUP_CONCURRENCY)
+        self._shared_lookups: dict[tuple[str, str, frozenset[str]], _SharedLookup] = {}
         self._amp_restart_intents: dict[str, _AmpRestartIntent] = {}
         self._charging_command_tokens: dict[str, object] = {}
         self._charging_command_locks: dict[str, asyncio.Lock] = {}
         self._charge_mode_submitting: set[str] = set()
+        self._reload_needs_fresh_status = False
+        self._reload_observed_evse_serials: frozenset[str] = frozenset()
+        self._reload_read_expires_utc: datetime | None = None
+        self._cancel_reload_read_expiry: Callable[[], None] | None = None
+
+    def begin_reload_readings(
+        self, wait_for_status: bool, expires: datetime | None
+    ) -> None:
+        self._reload_needs_fresh_status = wait_for_status
+        self._reload_read_expires_utc = expires
+        self.schedule_reload_read_expiry({})
+
+    def confirm_reload_status(self, serials: Iterable[str]) -> None:
+        self._reload_needs_fresh_status = False
+        self._reload_observed_evse_serials = frozenset(serials)
+
+    @property
+    def reload_status_pending(self) -> bool:
+        return self._reload_needs_fresh_status
+
+    @property
+    def evse_read_status_available(self) -> bool:
+        if not self.coordinator.evse_status_available:
+            return False
+        if not self._reload_needs_fresh_status:
+            return True
+        expires = self._reload_read_expires_utc
+        return expires is not None and dt_util.utcnow() < expires
+
+    def evse_summary_read_available(self, serial: str, field: str) -> bool:
+        """Allow recent or live summary readings independently of core status."""
+        charger = (self.coordinator.data or {}).get(serial, {})
+        source_available = self.cached_summary_source_available(charger, field)
+        if source_available is not None:
+            return source_available
+        return self.evse_core_read_status_available_for(serial)
+
+    def evse_core_read_status_available_for(self, serial: str) -> bool:
+        """Keep restored core readings through an inconclusive reload poll."""
+        if self._reload_needs_fresh_status:
+            return self.evse_read_attribute_available(serial)
+        return self.coordinator.last_update_success and self.evse_read_status_available
+
+    def status_stale_window_s(self) -> float:
+        return float(max(1, 2 * self.slow_interval_floor()))
+
+    def status_read_deadline(self, observed_at: datetime | None) -> datetime | None:
+        """Base freshness on the accepted status response's receipt time."""
+        if observed_at is None or observed_at.tzinfo is None:
+            return None
+        return observed_at + timedelta(seconds=self.status_stale_window_s())
+
+    def evse_read_attribute_available(
+        self, serial: str, summary_field: str | None = None
+    ) -> bool:
+        """Apply the original deadline of the attribute's source on reload."""
+        if not self.coordinator.cached_reload:
+            return True
+        row = (self.coordinator.data or {}).get(serial, {})
+        if summary_field is not None:
+            source = self.cached_summary_source_available(row, summary_field)
+            if source is not None:
+                return source
+            if not EVSE_SUMMARY_READ_FIELDS[summary_field].also_read_from_core:
+                return False
+        return self.coordinator.runtime_active and read_deadline_active(
+            row.get(EVSE_STATUS_VALID_UNTIL)
+        )
+
+    def cached_summary_source_available(
+        self, charger: Mapping[str, object], field: str
+    ) -> bool | None:
+        """Use the source's own expiry when the value is backed by Summary."""
+        if not self.coordinator.cached_reload:
+            return None
+        available = summary_read_available(charger, field)
+        return (
+            None if available is None else self.coordinator.runtime_active and available
+        )
+
+    def evse_power_read_status_available(self, serial: str) -> bool:
+        """Honor the original deadline of an unconfirmed restored power sample."""
+        channel = (self.coordinator.data or {}).get(serial, {})
+        if EVSE_RESTORED_POWER_UNTIL in channel:
+            return self.coordinator.runtime_active and read_deadline_active(
+                channel[EVSE_RESTORED_POWER_UNTIL]
+            )
+        if self._reload_needs_fresh_status and EVSE_LIVE_POWER in channel:
+            return self.coordinator.runtime_active and read_deadline_active(
+                channel.get(EVSE_POWER_VALID_UNTIL)
+            )
+        return self.coordinator.last_update_success and self.evse_read_status_available
+
+    @property
+    def evse_control_status_available(self) -> bool:
+        """Allow commands only after observing charging status in this runtime."""
+        return (
+            self.coordinator.evse_status_available
+            and not self.reload_waiting_for_evse_status
+        )
+
+    def evse_control_status_available_for(self, serial: str) -> bool:
+        if not self.coordinator.cached_reload:
+            return self.evse_control_status_available
+        row = (self.coordinator.data or {}).get(serial, {})
+        return self.coordinator.last_update_success and self._cached_evse_status_ready(
+            serial, row
+        )
+
+    def _cached_evse_status_ready(self, serial: str, row: Mapping[str, object]) -> bool:
+        return (
+            self.evse_control_status_available
+            and self._cached_evse_observation_active(serial, row)
+        )
+
+    def _cached_evse_observation_active(
+        self, serial: str, row: Mapping[str, object]
+    ) -> bool:
+        return serial in self._reload_observed_evse_serials and read_deadline_active(
+            row.get(EVSE_STATUS_VALID_UNTIL)
+        )
+
+    def cached_evse_control_readiness(
+        self, data: Mapping[str, Mapping[str, object]]
+    ) -> frozenset[tuple[str, str]]:
+        """Compare control readiness without using the acquisition clocks."""
+        if not self.coordinator.cached_reload:
+            return frozenset()
+        settings = (
+            ("app_authentication", self.app_auth_control_ready),
+            ("charge_mode", self.charge_mode_control_ready),
+            ("default_charge_level", self.default_charge_level_control_ready),
+            ("green_battery", self.green_battery_control_ready),
+        )
+        ready: set[tuple[str, str]] = set()
+        for serial, row in data.items():
+            if not self._cached_evse_status_ready(serial, row):
+                continue
+            ready.add((serial, "status"))
+            if evse_amp_evidence_ready(row):
+                ready.add((serial, "charging_amps"))
+            ready.update(
+                (serial, name) for name, is_ready in settings if is_ready(serial)
+            )
+        return frozenset(ready)
+
+    def evse_stop_status_available_for(self, serial: str) -> bool:
+        """Allow Stop during outages while the observed target remains current."""
+        return self.coordinator.runtime_active and self._cached_evse_observation_active(
+            serial, (self.coordinator.data or {}).get(serial, {})
+        )
+
+    @property
+    def reload_waiting_for_evse_status(self) -> bool:
+        """Report whether cached charger controls still require a live read."""
+        return self._reload_needs_fresh_status or (
+            self.coordinator.cached_reload and not self._reload_observed_evse_serials
+        )
+
+    def schedule_reload_read_expiry(
+        self, chargers: dict[str, dict[str, object]]
+    ) -> None:
+        self.finish_reload_readings()
+        now = dt_util.utcnow()
+        deadline_fields = [
+            EVSE_RESTORED_POWER_UNTIL,
+            EVSE_STATUS_VALID_UNTIL,
+            EVSE_AMP_SUMMARY_VALID_UNTIL,
+        ]
+        deadline_fields.extend(
+            keys.restored_until for keys in EVSE_SUMMARY_READ_FIELDS.values()
+        )
+        deadline_fields.extend(
+            keys.valid_until for keys in EVSE_SUMMARY_READ_FIELDS.values()
+        )
+        if self._reload_needs_fresh_status:
+            deadline_fields.append(EVSE_POWER_VALID_UNTIL)
+        deadlines = [
+            until
+            for payload in chargers.values()
+            for field in deadline_fields
+            if isinstance(until := payload.get(field), datetime) and until > now
+        ]
+        if (
+            self._reload_needs_fresh_status
+            and (core_until := self._reload_read_expires_utc) is not None
+            and core_until > now
+        ):
+            deadlines.append(core_until)
+        delays = [(deadline - now).total_seconds() for deadline in deadlines]
+        now_mono = time.monotonic()
+        if (expiry := self.next_settings_expiry(now_mono)) is not None:
+            delays.append(expiry - now_mono)
+        if delays:
+            self._cancel_reload_read_expiry = async_call_later(
+                self.coordinator.hass,
+                min(delays),
+                self._async_expire_reload_readings,
+            )
+
+    @property
+    def reload_read_deadline(self) -> datetime | None:
+        """Return the original charger freshness deadline for a new handoff."""
+        if self._reload_needs_fresh_status:
+            return self._reload_read_expires_utc
+        return min(
+            (
+                deadline
+                for row in (self.coordinator.data or {}).values()
+                if isinstance(deadline := row.get(EVSE_STATUS_VALID_UNTIL), datetime)
+            ),
+            default=None,
+        )
+
+    @_callback
+    def _async_expire_reload_readings(self, _now: datetime) -> None:
+        self._cancel_reload_read_expiry = None
+        self.coordinator.publish_runtime_state_update("reload_read_expiry")
+
+    def finish_reload_readings(self) -> None:
+        if cancel := self._cancel_reload_read_expiry:
+            cancel()
+            self._cancel_reload_read_expiry = None
 
     @property
     def snapshot(self) -> EvseControlSnapshot:
@@ -166,36 +434,58 @@ class EvseRuntime:
     def _instance_override(self, name: str) -> object | None:
         return cast(object | None, self.coordinator.__dict__.get(name))
 
-    async def _run_lookup_tasks(
+    async def _run_lookup_tasks[ValueT](
         self,
-        pending: Mapping[str, Awaitable[_LookupValueT]],
-    ) -> dict[str, _LookupValueT | BaseException]:
-        """Execute per-serial lookups with a shared concurrency limit."""
+        family: str,
+        pending: Mapping[str, Callable[[], Awaitable[ValueT]]],
+        *,
+        keys: frozenset[str] = frozenset(),
+    ) -> dict[str, ValueT | BaseException]:
+        """Share overlapping charger reads within the lookup concurrency limit."""
 
         if not pending:
             return {}
 
-        async def _run(awaitable: Awaitable[_LookupValueT]) -> _LookupValueT:
+        async def _fetch(lookup: Callable[[], Awaitable[ValueT]]) -> object:
             async with self._lookup_semaphore:
-                return await awaitable
+                return await lookup()
 
-        wrapped = {
-            sn: asyncio.create_task(
-                _run(awaitable),
-                name=f"{DOMAIN}_evse_lookup_{redact_identifier(sn)}",
-            )
-            for sn, awaitable in pending.items()
-        }
+        active: dict[str, _SharedLookup] = {}
+        for sn, lookup in pending.items():
+            key = (family, sn, keys)
+            shared = self._shared_lookups.get(key)
+            if shared is None or shared.task.done():
+                shared = self._shared_lookups[key] = _SharedLookup(
+                    asyncio.create_task(
+                        _fetch(lookup),
+                        name=f"{DOMAIN}_evse_lookup_{redact_identifier(sn)}",
+                    )
+                )
+            shared.waiters += 1
+            active[sn] = shared
         try:
-            responses = await asyncio.gather(*wrapped.values(), return_exceptions=True)
+            responses = await asyncio.gather(
+                *(asyncio.shield(shared.task) for shared in active.values()),
+                return_exceptions=True,
+            )
         finally:
-            # A queued coroutine may never enter the semaphore before cancellation.
-            # Closing completed coroutines is harmless; closing the unused ones
-            # releases their frames and prevents unawaited-coroutine warnings.
-            for awaitable in pending.values():
-                if inspect.iscoroutine(awaitable):
-                    awaitable.close()
-        return dict(zip(wrapped.keys(), responses, strict=False))
+            cancelled = []
+            for sn, shared in active.items():
+                shared.waiters -= 1
+                if shared.waiters == 0:
+                    key = (family, sn, keys)
+                    if self._shared_lookups.get(key) is shared:
+                        del self._shared_lookups[key]
+                    if not shared.task.done():
+                        shared.task.cancel()
+                        cancelled.append(shared.task)
+            if cancelled:
+                await asyncio.gather(*cancelled, return_exceptions=True)
+        # Each family and requested key set always uses the same getter result type.
+        return {
+            sn: cast(ValueT | BaseException, response)
+            for sn, response in zip(active, responses, strict=True)
+        }
 
     def schedule_session_enrichment(
         self,
@@ -420,7 +710,13 @@ class EvseRuntime:
     def prune_serial_runtime_state(self, active_serials: Iterable[str]) -> set[str]:
         coord = self.coordinator
         keep_serials = self.normalize_serials(active_serials)
-        if not bool(getattr(coord, "_devices_inventory_ready", False)):
+        if not (
+            getattr(coord, "device_inventory_ready", False)
+            or (
+                getattr(coord, "cached_reload", False) is True
+                and coord.has_authoritative_evse_status()
+            )
+        ):
             keep_serials.update(
                 self.normalize_serials(getattr(coord, "_configured_serials", ()))
             )
@@ -434,6 +730,9 @@ class EvseRuntime:
         else:
             coord._serial_order = [sn for sn in keep_serials]
         self.state.prune(keep_serials)
+        for (_family, serial, _keys), lookup in self._shared_lookups.items():
+            if serial not in keep_serials:
+                lookup.task.cancel()
         runtime = getattr(self.coordinator, "control_updates", None)
         if runtime:
             runtime.prune(keep_serials)
@@ -574,6 +873,7 @@ class EvseRuntime:
                 if (
                     not self._charging_command_is_current(sn_str, token)
                     or self.get_desired_charging(sn_str) is False
+                    or not evse_control_status_ready(self.coordinator, sn_str)
                 ):
                     return
                 await self._async_auto_resume_impl(sn_str, snapshot)
@@ -619,7 +919,6 @@ class EvseRuntime:
             return
         if not self._charging_command_is_current(sn_str, token):
             return
-        coord.set_last_set_amps(sn_str, amps)
         if isinstance(result, dict) and result.get("status") == "not_ready":
             _LOGGER.debug(
                 "Auto-resume start_charging for charger %s returned not_ready; will retry later",
@@ -721,12 +1020,15 @@ class EvseRuntime:
         self, serials: Iterable[str]
     ) -> dict[str, ChargeModeResolution]:
         results = self.resolve_cached_charge_modes(serials)
-        pending: dict[str, Awaitable[str | None]] = {}
-        for sn in self.charge_mode_lookup_candidates(serials):
-            pending[sn] = self.async_get_charge_mode(sn)
+        pending = {
+            sn: partial(self.async_get_charge_mode, sn)
+            for sn in self.charge_mode_lookup_candidates(serials)
+        }
         if pending:
             coord = self.coordinator
-            for sn, response in (await self._run_lookup_tasks(pending)).items():
+            for sn, response in (
+                await self._run_lookup_tasks("charge_mode", pending)
+            ).items():
                 if isinstance(response, BaseException):
                     _LOGGER.debug(
                         "Charge mode lookup failed for %s: %s",
@@ -767,6 +1069,7 @@ class EvseRuntime:
         async with self._charging_command_lock(sn_str):
             if not self._charging_command_is_current(sn_str, token):
                 return {"status": "superseded"}
+            require_evse_control_status(coord, sn_str)
             if not allow_unplugged:
                 coord.require_plugged(sn_str)
             try:
@@ -805,11 +1108,10 @@ class EvseRuntime:
                 expected_token=token,
             )
             if not self._charging_command_is_current(sn_str, token):
-                return {"status": "superseded"}
+                return self._charging_result_after_command_change(result)
             runtime = getattr(coord, "control_updates", None)
             if runtime:
                 runtime.invalidate_observations("charging", sn_str)
-            coord.set_last_set_amps(sn_str, amps)
             if isinstance(result, dict) and result.get("status") == "not_ready":
                 coord.set_desired_charging(sn_str, False)
                 return result
@@ -817,14 +1119,14 @@ class EvseRuntime:
                 manual=False, serial=sn_str, expected_state=True
             )
             if not self._charging_command_is_current(sn_str, token):
-                return {"status": "superseded"}
+                return self._charging_result_after_command_change(result)
             coord.set_desired_charging(sn_str, True)
             coord.set_charging_expectation(sn_str, True, hold_for=hold_seconds)
             coord.kick_fast(int(hold_seconds))
             if prefs.enforce_mode:
                 await coord._ensure_charge_mode(sn_str, prefs.enforce_mode)
             if not self._charging_command_is_current(sn_str, token):
-                return {"status": "superseded"}
+                return self._charging_result_after_command_change(result)
             await coord.async_request_refresh()
             return result
 
@@ -840,6 +1142,9 @@ class EvseRuntime:
     ) -> object:
         coord = self.coordinator
         sn_str = str(sn)
+        amp_ready = evse_amp_capability_ready(coord, sn_str)
+        if not amp_ready and requested_amps is not None:
+            require_evse_amp_capability(coord, sn_str)
         connector = connector_id if connector_id is not None else 1
         fallback_cache = getattr(coord, "_start_without_level_fallback", None)
         degraded = bool(
@@ -849,22 +1154,43 @@ class EvseRuntime:
             and isinstance(fallback_cache, dict)
             and fallback_cache.get(sn_str)
         )
-        include_level = False if degraded else prefs.include_level
+        include_level = False if degraded or not amp_ready else prefs.include_level
         # Keep explicit setpoint requests strict so service/action calls do not
         # silently fall back to a no-level start and misreport the applied amps.
         strict_preference = prefs.strict or (
             requested_amps is not None and prefs.include_level is True
         )
-        if degraded:
+        if degraded or not amp_ready:
             strict_preference = True
+
+        cached_reload = getattr(coord, "cached_reload", False) is True
+        level_dispatched = False
+
+        def authorize(has_level: bool) -> None:
+            nonlocal level_dispatched
+            self._authorize_charging_dispatch(sn_str, expected_token)
+            require_evse_control_status(coord, sn_str)
+            if has_level:
+                require_evse_amp_capability(coord, sn_str)
+            level_dispatched = has_level
+
+        async def dispatch(include_level: bool | None, strict: bool) -> object:
+            kwargs: dict[str, Any] = {"on_dispatch": authorize} if cached_reload else {}
+            try:
+                return await coord.client.start_charging(
+                    sn_str,
+                    amps,
+                    connector,
+                    include_level=include_level,
+                    strict_preference=strict,
+                    **kwargs,
+                )
+            except _ChargingCommandSuperseded:
+                return {"status": "superseded"}
+
+        used_no_level_fallback = False
         try:
-            result = await coord.client.start_charging(
-                sn_str,
-                amps,
-                connector,
-                include_level=include_level,
-                strict_preference=strict_preference,
-            )
+            result = await dispatch(include_level, strict_preference)
         except aiohttp.ClientResponseError as err:
             if expected_token is not None and not self._charging_command_is_current(
                 sn_str, expected_token
@@ -882,29 +1208,38 @@ class EvseRuntime:
             ):
                 # Some chargers reject starts with a charge level when no explicit
                 # setpoint was requested, but accept the same command without it.
-                result = await coord.client.start_charging(
-                    sn_str,
-                    amps,
-                    connector,
-                    include_level=False,
-                    strict_preference=True,
-                )
-                if not isinstance(fallback_cache, dict):
-                    fallback_cache = {}
-                    coord._start_without_level_fallback = fallback_cache
-                fallback_cache[sn_str] = True
-                return result
-            if 400 <= err.status < 500:
+                require_evse_control_status(coord, sn_str)
+                result = await dispatch(False, True)
+                used_no_level_fallback = True
+            elif 400 <= err.status < 500:
                 raise ServiceValidationError(
                     f"Start charging was rejected by Enphase (HTTP {err.status}).",
                     translation_domain=DOMAIN,
                     translation_key="start_charging_rejected",
                     translation_placeholders={"status": str(err.status)},
                 ) from err
-            raise
-        if include_level is True and prefs.include_level is True:
+            else:
+                raise
+        if getattr(coord, "runtime_active", True) is False:
+            return result
+        if expected_token is not None and not self._charging_command_is_current(
+            sn_str, expected_token
+        ):
+            return {"status": "superseded"}
+        if used_no_level_fallback:
+            if not isinstance(fallback_cache, dict):
+                fallback_cache = {}
+                coord._start_without_level_fallback = fallback_cache
+            fallback_cache[sn_str] = True
+        elif include_level is True and prefs.include_level is True:
             if isinstance(fallback_cache, dict):
                 fallback_cache.pop(sn_str, None)
+        accepted_level = level_dispatched and not (
+            isinstance(result, dict)
+            and result.get("status") in ("not_ready", "already_charging")
+        )
+        if expected_token is not None and (not cached_reload or accepted_level):
+            coord.set_last_set_amps(sn_str, amps)
         return result
 
     @tracked_control(
@@ -932,9 +1267,20 @@ class EvseRuntime:
             prefs = coord._charge_mode_start_preferences(sn_str)
             if not allow_unplugged:
                 coord.require_plugged(sn_str)
-            result = await coord.client.stop_charging(sn_str)
+            if getattr(coord, "cached_reload", False) is True:
+                try:
+                    result = await coord.client.stop_charging(
+                        sn_str,
+                        on_dispatch=partial(
+                            self._authorize_stop_dispatch, sn_str, token
+                        ),
+                    )
+                except _ChargingCommandSuperseded:
+                    return {"status": "superseded"}
+            else:
+                result = await coord.client.stop_charging(sn_str)
             if not self._charging_command_is_current(sn_str, token):
-                return {"status": "superseded"}
+                return self._charging_result_after_command_change(result)
             runtime = getattr(coord, "control_updates", None)
             if runtime:
                 runtime.invalidate_observations("charging", sn_str)
@@ -942,14 +1288,14 @@ class EvseRuntime:
                 manual=False, serial=sn_str, expected_state=False
             )
             if not self._charging_command_is_current(sn_str, token):
-                return {"status": "superseded"}
+                return self._charging_result_after_command_change(result)
             coord.set_desired_charging(sn_str, False)
             coord.set_charging_expectation(sn_str, False, hold_for=hold_seconds)
             coord.kick_fast(fast_seconds)
             if prefs.enforce_mode == "SCHEDULED_CHARGING":
                 await coord._ensure_charge_mode(sn_str, prefs.enforce_mode)
             if not self._charging_command_is_current(sn_str, token):
-                return {"status": "superseded"}
+                return self._charging_result_after_command_change(result)
             await coord.async_request_refresh()
             return result
 
@@ -971,7 +1317,25 @@ class EvseRuntime:
         return lock is not None and lock.locked()
 
     def _charging_command_is_current(self, sn: str, token: object) -> bool:
-        return self._charging_command_tokens.get(sn) is token
+        return (
+            getattr(self.coordinator, "runtime_active", True) is not False
+            and self._charging_command_tokens.get(sn) is token
+        )
+
+    def _charging_result_after_command_change(self, result: object) -> object:
+        if getattr(self.coordinator, "runtime_active", True) is False:
+            return result
+        return {"status": "superseded"}
+
+    def _authorize_charging_dispatch(self, sn: str, token: object | None) -> None:
+        if not self.coordinator.runtime_active or (
+            token is not None and not self._charging_command_is_current(sn, token)
+        ):
+            raise _ChargingCommandSuperseded
+
+    def _authorize_stop_dispatch(self, sn: str, token: object) -> None:
+        self._authorize_charging_dispatch(sn, token)
+        require_evse_control_status(self.coordinator, sn, stopping=True)
 
     def _is_amp_restart_owner(self, sn: str) -> bool:
         intent = self._amp_restart_intents.get(sn)
@@ -1776,7 +2140,60 @@ class EvseRuntime:
             time.monotonic() + EVSE_TOGGLE_PENDING_HOLD_S,
         )
 
-    @tracked_control("charge_mode", arguments=("mode",), serial_argument="sn")
+    def charge_mode_readback_pending(self, serial: str) -> bool:
+        """Track unconfirmed scheduler capability across optional read failures."""
+        return self.charge_mode_confirmation_active(serial) or (
+            getattr(self.coordinator, "cached_reload", False) is True
+            and self.cached_charge_mode_preference(serial) is None
+        )
+
+    def charge_mode_control_ready(self, serial: str) -> bool:
+        """Require scheduler evidence from this runtime after a cached reload."""
+        return self.coordinator.scheduler_available and (
+            getattr(self.coordinator, "cached_reload", False) is not True
+            or self.cached_charge_mode_preference(serial) is not None
+        )
+
+    def legacy_green_battery_control_ready(self, serial: str) -> bool:
+        """Require a learned, supported legacy preference after reload."""
+        enabled, supported = self.resolve_cached_green_battery_settings((serial,)).get(
+            serial, (None, False)
+        )
+        return (
+            self.coordinator.scheduler_available and supported and enabled is not None
+        )
+
+    def green_battery_control_ready(self, serial: str) -> bool:
+        """Check the battery-owned preference or the charger's scheduler setting."""
+        coordinator = self.coordinator
+        if (
+            availability := coordinator.battery_ev_preference_control_readiness()
+        ) is not None:
+            return availability
+        if coordinator.cached_reload:
+            return self.legacy_green_battery_control_ready(serial)
+        row = (coordinator.data or {}).get(serial, {})
+        return (
+            coordinator.scheduler_available
+            and row.get("green_battery_supported") is True
+            and row.get("green_battery_enabled") is not None
+        )
+
+    def _require_charge_mode_control(self, serial: str) -> None:
+        if getattr(
+            self.coordinator, "cached_reload", False
+        ) is True and not self.charge_mode_control_ready(serial):
+            raise ServiceValidationError(
+                translation_domain=DOMAIN,
+                translation_key="scheduler_service_unavailable",
+            )
+
+    @tracked_control(
+        "charge_mode",
+        arguments=("mode",),
+        serial_argument="sn",
+        require_dispatch_capability=_require_charge_mode_control,
+    )
     async def async_set_charge_mode(
         self,
         sn: str,
@@ -1785,6 +2202,7 @@ class EvseRuntime:
         previous_mode: str | None = None,
     ) -> None:
         sn_str = str(sn)
+        self._require_charge_mode_control(sn_str)
         self.state._charge_mode_pending[sn_str] = (mode, time.monotonic())
         self._charge_mode_submitting.add(sn_str)
         self.coordinator.publish_runtime_state_update("charge_mode")
@@ -1796,8 +2214,13 @@ class EvseRuntime:
                 previous_mode=previous_mode,
             )
             accepted = True
+        except EnlightenReadSuperseded as err:
+            raise ServiceValidationError(
+                translation_domain=DOMAIN, translation_key="charger_status_unavailable"
+            ) from err
         except SchedulerUnavailable as err:
-            self.coordinator.note_scheduler_unavailable(err)
+            if self.coordinator.runtime_active:
+                self.coordinator.note_scheduler_unavailable(err)
             raise
         finally:
             self._charge_mode_submitting.discard(sn_str)
@@ -1805,19 +2228,41 @@ class EvseRuntime:
             if not accepted:
                 self.state._charge_mode_pending.pop(sn_str, None)
                 self.coordinator.publish_runtime_state_update("charge_mode")
-        self.coordinator.mark_scheduler_available()
-        await self.coordinator.async_request_refresh()
+        if self.coordinator.runtime_active:
+            self.coordinator.mark_scheduler_available()
+            await self.coordinator.async_request_refresh()
+
+    def _require_legacy_green_battery_control(self, serial: str) -> None:
+        if getattr(
+            self.coordinator, "cached_reload", False
+        ) is True and not self.legacy_green_battery_control_ready(serial):
+            raise ServiceValidationError(
+                translation_domain=DOMAIN,
+                translation_key="scheduler_service_unavailable",
+            )
 
     async def async_set_green_battery_setting(self, sn: str, *, enabled: bool) -> None:
+        require_evse_control_status(self.coordinator, str(sn))
         preferences = preferences_for(self.coordinator)
         if preferences is not None:
             if preferences.seen:
-                await preferences.async_update(enabled=enabled)
+                with cached_evse_dispatch_scope(
+                    self.coordinator,
+                    str(sn),
+                    preferences.require_write_capability,
+                ):
+                    await preferences.async_update(enabled=enabled)
                 return
             self.coordinator.assert_ai_managed_battery_settings_writable()
+        self._require_legacy_green_battery_control(str(sn))
         await self._async_set_legacy_green_battery_setting(sn, enabled=enabled)
 
-    @tracked_control("green_battery", arguments=("enabled",), serial_argument="sn")
+    @tracked_control(
+        "green_battery",
+        arguments=("enabled",),
+        serial_argument="sn",
+        require_dispatch_capability=_require_legacy_green_battery_control,
+    )
     async def _async_set_legacy_green_battery_setting(
         self, sn: str, *, enabled: bool
     ) -> None:
@@ -1833,9 +2278,28 @@ class EvseRuntime:
         self._set_evse_toggle_pending("_green_battery_pending", sn_str, enabled)
         await self.coordinator.async_request_refresh()
 
-    @tracked_control("app_authentication", arguments=("enabled",), serial_argument="sn")
+    def app_auth_control_ready(self, serial: str) -> bool:
+        if getattr(self.coordinator, "cached_reload", False) is not True:
+            return True
+        auth = self.resolve_cached_auth_settings((serial,)).get(serial)
+        return bool(auth and auth[2] and self.coordinator.auth_settings_available)
+
+    def _require_app_auth_control(self, serial: str) -> None:
+        if not self.app_auth_control_ready(serial):
+            raise ServiceValidationError(
+                translation_domain=DOMAIN,
+                translation_key="auth_settings_service_unavailable",
+            )
+
+    @tracked_control(
+        "app_authentication",
+        arguments=("enabled",),
+        serial_argument="sn",
+        require_dispatch_capability=_require_app_auth_control,
+    )
     async def async_set_app_authentication(self, sn: str, *, enabled: bool) -> None:
         sn_str = str(sn)
+        self._require_app_auth_control(sn_str)
         try:
             await self.coordinator.client.set_app_authentication(
                 sn_str, enabled=enabled
@@ -1847,9 +2311,50 @@ class EvseRuntime:
         self._set_evse_toggle_pending("_app_auth_pending", sn_str, enabled)
         await self.coordinator.async_request_refresh()
 
-    @tracked_control("default_charge_level", arguments=("amps",), serial_argument="sn")
+    def default_charge_level_control_ready(self, serial: str) -> bool:
+        if getattr(self.coordinator, "cached_reload", False) is not True:
+            return True
+        settings = self.resolve_cached_charger_config(
+            (serial,), keys=(DEFAULT_CHARGE_LEVEL_SETTING,)
+        ).get(serial, {})
+        return DEFAULT_CHARGE_LEVEL_SETTING in settings
+
+    def _require_default_charge_level_control(self, serial: str) -> None:
+        if not self.default_charge_level_control_ready(serial):
+            raise ServiceValidationError(
+                translation_domain=DOMAIN,
+                translation_key="default_charge_level_unavailable",
+            )
+
+    def next_settings_expiry(self, now: float) -> float | None:
+        """Return the next expiry of accepted charger settings, on the monotonic clock."""
+        deadlines = [
+            cached[4] + AUTH_SETTINGS_CACHE_TTL
+            for cached in self.state._auth_settings_cache.values()
+        ]
+        deadlines.extend(
+            cached[1] + CHARGER_CONFIG_CACHE_TTL
+            for cached in self.state._charger_config_cache.values()
+        )
+        deadlines.extend(
+            cached[2] + GREEN_BATTERY_CACHE_TTL
+            for cached in self.state._green_battery_cache.values()
+        )
+        deadlines.extend(
+            cached[1] + CHARGE_MODE_CACHE_TTL
+            for cached in self.state._charge_mode_cache.values()
+        )
+        return min((deadline for deadline in deadlines if deadline > now), default=None)
+
+    @tracked_control(
+        "default_charge_level",
+        arguments=("amps",),
+        serial_argument="sn",
+        require_dispatch_capability=_require_default_charge_level_control,
+    )
     async def async_set_default_charge_level(self, sn: str, amps: int) -> None:
         sn_str = str(sn)
+        self._require_default_charge_level_control(sn_str)
         try:
             response = await self.coordinator.client.set_default_charge_level(
                 sn_str,
@@ -1889,12 +2394,15 @@ class EvseRuntime:
         self, serials: Iterable[str]
     ) -> dict[str, tuple[bool | None, bool]]:
         results = self.resolve_cached_green_battery_settings(serials)
-        pending: dict[str, Awaitable[tuple[bool | None, bool] | None]] = {}
-        for sn in self.green_battery_lookup_candidates(serials):
-            pending[sn] = self.async_get_green_battery_setting(sn)
+        pending = {
+            sn: partial(self.async_get_green_battery_setting, sn)
+            for sn in self.green_battery_lookup_candidates(serials)
+        }
         if pending:
             coord = self.coordinator
-            for sn, response in (await self._run_lookup_tasks(pending)).items():
+            for sn, response in (
+                await self._run_lookup_tasks("green_battery", pending)
+            ).items():
                 if isinstance(response, BaseException):
                     _LOGGER.debug(
                         "Green battery setting lookup failed for %s: %s",
@@ -1921,15 +2429,15 @@ class EvseRuntime:
         self, serials: Iterable[str]
     ) -> dict[str, tuple[bool | None, bool | None, bool, bool]]:
         results = self.resolve_cached_auth_settings(serials)
-        pending: dict[
-            str,
-            Awaitable[tuple[bool | None, bool | None, bool, bool] | None],
-        ] = {}
-        for sn in self.auth_settings_lookup_candidates(serials):
-            pending[sn] = self.async_get_auth_settings(sn)
+        pending = {
+            sn: partial(self.async_get_auth_settings, sn)
+            for sn in self.auth_settings_lookup_candidates(serials)
+        }
         if pending:
             coord = self.coordinator
-            for sn, response in (await self._run_lookup_tasks(pending)).items():
+            for sn, response in (
+                await self._run_lookup_tasks("app_authentication", pending)
+            ).items():
                 if isinstance(response, BaseException):
                     _LOGGER.debug(
                         "Auth settings lookup failed for %s: %s",
@@ -1974,11 +2482,16 @@ class EvseRuntime:
             return {}
 
         results = self.resolve_cached_charger_config(serials, keys=requested)
-        pending: dict[str, Awaitable[dict[str, object] | None]] = {}
-        for sn in self.charger_config_lookup_candidates(serials, keys=requested):
-            pending[sn] = self.async_get_charger_config(sn, keys=requested)
+        pending = {
+            sn: partial(self.async_get_charger_config, sn, keys=requested)
+            for sn in self.charger_config_lookup_candidates(serials, keys=requested)
+        }
         if pending:
-            for sn, response in (await self._run_lookup_tasks(pending)).items():
+            for sn, response in (
+                await self._run_lookup_tasks(
+                    "charger_config", pending, keys=frozenset(requested)
+                )
+            ).items():
                 if isinstance(response, BaseException):
                     _LOGGER.debug(
                         "Charger config lookup failed for %s: %s",
@@ -2130,6 +2643,111 @@ class EvseRuntime:
                     if cached_values[key] is not _MISSING_CHARGER_CONFIG_VALUE
                 }
         return results
+
+    def apply_power_observation(
+        self,
+        serial: str,
+        payload: dict[str, object],
+        previous_entry: dict[str, object] | None,
+        *,
+        has_live_charging_state: bool,
+        lifetime: EvseLifetimeObservation | None,
+        status_until: datetime | None = None,
+    ) -> None:
+        """Derive power from accepted telemetry and retain its original freshness."""
+        previous = self.state._evse_power_snapshots.get(serial, {})
+        previous_data = previous_entry or {}
+        restored = EVSE_RESTORED_POWER_UNTIL in previous_data
+        last_energy_ts = previous.get("derived_last_energy_ts")
+        sample_ts = (
+            lifetime.sampled_at.timestamp()
+            if lifetime is not None and lifetime.sampled_at is not None
+            else None
+        )
+        if sample_ts is None or (
+            isinstance(last_energy_ts, (int, float)) and sample_ts <= last_energy_ts
+        ):
+            lifetime = None
+        if restored and not has_live_charging_state and lifetime is None:
+            snapshot = previous.copy()
+        else:
+            power_inputs = payload.copy()
+            if lifetime is not None:
+                power_inputs["sampled_at_ts"] = sample_ts
+            elif "derived_last_lifetime_kwh" in previous:
+                power_inputs["lifetime_kwh"] = previous["derived_last_lifetime_kwh"]
+            snapshot = build_evse_power_snapshot(
+                power_inputs, previous_entry, previous, self.coordinator.nominal_voltage
+            )
+        if lifetime is None and "derived_last_lifetime_kwh" in previous:
+            # A fresh charging status can change power without sampling the meter.
+            snapshot["derived_last_lifetime_kwh"] = previous[
+                "derived_last_lifetime_kwh"
+            ]
+            snapshot["derived_last_energy_ts"] = last_energy_ts
+        method = snapshot.get("derived_power_method")
+        if (
+            method == previous.get("derived_power_method")
+            and snapshot.get("derived_last_energy_ts") == last_energy_ts
+        ):
+            if EVSE_POWER_VALID_UNTIL in previous:
+                snapshot[EVSE_POWER_VALID_UNTIL] = previous[EVSE_POWER_VALID_UNTIL]
+            if method == "lifetime_energy_window":
+                for field in ("derived_sampled_at_utc", "derived_last_sample_ts"):
+                    snapshot[field] = previous.get(field)
+        live_idle = (
+            method == "idle"
+            and has_live_charging_state
+            and payload.get("actual_charging") is False
+        )
+        live_lifetime = (
+            lifetime is not None
+            and method == "lifetime_energy_window"
+            and snapshot.get("derived_last_lifetime_kwh")
+            != previous.get("derived_last_lifetime_kwh")
+        )
+        if live_idle or live_lifetime:
+            snapshot[EVSE_POWER_VALID_UNTIL] = (
+                lifetime.expires_at
+                if live_lifetime and lifetime is not None
+                else status_until
+            )
+            if method == "idle":
+                payload[EVSE_OBSERVED_IDLE] = True
+            payload.pop(EVSE_RESTORED_POWER_UNTIL, None)
+            payload[EVSE_LIVE_POWER] = evse_power_reading_key(snapshot)
+        elif restored and method in ("idle", "lifetime_energy_window"):
+            payload[EVSE_RESTORED_POWER_UNTIL] = previous_data[
+                EVSE_RESTORED_POWER_UNTIL
+            ]
+            if method == "idle" and previous_data.get(EVSE_OBSERVED_IDLE) is True:
+                payload[EVSE_OBSERVED_IDLE] = True
+        else:
+            payload.pop(EVSE_RESTORED_POWER_UNTIL, None)
+        self.state._evse_power_snapshots[serial] = snapshot
+        payload.update(snapshot)
+
+    def restore_power_baseline(self, chargers: dict[str, dict[str, object]]) -> None:
+        for serial, payload in chargers.items():
+            if "derived_power_w" in payload:
+                self.state._evse_power_snapshots[serial] = {
+                    field: value
+                    for field, value in payload.items()
+                    if field.startswith("derived_")
+                }
+
+    def capture_config_cooldowns(self) -> tuple[tuple[str, float], ...]:
+        now = time.monotonic()
+        return tuple(
+            (serial, deadline)
+            for serial, deadline in self.state._charger_config_backoff_until.items()
+            if deadline > now
+        )
+
+    def restore_config_cooldowns(
+        self, cooldowns: tuple[tuple[str, float], ...]
+    ) -> None:
+        self.state._charger_config_backoff_until.update(cooldowns)
 
     def charger_config_lookup_candidates(
         self,

@@ -26,6 +26,7 @@ from custom_components.enphase_ev.runtime_data import EnphaseRuntimeData
 from custom_components.enphase_ev.sensor_battery_helpers import (
     battery_last_reported_snapshot,
 )
+from custom_components.enphase_ev.state_models import BatteryStorageDiscoverySnapshot
 
 from tests.components.enphase_ev.random_ids import RANDOM_SERIAL
 
@@ -65,6 +66,10 @@ def _mk_coord(sn: str, payload: dict[str, Any]) -> Any:
 
 def _mark_battery_status_ready(coord: Any) -> None:
     coord._battery_status_payload = {}  # noqa: SLF001
+    coord.battery_runtime._storage_discovery = BatteryStorageDiscoverySnapshot(
+        roster_authoritative=True,
+        confirmed_serials=frozenset(coord.iter_battery_serials()),
+    )
 
 
 def _mark_inverter_inventory_ready(coord: Any) -> None:
@@ -1181,7 +1186,7 @@ async def test_async_setup_entry_waits_for_authoritative_serial_family_payloads_
 
 
 @pytest.mark.asyncio
-async def test_async_setup_entry_serial_family_sync_returns_when_source_becomes_unknown(
+async def test_async_setup_entry_reuses_battery_roster_observation_for_sync(
     hass, config_entry, coordinator_factory, monkeypatch
 ) -> None:
     from custom_components.enphase_ev.sensor import async_setup_entry
@@ -1210,7 +1215,7 @@ async def test_async_setup_entry_serial_family_sync_returns_when_source_becomes_
 
     await async_setup_entry(hass, config_entry, lambda *_args, **_kwargs: None)
 
-    assert responses == {"battery": [], "inverter": []}
+    assert responses == {"battery": [None], "inverter": []}
 
 
 @pytest.mark.asyncio
@@ -3896,6 +3901,9 @@ async def test_async_setup_entry_prunes_stale_gateway_iq_energy_router_entity(
     coord._devices_inventory_payload = {  # noqa: SLF001
         "result": [{"type": "envoy", "devices": [{"name": "IQ Gateway"}]}]
     }
+    coord._restored_gateway_iq_energy_router_records = [  # noqa: SLF001
+        {"device-type": "IQ_ENERGY_ROUTER", "device-uid": "old_key"}
+    ]
     config_entry.runtime_data = EnphaseRuntimeData(coordinator=coord)
 
     stale_unique_id = (
@@ -3921,9 +3929,79 @@ async def test_async_setup_entry_prunes_stale_gateway_iq_energy_router_entity(
 
     await async_setup_entry(hass, config_entry, lambda *_args, **_kwargs: None)
 
+    runtime = coord.inventory_runtime
+    monkeypatch.setattr(
+        runtime.auth, "skip_hems_polling_due_to_auth_circuit", lambda **_: True
+    )
+    await runtime._async_refresh_hems_devices(force=True)  # noqa: SLF001
+    coord._refresh_cached_topology()  # noqa: SLF001
+    assert sensor_mod._gateway_iq_energy_router_records(coord)[0]["key"] == "old_key"
+    fake_registry.async_remove.assert_not_called()
+
+    monkeypatch.setattr(
+        runtime.auth, "skip_hems_polling_due_to_auth_circuit", lambda **_: False
+    )
+    monkeypatch.setattr(
+        coord.heatpump_runtime, "async_refresh_hems_support_preflight", AsyncMock()
+    )
+    read_hems = AsyncMock(
+        side_effect=[
+            {},
+            {"data": {"hems-devices": {"gateway": None}}},
+            {"data": {"hems-devices": {"gateway": [{}]}}},
+            {
+                "data": {
+                    "hems-devices": {"gateway": [{"device-type": "IQ_ENERGY_ROUTER"}]}
+                }
+            },
+            {"data": {"hems-devices": {"gateway": []}}},
+        ]
+    )
+    monkeypatch.setattr(coord.client, "hems_devices", read_hems)
+    for _ in range(3):
+        await runtime._async_refresh_hems_devices(force=True)  # noqa: SLF001
+        coord._refresh_cached_topology()  # noqa: SLF001
+        assert (
+            sensor_mod._gateway_iq_energy_router_records(coord)[0]["key"] == "old_key"
+        )
+        fake_registry.async_remove.assert_not_called()
+    await runtime._async_refresh_hems_devices(force=True)  # noqa: SLF001
+    coord._refresh_cached_topology()  # noqa: SLF001
+    fake_registry.async_remove.assert_not_called()
+    assert coord.discovery_snapshot.capture()["gateway_iq_energy_router_records"] == [
+        {"device-type": "IQ_ENERGY_ROUTER", "device-uid": "old_key"}
+    ]
+    await runtime._async_refresh_hems_devices(force=True)  # noqa: SLF001
+    coord._refresh_cached_topology()  # noqa: SLF001
+
     fake_registry.async_remove.assert_any_call(
         "sensor.gateway_iq_energy_router_old_key"
     )
+    assert not sensor_mod._gateway_iq_energy_router_records(coord)
+
+
+async def test_authoritative_empty_gateway_roster_prunes_registry_only_router(
+    hass, config_entry, coordinator_factory
+):
+    from homeassistant.helpers import entity_registry as er
+
+    from custom_components.enphase_ev.sensor import async_setup_entry
+
+    coord = coordinator_factory(serials=[])
+    config_entry.runtime_data = EnphaseRuntimeData(coordinator=coord)
+    registry = er.async_get(hass)
+    stale = registry.async_get_or_create(
+        "sensor",
+        "enphase_ev",
+        f"enphase_ev_site_{coord.site_id}_gateway_iq_energy_router_retired",
+        config_entry=config_entry,
+    )
+    await async_setup_entry(hass, config_entry, lambda *_args, **_kwargs: None)
+    assert registry.async_get(stale.entity_id) is stale
+
+    coord._hems_devices_payload = {"data": {"hems-devices": {"gateway": []}}}
+    coord._refresh_cached_topology()
+    assert registry.async_get(stale.entity_id) is None
 
 
 @pytest.mark.asyncio
@@ -3937,6 +4015,9 @@ async def test_async_setup_entry_gateway_iq_energy_router_sync_handles_invalid_r
 
     coord = coordinator_factory(serials=[])
     coord._devices_inventory_ready = True  # noqa: SLF001
+    coord._hems_devices_payload = {  # noqa: SLF001
+        "data": {"hems-devices": {"gateway": []}}
+    }
     coord._devices_inventory_payload = {  # noqa: SLF001
         "result": [{"type": "envoy", "devices": [{"name": "IQ Gateway"}]}]
     }

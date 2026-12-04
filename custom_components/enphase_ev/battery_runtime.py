@@ -7,6 +7,7 @@ import json
 import logging
 import math
 import time
+from collections import Counter
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass, field as dataclass_field, replace
@@ -58,6 +59,13 @@ from .battery_runtime_dry_contact import (
     parse_dry_contact_settings_payload,
 )
 from .ev_battery_preferences import EVBatteryPreferences
+from .api_client.common import (
+    check_enlighten_read_current,
+    check_evse_write_authority,
+    evse_paired_write_scope,
+    evse_write_readback_scope,
+    runtime_read_scope,
+)
 from .control_updates import (
     ControlUpdate,
     control_readback,
@@ -98,6 +106,7 @@ from .const import (
 from .runtime_helpers import normalize_poll_intervals
 from .sensor_battery_helpers import battery_snapshot_last_reported
 from .device_types import member_is_retired, sanitize_member
+from .inventory_payload_helpers import compact_discovery_record
 from .labels import battery_profile_label as translated_battery_profile_label
 from .log_redaction import redact_identifier, redact_site_id, redact_text
 from .parsing_helpers import (
@@ -108,10 +117,12 @@ from .parsing_helpers import (
 from .runtime_helpers import coerce_int, coerce_optional_int
 from .service_validation import raise_translated_service_validation
 from .runtime_health import RuntimeHealthServices
+from .scalar_helpers import coerce_binary_bool, coerce_device_serial
 from .state_models import (
     AIOptimisationSettings,
     BatteryControlCapability,
     BatteryState,
+    BatteryStorageDiscoverySnapshot,
     AIGridControl,
 )
 from .storm_guard_stuck_profile import StormGuardStuckProfile
@@ -284,7 +295,12 @@ class BatteryRuntime:
         self.reserve_companion_profile_at_submission: str | None = None
         self._settings_read_sequence = 0
         self._latest_settings_profile_response = 0
+        self._settings_refresh_lock = asyncio.Lock()
+        self._schedules_refresh_lock = asyncio.Lock()
         self._site_settings_read_sequence = count(1)
+        self._site_settings_refresh_lock = asyncio.Lock()
+        self._backup_history_refresh_lock = asyncio.Lock()
+        self._storage_discovery = BatteryStorageDiscoverySnapshot()
         self._latest_site_settings_read = 0
         self._reserve_write_in_flight = False
         self._settings_reads_in_flight = 0
@@ -807,17 +823,103 @@ class BatteryRuntime:
             return cast(int, func(status))
         return 0
 
-    def _battery_storage_key(self, payload: dict[str, object]) -> str | None:
-        func = getattr(self.coordinator, "_battery_storage_key", None)
-        if callable(func):
-            return cast(str | None, func(payload))
+    def _battery_storage_key(
+        self,
+        payload: dict[str, object],
+        *,
+        ambiguous_ids: frozenset[int] = frozenset(),
+    ) -> str | None:
+        key = self.storage_key_from_status(payload)
+        if key is None:
+            return None
+        known = self.battery_state._battery_storage_data
+        reported_serial = coerce_device_serial(payload.get("serial_number"))
+        if reported_serial is not None:
+            if key in known:
+                return key
+            known_serial_keys = [
+                previous_key
+                for previous_key, record in known.items()
+                if coerce_device_serial(record.get("serial_number")) == reported_serial
+            ]
+            if known_serial_keys:
+                return known_serial_keys[0] if len(known_serial_keys) == 1 else None
+        battery_id = self._numeric_storage_id(payload.get("id"))
+        if battery_id is None:
+            return key
+        fallback_key = f"id_{battery_id}"
+        if battery_id in ambiguous_ids:
+            fallback = known.get(fallback_key)
+            if reported_serial is None or (
+                fallback is not None
+                and coerce_device_serial(fallback.get("serial_number")) is None
+            ):
+                return None
+            return key
+        known_keys = [
+            serial
+            for serial, record in known.items()
+            if coerce_optional_int(record.get("battery_id")) == battery_id
+        ]
+        if len(known_keys) == 1 and (
+            reported_serial is None
+            or (
+                known_keys[0] == fallback_key
+                and coerce_device_serial(known[fallback_key].get("serial_number"))
+                is None
+            )
+        ):
+            return known_keys[0]
+        return None if reported_serial is None and known_keys else key
+
+    @staticmethod
+    def storage_key_from_status(payload: dict[str, object]) -> str | None:
+        """Read the storage serial or the endpoint's numeric ID fallback."""
+        raw_serial = payload.get("serial_number")
+        if raw_serial is not None and type(raw_serial) not in (str, int):
+            return None
+        serial = coerce_device_serial(raw_serial)
+        if serial:
+            return serial
+        storage_id = BatteryRuntime._numeric_storage_id(payload.get("id"))
+        if storage_id is not None:
+            return f"id_{storage_id}"
         return None
 
-    def _normalize_battery_id(self, value: object) -> str | None:
-        func = getattr(self.coordinator, "_normalize_battery_id", None)
-        if callable(func):
-            return cast(str | None, func(value))
-        return None
+    @staticmethod
+    def _numeric_storage_id(value: object) -> int | None:
+        return coerce_optional_int(BatteryRuntime.normalize_battery_id(value))
+
+    @staticmethod
+    def normalize_battery_id(value: object) -> str | None:
+        """Normalize the numeric battery identifier carried by status rows."""
+        if value is None:
+            return None
+        if isinstance(value, bool):
+            return None
+        if isinstance(value, int):
+            return str(value)
+        if isinstance(value, float):
+            if not value.is_integer():
+                return None
+            return str(int(value))
+        if not isinstance(value, str):
+            return None
+        try:
+            cleaned = value.strip().replace(",", "")
+        except Exception:  # noqa: BLE001
+            return None
+        if not cleaned:
+            return None
+        if cleaned[0] in ("+", "-"):
+            sign = cleaned[0]
+            digits = cleaned[1:]
+        else:
+            sign = ""
+            digits = cleaned
+        if not digits.isdigit():
+            return None
+        return f"{sign}{digits}"
 
     def _refresh_cached_topology(self) -> None:
         func = getattr(self.coordinator, "_refresh_cached_topology", None)
@@ -2459,6 +2561,8 @@ class BatteryRuntime:
             sequence = next(self._site_settings_read_sequence)
             try:
                 payload = await fetcher()
+            except EnlightenReadSuperseded:
+                raise
             except Exception as err:  # noqa: BLE001
                 _LOGGER.debug(
                     "Battery write-access refresh failed: %s",
@@ -4692,9 +4796,34 @@ class BatteryRuntime:
         ):
             self.confirm_battery_pending()
 
+    @property
+    def storage_discovery(self) -> BatteryStorageDiscoverySnapshot:
+        return self._storage_discovery
+
+    def restore_storage_identities(self, serials: frozenset[str]) -> None:
+        """Allow known storage entities to return before the first live read."""
+        self._storage_discovery = replace(
+            self._storage_discovery, restored_serials=serials
+        )
+
+    @property
+    def has_observed_status(self) -> bool:
+        """Whether a battery status response supplied state to this runtime."""
+        return self.battery_state._battery_summary_sample_utc is not None
+
+    @property
+    def observed_aggregate_charge(self) -> float | None:
+        """Return an SOC backed by a status response from this runtime."""
+        if not self.has_observed_status:
+            return None
+        return self.battery_state._battery_aggregate_charge_pct
+
     def parse_battery_status_payload(self, payload: object) -> None:
         state = self.battery_state
         if not isinstance(payload, dict):
+            self._storage_discovery = BatteryStorageDiscoverySnapshot(
+                restored_serials=self._storage_discovery.restored_serials
+            )
             state._battery_storage_data = {}
             state._battery_storage_order = []
             state._battery_aggregate_charge_pct = None
@@ -4708,8 +4837,20 @@ class BatteryRuntime:
 
         storages = payload.get("storages")
         storage_items = storages if isinstance(storages, list) else []
+        id_counts = Counter(
+            battery_id
+            for item in storage_items
+            if isinstance(item, dict)
+            and (battery_id := self._numeric_storage_id(item.get("id"))) is not None
+        )
+        ambiguous_ids = frozenset(
+            battery_id
+            for battery_id, appearances in id_counts.items()
+            if appearances > 1
+        )
         snapshots: dict[str, dict[str, object]] = {}
         order: list[str] = []
+        roster_keys: set[str] = set()
         status_map: dict[str, str] = {}
         raw_status_map: dict[str, str | None] = {}
         status_text_map: dict[str, str | None] = {}
@@ -4724,6 +4865,7 @@ class BatteryRuntime:
         live_profiles: list[tuple[str, str]] = []
         dated_profile_devices: set[str] = set()
         explicit_live_profiles = True
+        valid_exclusion_flags = True
         current_live_reports = True
         reported_profile_devices: set[str] = set()
         current_profile_devices: set[str] = set()
@@ -4745,9 +4887,13 @@ class BatteryRuntime:
             for raw_key, raw_value in item.items():
                 raw_payload[str(raw_key)] = raw_value
 
-            key = self._battery_storage_key(raw_payload)
+            key = self._battery_storage_key(raw_payload, ambiguous_ids=ambiguous_ids)
+            if key:
+                roster_keys.add(key)
             raw_id = raw_payload.get("id")
-            profile_device = key or (raw_id.strip() if isinstance(raw_id, str) else "")
+            profile_device = self.storage_key_from_status(raw_payload) or (
+                raw_id.strip() if isinstance(raw_id, str) else ""
+            )
             raw_mode = raw_payload.get("battery_mode")
             live_label = (
                 self._coerce_optional_text(raw_mode)
@@ -4797,7 +4943,10 @@ class BatteryRuntime:
                 if current and explicit and live_profile is not None:
                     for identity in self._system_profile_report_aliases(report_device):
                         self._latest_device_profile_modes[identity] = live_profile
-            excluded = self._coerce_optional_bool(raw_payload.get("excluded")) is True
+            exclusion = coerce_binary_bool(raw_payload.get("excluded"))
+            if "excluded" in raw_payload and exclusion is None:
+                valid_exclusion_flags = False
+            excluded = exclusion is True
             if profile_device and live_profile is not None and live_label is not None:
                 live_profiles.append((live_profile, live_label))
                 explicit_live_profiles = explicit_live_profiles and explicit
@@ -4837,10 +4986,20 @@ class BatteryRuntime:
             severity = self._battery_status_severity_value(normalized_status)
 
             snapshot = dict(raw_payload)
-            normalized_battery_id = self._normalize_battery_id(raw_payload.get("id"))
+            previous = state._battery_storage_data.get(key, {})
+            normalized_battery_id = self.normalize_battery_id(raw_payload.get("id"))
+            if normalized_battery_id is None:
+                normalized_battery_id = self.normalize_battery_id(
+                    previous.get("battery_id")
+                )
             if normalized_battery_id is not None:
                 snapshot["id"] = normalized_battery_id
                 snapshot["battery_id"] = normalized_battery_id
+            serial = coerce_device_serial(raw_payload.get("serial_number"))
+            if serial is None:
+                serial = coerce_device_serial(previous.get("serial_number"))
+            if serial is not None:
+                snapshot["serial_number"] = serial
             snapshot["identity"] = key
             snapshot["current_charge_pct"] = charge_pct
             snapshot["available_energy_kwh"] = available_energy
@@ -4877,8 +5036,47 @@ class BatteryRuntime:
         site_current_charge = self._parse_percent_value(payload.get("current_charge"))
         aggregate_charge_source = "unknown"
         included_count = len(snapshots)
+        site_included_count = self._coerce_optional_int(payload.get("included_count"))
+        site_excluded_count = self._coerce_optional_int(payload.get("excluded_count"))
+        complete_rows = (
+            isinstance(storages, list)
+            and valid_exclusion_flags
+            and len(roster_keys) == len(storage_items)
+            and (
+                "included_count" not in payload or site_included_count == included_count
+            )
+            and (
+                "excluded_count" not in payload or site_excluded_count == excluded_count
+            )
+        )
+        # An explicit count corroborates membership before registry cleanup.
+        roster_authoritative = (
+            complete_rows
+            and site_included_count is not None
+            and site_excluded_count is not None
+        )
+        observed_serials = frozenset(snapshots)
+        confirmed_serials: frozenset[str] | None = observed_serials
+        if not roster_authoritative:
+            observed_serials |= self._storage_discovery.observed_serials
+            confirmed_serials = self._storage_discovery.confirmed_serials
+        self._storage_discovery = BatteryStorageDiscoverySnapshot(
+            observed_serials=observed_serials,
+            restored_serials=(
+                frozenset()
+                if roster_authoritative
+                else self._storage_discovery.restored_serials
+            ),
+            roster_authoritative=roster_authoritative,
+            confirmed_serials=confirmed_serials,
+        )
         can_compute_weighted = (
-            included_count > 0
+            complete_rows
+            and (
+                roster_authoritative
+                or state._battery_storage_data.keys() <= roster_keys
+            )
+            and included_count > 0
             and contributing_count == included_count
             and total_capacity > 0
         )
@@ -4891,14 +5089,20 @@ class BatteryRuntime:
 
         aggregate_status = worst_status or ("normal" if snapshots else "unknown")
 
+        if not roster_authoritative:
+            # Retain omitted device identities without extending old readings.
+            snapshots = {
+                serial: compact_discovery_record(record)
+                for serial, record in state._battery_storage_data.items()
+                if serial not in snapshots
+            } | snapshots
+            order = [*state._battery_storage_order, *order]
         state._battery_storage_data = snapshots
         state._battery_storage_order = list(dict.fromkeys(order))
         state._battery_aggregate_charge_pct = aggregate_charge
         state._battery_aggregate_status = aggregate_status
         sample_utc = dt_util.utcnow()
         state._battery_summary_sample_utc = sample_utc
-        site_included_count = self._coerce_optional_int(payload.get("included_count"))
-        site_excluded_count = self._coerce_optional_int(payload.get("excluded_count"))
         reported_profile_devices = {
             self._system_profile_storage_ids.get(identity, identity)
             for identity in reported_profile_devices
@@ -4913,6 +5117,7 @@ class BatteryRuntime:
         }
         reported_counts_agree = (
             bool(reported_profile_devices)
+            and valid_exclusion_flags
             and site_included_count is not None
             and site_excluded_count is not None
             and excluded_count == site_excluded_count
@@ -4970,6 +5175,7 @@ class BatteryRuntime:
         }
         profile_confirmed = (
             complete_live_profiles
+            and valid_exclusion_flags
             and included_profile_devices.isdisjoint(excluded_profile_devices)
             and len(included_profile_devices) + len(excluded_profile_devices)
             == len(live_profiles)
@@ -5042,7 +5248,7 @@ class BatteryRuntime:
             self._clear_unobserved_live_profile()
         self.profile_mismatch.note_live(
             state._battery_live_profile if profile_confirmed else None,
-            authoritative_absence=isinstance(storages, list) and not storages,
+            authoritative_absence=roster_authoritative and not storage_items,
         )
         state._battery_aggregate_status_details = {
             "status": aggregate_status,
@@ -5895,6 +6101,7 @@ class BatteryRuntime:
         if repair and lock.locked():
             return False
         async with lock:
+            check_enlighten_read_current()
             if not repair:
                 return await fetch(force)
             coord = self.coordinator
@@ -5953,6 +6160,11 @@ class BatteryRuntime:
     async def async_refresh_battery_backup_history(
         self, *, force: bool = False
     ) -> None:
+        async with self._backup_history_refresh_lock:
+            if self.coordinator.runtime_active:
+                await self._async_read_battery_backup_history(force=force)
+
+    async def _async_read_battery_backup_history(self, *, force: bool) -> None:
         coord = self.coordinator
         state = self.battery_state
         now = time.monotonic()
@@ -6001,8 +6213,16 @@ class BatteryRuntime:
         """Report whether Settings may still return pending-work evidence."""
         return self._settings_reads_in_flight > 0
 
-    @control_readback("battery_settings")
     async def async_refresh_battery_settings(self, *, force: bool = False) -> bool:
+        if force:
+            return await self._async_read_battery_settings(force=True)
+        async with self._settings_refresh_lock:
+            if not self.coordinator.runtime_active:
+                return False
+            return await self._async_read_battery_settings(force=False)
+
+    @control_readback("battery_settings")
+    async def _async_read_battery_settings(self, *, force: bool) -> bool:
         coord = self.coordinator
         state = self.battery_state
         now = time.monotonic()
@@ -6032,6 +6252,11 @@ class BatteryRuntime:
             payload = await fetcher()
         except Exception as err:  # noqa: BLE001
             if (
+                not coord.runtime_active
+                or request_sequence < self._latest_settings_profile_response
+            ):
+                return False
+            if (
                 ev_generation == self.ev_preferences.generation
                 and ev_generation % 2 == 0
             ):
@@ -6040,7 +6265,7 @@ class BatteryRuntime:
             return False
         finally:
             self._settings_reads_in_flight -= 1
-        if read_generation != self.profile_read_generation:
+        if not coord.runtime_active or read_generation != self.profile_read_generation:
             return False
         # Observe work queued on Settings even when its shared state is older.
         self.storm_guard_stuck_profile.note_settings(payload, now)
@@ -6052,8 +6277,8 @@ class BatteryRuntime:
         settings_read_is_latest = (
             request_sequence > self._latest_settings_profile_response
         )
-        if not settings_read_is_latest and self.ai_reserve_schedule_locked():
-            return False
+        if not settings_read_is_latest:
+            return not self.ai_reserve_schedule_locked()
         if ev_generation == self.ev_preferences.generation and ev_generation % 2 == 0:
             self.ev_preferences.observe(payload)
         redacted_payload = coord.redact_battery_payload(payload)
@@ -6061,27 +6286,19 @@ class BatteryRuntime:
             state._battery_settings_payload = redacted_payload
         else:
             state._battery_settings_payload = {"value": redacted_payload}
-        # Concurrent periodic and Repair reads can complete out of order.
-        if settings_read_is_latest:
-            self._latest_settings_profile_response = request_sequence
-            self._reserve_settings_read_mono = (
-                now
-                if any(
-                    value is not None
-                    for value in extract_battery_settings_reserve_context(
-                        payload
-                    ).values()
-                )
-                else -math.inf
+        self._latest_settings_profile_response = request_sequence
+        self._reserve_settings_read_mono = (
+            now
+            if any(
+                value is not None
+                for value in extract_battery_settings_reserve_context(payload).values()
             )
+            else -math.inf
+        )
         self.settings_profile_readback_allowed = (
-            profile_readback_allowed
-            and settings_read_is_latest
-            and not self._reserve_write_in_flight
+            profile_readback_allowed and not self._reserve_write_in_flight
         )
-        self.apply_battery_settings_readback(
-            payload, requested_mono=now, settings_read_is_latest=settings_read_is_latest
-        )
+        self.apply_battery_settings_readback(payload, requested_mono=now)
         self.sync_cfg_settings_pending()
         success_ttl = self._battery_control_refresh_success_ttl_seconds(
             BATTERY_SETTINGS_CACHE_TTL
@@ -6090,8 +6307,13 @@ class BatteryRuntime:
         self.health.note_endpoint_family_success(family, success_ttl_s=success_ttl)
         return True
 
-    @control_readback("battery_schedules")
     async def async_refresh_battery_schedules(self, *, force: bool = False) -> None:
+        async with self._schedules_refresh_lock:
+            if self.coordinator.runtime_active:
+                await self._async_read_battery_schedules(force=force)
+
+    @control_readback("battery_schedules")
+    async def _async_read_battery_schedules(self, *, force: bool) -> None:
         coord = self.coordinator
         state = self.battery_state
         family = "battery_schedules"
@@ -6101,7 +6323,8 @@ class BatteryRuntime:
         if not callable(fetcher):
             return
         try:
-            payload = await fetcher()
+            with runtime_read_scope(lambda: coord.runtime_active):
+                payload = await fetcher()
         except Exception as err:  # noqa: BLE001
             self.health.note_endpoint_family_failure(family, err)
             return
@@ -6124,6 +6347,11 @@ class BatteryRuntime:
         )
 
     async def async_refresh_battery_site_settings(self, *, force: bool = False) -> None:
+        async with self._site_settings_refresh_lock:
+            if self.coordinator.runtime_active:
+                await self._async_read_battery_site_settings(force=force)
+
+    async def _async_read_battery_site_settings(self, *, force: bool) -> None:
         coord = self.coordinator
         state = self.battery_state
         now = time.monotonic()
@@ -6142,7 +6370,9 @@ class BatteryRuntime:
         except Exception as err:  # noqa: BLE001
             self.health.note_endpoint_family_failure(family, err)
             return
-        if not self._accept_battery_site_settings_read(sequence):
+        if not coord.runtime_active or not self._accept_battery_site_settings_read(
+            sequence
+        ):
             return
         redacted_payload = coord.redact_battery_payload(payload)
         if isinstance(redacted_payload, dict):
@@ -8623,24 +8853,54 @@ class BatteryRuntime:
         self.battery_state._storm_guard_cache_until = None
         self.sync_storm_guard_pending(getattr(coord, "_storm_guard_state", None))
 
+    def require_storm_evse_control(self) -> None:
+        """Require confirmed permissions and both Storm Guard settings."""
+        coord = self.coordinator
+        if not coord.battery_write_access_confirmed:
+            self._raise_validation(
+                "storm_guard_update_not_permitted",
+                message="Storm Guard updates are not permitted for this account.",
+            )
+        if coord.storm_guard_state is None or coord.storm_evse_enabled is None:
+            self._raise_validation(
+                "storm_guard_settings_unavailable",
+                message="Storm Guard settings are unavailable.",
+            )
+
     @tracked_control("storm_evse", arguments=("enabled",), group="storm_guard")
     async def async_set_storm_evse_enabled(self, enabled: bool) -> None:
         coord = self.coordinator
-        await self.async_ensure_battery_write_access_confirmed(
-            denied_message="Storm Guard updates are not permitted for this account.",
-            denied_key="storm_guard_update_not_permitted",
-        )
-        await coord.async_refresh_storm_guard_profile(force=True)
+        try:
+            with evse_write_readback_scope(require_capability=False):
+                await self.async_ensure_battery_write_access_confirmed(
+                    denied_message="Storm Guard updates are not permitted for this account.",
+                    denied_key="storm_guard_update_not_permitted",
+                )
+                await coord.async_refresh_storm_guard_profile(force=True)
+        except EnlightenReadSuperseded as err:
+            raise ServiceValidationError(
+                translation_domain=DOMAIN, translation_key="charger_status_unavailable"
+            ) from err
+        check_evse_write_authority()
         if getattr(coord, "_storm_guard_state", None) is None:
             self._raise_validation(
                 "storm_guard_settings_unavailable",
                 message="Storm Guard settings are unavailable.",
             )
+        storm_state = coord.storm_guard_state
+
+        def require_main_storm_state() -> None:
+            if coord.storm_guard_state != storm_state:
+                self._raise_validation(
+                    "storm_guard_settings_unavailable",
+                    message="Storm Guard settings are unavailable.",
+                )
+
         try:
-            await coord.client.set_storm_guard(
-                enabled=getattr(coord, "_storm_guard_state", None) == "enabled",
-                evse_enabled=bool(enabled),
-            )
+            with evse_paired_write_scope(require_main_storm_state):
+                await coord.client.set_storm_guard(
+                    enabled=storm_state == "enabled", evse_enabled=bool(enabled)
+                )
         except aiohttp.ClientResponseError as err:
             if err.status == HTTPStatus.FORBIDDEN:
                 owner = coord.battery_user_is_owner

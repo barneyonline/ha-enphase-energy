@@ -51,6 +51,7 @@ from .runtime_helpers import (
     inventory_type_device_info as _type_device_info,
 )
 from .runtime_data import EnphaseConfigEntry, get_runtime_data
+from .serial_entity_metadata import CHARGER_SELECT_UNIQUE_SUFFIXES
 from .service_validation import raise_translated_service_validation
 
 PARALLEL_UPDATES = 0
@@ -329,11 +330,8 @@ async def async_setup_entry(
             domain="select",
             active_unique_ids=active_unique_ids,
             is_managed=lambda unique_id: (
-                unique_id.endswith("_charge_mode_select")
-                or (
-                    unique_id.endswith("_schedule_selected")
-                    and not unique_id.startswith(f"{DOMAIN}_site_")
-                )
+                unique_id.endswith(CHARGER_SELECT_UNIQUE_SUFFIXES)
+                and not unique_id.startswith(f"{DOMAIN}_site_")
             ),
         )
 
@@ -721,6 +719,7 @@ class EvseScheduleSelect(EvseScheduleEditorEntity, SelectEntity):  # type: ignor
 
 
 class ChargeModeSelect(EnphaseBaseEntity, SelectEntity):  # type: ignore[misc]
+    _requires_fresh_charger_status = True
     _attr_has_entity_name = True
     _attr_translation_key = "charge_mode"
 
@@ -803,7 +802,9 @@ class ChargeModeSelect(EnphaseBaseEntity, SelectEntity):  # type: ignore[misc]
 
     @property
     def available(self) -> bool:
-        return super().available and self._coord.scheduler_available
+        return super().available and self._coord.evse_charge_mode_control_available(
+            self._sn
+        )
 
     @property
     def current_option(self) -> str | None:

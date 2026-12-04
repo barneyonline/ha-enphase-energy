@@ -129,6 +129,7 @@ from .serial_discovery import (
     active_battery_serials_for_cleanup,
     active_charger_serials_for_cleanup,
     active_inverter_serials_for_cleanup,
+    battery_storage_discovery,
 )
 from .sensor_control_updates import (
     EnphaseChargerUpdateStatusSensor,
@@ -242,7 +243,7 @@ from .sensor_tariff import (
 )
 
 from .sensor_snapshot_helpers import parse_gateway_timestamp
-from .scalar_helpers import coerce_optional_bool
+from .scalar_helpers import battery_charge_percent, coerce_optional_bool
 
 _gateway_optional_bool = coerce_optional_bool
 _gateway_parse_timestamp = parse_gateway_timestamp
@@ -375,7 +376,8 @@ async def async_setup_entry(
     known_serials: set[str] = set()
     known_storm_guard_serials: set[str] = set()
     last_type_key_set: set[str] | None = None
-    last_battery_serial_set: set[str] | None = None
+    last_battery_serials: set[str] = set()
+    last_pruned_battery_serials: set[str] | None = None
     last_charger_serial_set: set[str] | None = None
     last_inverter_serial_set: set[str] | None = None
     last_entity_shape_signature: tuple[object, ...] | None = None
@@ -726,7 +728,7 @@ async def async_setup_entry(
             known_site_entity_keys.add(entity_key)
             known_gateway_iq_router_keys.add(router_key)
 
-        if inventory_ready:
+        if coord.inventory_view.gateway_router_inventory_ready:
             stale_router_keys = known_gateway_iq_router_keys - current_router_keys
             for stale_router_key in list(stale_router_keys):
                 _async_remove_site_sensor_entity(
@@ -1021,19 +1023,14 @@ async def async_setup_entry(
             registry_setup.known_charger_serials.update(serials)
 
     @callback
-    def _async_sync_batteries() -> None:
-        active_battery_serials = active_battery_serials_for_cleanup(coord)
-        if active_battery_serials is None:
-            return
-        current_serials = sorted(active_battery_serials)
-        current_set = active_battery_serials
-
-        registry_setup.prune_battery_registry_once(current_set)
-        registry_setup.remove_missing_battery_entities(current_set)
+    def _async_sync_batteries(current_set: set[str], authoritative: bool) -> None:
+        if authoritative:
+            registry_setup.prune_battery_registry_once(current_set)
+            registry_setup.remove_missing_battery_entities(current_set)
 
         serials = [
             sn
-            for sn in current_serials
+            for sn in sorted(current_set)
             if sn not in registry_setup.known_battery_serials
         ]
         if serials:
@@ -1104,7 +1101,8 @@ async def async_setup_entry(
     def _async_sync_topology() -> None:
         nonlocal last_entity_shape_signature
         nonlocal last_type_key_set
-        nonlocal last_battery_serial_set
+        nonlocal last_battery_serials
+        nonlocal last_pruned_battery_serials
         nonlocal last_charger_serial_set
         nonlocal last_inverter_serial_set
         nonlocal last_inverter_telemetry_set
@@ -1112,7 +1110,18 @@ async def async_setup_entry(
         current_type_keys = {
             key for key in coord.inventory_view.iter_type_keys() if key
         }
-        current_battery_serials = active_battery_serials_for_cleanup(coord)
+        confirmed_battery_serials = active_battery_serials_for_cleanup(coord)
+        current_battery_serials = confirmed_battery_serials
+        if current_battery_serials is None:
+            current_battery_serials = (
+                set(battery_storage_discovery(coord).discoverable_serials)
+                if _type_available(coord, "encharge")
+                else set()
+            )
+        prune_batteries = confirmed_battery_serials is not None and (
+            confirmed_battery_serials != last_pruned_battery_serials
+            or not registry_setup.known_battery_serials <= confirmed_battery_serials
+        )
         current_charger_serials = active_charger_serials_for_cleanup(coord)
         if current_charger_serials is None:
             current_charger_serials = {sn for sn in coord.iter_serials() if sn}
@@ -1134,12 +1143,16 @@ async def async_setup_entry(
         if current_type_keys != last_type_key_set:
             _async_sync_type_inventory()
             last_type_key_set = current_type_keys
-        if current_battery_serials != last_battery_serial_set:
-            _async_sync_batteries()
+        if current_battery_serials != last_battery_serials or prune_batteries:
+            _async_sync_batteries(current_battery_serials, prune_batteries)
+            if prune_batteries:
+                last_pruned_battery_serials = confirmed_battery_serials
+        if (
+            current_battery_serials != last_battery_serials
+            or current_charger_serials != last_charger_serial_set
+        ):
             _async_sync_chargers()
-            last_battery_serial_set = current_battery_serials
-        if current_charger_serials != last_charger_serial_set:
-            _async_sync_chargers()
+            last_battery_serials = current_battery_serials
             last_charger_serial_set = current_charger_serials
         if (
             current_inverter_serials != last_inverter_serial_set
@@ -1284,6 +1297,7 @@ class _BaseEVSensor(EnphaseBaseEntity, SensorEntity):  # type: ignore[misc]
 
 
 class EnphaseElectricalPhaseSensor(EnphaseBaseEntity, SensorEntity):  # type: ignore[misc]
+    _summary_read_field = "phase_mode"
     _attr_has_entity_name = True
     _attr_translation_key = "electrical_phase"
     _attr_entity_category = EntityCategory.DIAGNOSTIC
@@ -1336,8 +1350,16 @@ class EnphaseElectricalPhaseSensor(EnphaseBaseEntity, SensorEntity):  # type: ig
         return {
             "phase_mode_raw": phase_raw,
             PHASE_SWITCH_CONFIG_SETTING: self.data.get(PHASE_SWITCH_CONFIG_SETTING),
-            "dlb_enabled": self._as_bool(self.data.get("dlb_enabled")),
-            "dlb_active": self._as_bool(self.data.get("dlb_active")),
+            "dlb_enabled": (
+                self._as_bool(self.data.get("dlb_enabled"))
+                if self._charger_read_attribute_available("dlb_enabled")
+                else None
+            ),
+            "dlb_active": (
+                self._as_bool(self.data.get("dlb_active"))
+                if self._charger_read_attribute_available()
+                else None
+            ),
         }
 
 
@@ -2125,6 +2147,12 @@ class EnphasePowerSensor(EnphaseBaseEntity, SensorEntity, RestoreEntity):  # typ
         self._max_throughput_phase_multiplier: float = 1.0
         self._last_reset_at: float | None = None
 
+    def _charger_read_status_available(self) -> bool:
+        read_available = getattr(self._coord, "evse_power_read_status_available", None)
+        if callable(read_available):
+            return bool(read_available(self._sn))
+        return super()._charger_read_status_available()
+
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()
         last_extra = await self.async_get_last_extra_data()
@@ -2476,19 +2504,18 @@ class EnphasePowerSensor(EnphaseBaseEntity, SensorEntity, RestoreEntity):  # typ
     @property
     def extra_state_attributes(self) -> Any:
         data = self.data
-        actual_charging = self._is_actually_charging(data)
+        actual_charging = (
+            self._is_actually_charging(data)
+            if self._charger_read_attribute_available()
+            else None
+        )
+        sampled = data.get("derived_sampled_at_utc") or data.get("sampled_at_utc")
+        if sampled is None and self._last_sample_ts is not None:
+            sampled = datetime.fromtimestamp(
+                self._last_sample_ts, tz=timezone.utc
+            ).isoformat()
         return {
-            "sampled_at_utc": (
-                data.get("sampled_at_utc")
-                if data.get("sampled_at_utc") is not None
-                else (
-                    datetime.fromtimestamp(
-                        self._last_sample_ts, tz=timezone.utc
-                    ).isoformat()
-                    if self._last_sample_ts is not None
-                    else None
-                )
-            ),
+            "sampled_at_utc": sampled,
             "last_window_seconds": self._last_window_s,
             "method": self._last_method,
             "actual_charging": actual_charging,
@@ -2585,6 +2612,7 @@ class EnphaseChargingLevelSensor(EnphaseBaseEntity, SensorEntity):  # type: igno
 class EnphaseLastReportedSensor(EnphaseBaseEntity, SensorEntity):  # type: ignore[misc]
     _attr_has_entity_name = True
     _attr_translation_key = "last_reported"
+    _summary_read_field = "last_reported_at"
     _attr_device_class = SensorDeviceClass.TIMESTAMP
     _attr_entity_category = EntityCategory.DIAGNOSTIC
     _attr_entity_registry_enabled_default = True
@@ -2951,6 +2979,7 @@ class EnphaseLifetimeEnergySensor(EnphaseBaseEntity, RestoreSensor):  # type: ig
 
 
 class EnphaseStatusSensor(EnphaseBaseEntity, SensorEntity):  # type: ignore[misc]
+    _summary_read_field = "status"
     _attr_has_entity_name = True
     _attr_translation_key = "status"
     _attr_entity_category = EntityCategory.DIAGNOSTIC
@@ -3035,12 +3064,17 @@ class EnphaseStatusSensor(EnphaseBaseEntity, SensorEntity):  # type: ignore[misc
             except Exception:  # noqa: BLE001
                 return None
 
+        core = self.data if self._charger_read_attribute_available() else {}
         return {
             "status_raw": _as_text(self.data.get("status")),
-            "commissioned": _as_bool(self.data.get("commissioned")),
-            "charger_problem": _as_bool(self.data.get("faulted")),
-            "suspended_by_evse": _as_bool(self.data.get("suspended_by_evse")),
-            "offline_since": _localize(self.data.get("offline_since")),
+            "commissioned": (
+                _as_bool(self.data.get("commissioned"))
+                if self._charger_read_attribute_available("commissioned")
+                else None
+            ),
+            "charger_problem": _as_bool(core.get("faulted")),
+            "suspended_by_evse": _as_bool(core.get("suspended_by_evse")),
+            "offline_since": _localize(core.get("offline_since")),
         }
 
 
@@ -3696,13 +3730,7 @@ class EnphaseBatteryOverallChargeSensor(_SiteBaseEntity):
 
     @property
     def native_value(self) -> Any:
-        value = self._coord.battery_aggregate_charge_pct
-        if value is None:
-            return None
-        try:
-            return math.floor(float(value))
-        except Exception:  # noqa: BLE001
-            return None
+        return battery_charge_percent(self._coord.battery_aggregate_charge_pct)
 
     @property
     def extra_state_attributes(self) -> Any:

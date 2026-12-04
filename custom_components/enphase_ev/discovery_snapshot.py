@@ -14,120 +14,20 @@ from homeassistant.helpers.storage import Store
 from .const import DOMAIN
 from .ev_battery_preferences import preferences_for
 from .device_types import normalize_type_key
+from .inventory_payload_helpers import (
+    compact_discovery_record as _compact_discovery_record,
+)
 from .log_redaction import redact_site_id
 from .scalar_helpers import coerce_snapshot_bool, snapshot_compatible_value
 
 if TYPE_CHECKING:  # pragma: no cover
     from .coordinator import EnphaseCoordinator
+    from .state_models import DiscoveryState
 
 _LOGGER = logging.getLogger(__name__)
 
 DISCOVERY_SNAPSHOT_STORE_VERSION = 1
 DISCOVERY_SNAPSHOT_SAVE_DELAY_S = 1.0
-
-_DISCOVERY_RECORD_KEYS = frozenset(
-    {
-        "array_name",
-        "battery_id",
-        "channel_type",
-        "channelType",
-        "application-version",
-        "applicationVersion",
-        "application_version",
-        "ap_mode",
-        "device-id",
-        "device-type",
-        "device-uid",
-        "device_id",
-        "device_sn",
-        "device_type",
-        "device_uid",
-        "fw1",
-        "fw2",
-        "firmware-version",
-        "firmwareVersion",
-        "firmware_version",
-        "hardware_sku",
-        "hardware-version",
-        "hardwareVersion",
-        "hardware_version",
-        "hems_device_facet_id",
-        "hems_device_id",
-        "id",
-        "identity",
-        "inverter_id",
-        "inverter_type",
-        "ip",
-        "ip_address",
-        "iqer_uid",
-        "manufacturer",
-        "model",
-        "model_name",
-        "modelId",
-        "model_id",
-        "name",
-        "part_num",
-        "part_number",
-        "parent",
-        "parentDeviceUid",
-        "parentId",
-        "parentUid",
-        "parent_device_uid",
-        "parent_id",
-        "parent_uid",
-        "phase",
-        "serial",
-        "serialNumber",
-        "serial_number",
-        "sku",
-        "sku_id",
-        "sn",
-        "software-version",
-        "softwareVersion",
-        "software_version",
-        "supportsEntrez",
-        "sw_version",
-        "system_version",
-        "type",
-        "type_label",
-        "uid",
-    }
-)
-
-
-def _is_discovery_record_key(key: object) -> bool:
-    key_text = str(key)
-    if key_text in _DISCOVERY_RECORD_KEYS:
-        return True
-    normalized = key_text.strip().lower().replace("-", "_")
-    return bool(
-        normalized.endswith(("_id", "_uid", "_version"))
-        or normalized.startswith(("has_", "supports_"))
-        or any(
-            token in normalized
-            for token in (
-                "capability",
-                "device_type",
-                "firmware",
-                "hardware_sku",
-                "model",
-                "parent",
-                "serial",
-            )
-        )
-    )
-
-
-def _compact_discovery_record(record: object) -> dict[str, object]:
-    """Return only stable identity and capability fields used for discovery."""
-
-    if not isinstance(record, dict):
-        return {}
-    return {
-        str(key): _snapshot_compatible_value(value)
-        for key, value in record.items()
-        if _is_discovery_record_key(key) and value is not None
-    }
 
 
 def _compact_type_buckets(value: object) -> dict[str, object]:
@@ -176,8 +76,9 @@ _snapshot_bool = coerce_snapshot_bool
 class DiscoverySnapshotManager:
     """Persist and restore discovery-oriented coordinator state."""
 
-    def __init__(self, coordinator: EnphaseCoordinator) -> None:
+    def __init__(self, coordinator: EnphaseCoordinator, state: DiscoveryState) -> None:
         self.coordinator = coordinator
+        self._state = state
         entry_id = getattr(coordinator.config_entry, "entry_id", coordinator.site_id)
         self._store = Store(
             coordinator.hass,
@@ -294,7 +195,7 @@ class DiscoverySnapshotManager:
             tuple(sorted(self.live_site_energy_channels())),
             tuple(
                 self._record_key(record)
-                for record in self.gateway_iq_energy_router_records()
+                for record in self._router_records_for_discovery()
             ),
         )
 
@@ -365,34 +266,38 @@ class DiscoverySnapshotManager:
         return key in self.coordinator._restored_site_energy_channels
 
     def gateway_router_discovery_ready(self) -> bool:
-        return bool(getattr(self.coordinator, "_hems_inventory_ready", False))
+        return self.coordinator.inventory_runtime.gateway_router_inventory_ready
+
+    @property
+    def router_identity_marker(self) -> int:
+        """Key router summary caches to the currently retained identities."""
+        return id(self._state._restored_gateway_iq_energy_router_records)
+
+    def remember_gateway_router_identities(self) -> None:
+        """Replace restored identities only after a gateway roster is accepted."""
+        if self.gateway_router_discovery_ready():
+            self._state._restored_gateway_iq_energy_router_records = [
+                compact
+                for record in self.gateway_iq_energy_router_records()
+                if (compact := _compact_discovery_record(record))
+            ]
 
     def gateway_iq_energy_router_records(self) -> list[dict[str, object]]:
-        records: list[dict[str, object]] = []
-        for member in self.coordinator.inventory_runtime._hems_group_members("gateway"):
-            if not isinstance(member, dict):
-                continue
-            raw_type = member.get("device-type")
-            if raw_type is None:
-                raw_type = member.get("device_type")
-            if raw_type is None:
-                continue
-            try:
-                type_text = str(raw_type).strip().upper()
-            except Exception:  # noqa: BLE001
-                continue
-            if type_text != "IQ_ENERGY_ROUTER":
-                continue
-            records.append(dict(member))
+        records = self.coordinator.inventory_runtime.hems_gateway_router_members()
         if records:
-            return records
+            return [dict(member) for member in records]
         if self.gateway_router_discovery_ready():
             return []
         return [
             dict(item)
-            for item in self.coordinator._restored_gateway_iq_energy_router_records
+            for item in self._state._restored_gateway_iq_energy_router_records
             if isinstance(item, dict)
         ]
+
+    def _router_records_for_discovery(self) -> list[dict[str, object]]:
+        if self.gateway_router_discovery_ready():
+            return self.gateway_iq_energy_router_records()
+        return self._state._restored_gateway_iq_energy_router_records
 
     def capture(self) -> dict[str, object]:
         site_energy_channels = self.live_site_energy_channels()
@@ -401,7 +306,7 @@ class DiscoverySnapshotManager:
             and not self.coordinator._site_energy_discovery_ready
         ):
             site_energy_channels = set(self.coordinator._restored_site_energy_channels)
-        router_records = self.gateway_iq_energy_router_records()
+        router_records = self._router_records_for_discovery()
         snapshot = {
             "serial_order": self.coordinator.iter_serials(),
             "type_device_order": list(
@@ -561,7 +466,7 @@ class DiscoverySnapshotManager:
 
         restored_router_records = snapshot.get("gateway_iq_energy_router_records")
         if isinstance(restored_router_records, list):
-            self.coordinator._restored_gateway_iq_energy_router_records = [
+            self._state._restored_gateway_iq_energy_router_records = [
                 dict(item) for item in restored_router_records if isinstance(item, dict)
             ]
         self.coordinator._refresh_cached_topology()

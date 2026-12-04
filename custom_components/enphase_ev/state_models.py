@@ -77,6 +77,20 @@ class AIOptimisationSettings:
     retained_live_profile: bool = False
 
 
+@dataclass(frozen=True, slots=True)
+class BatteryStorageDiscoverySnapshot:
+    """Live battery identities and whether they support inventory cleanup."""
+
+    observed_serials: frozenset[str] = frozenset()
+    restored_serials: frozenset[str] = frozenset()
+    roster_authoritative: bool = False
+    confirmed_serials: frozenset[str] | None = None
+
+    @property
+    def discoverable_serials(self) -> frozenset[str]:
+        return self.observed_serials | self.restored_serials
+
+
 @dataclass(slots=True)
 class EndpointFamilyHealth:
     request_count: int = 0

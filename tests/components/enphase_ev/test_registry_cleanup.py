@@ -15,6 +15,7 @@ from custom_components.enphase_ev import (
     _serial_entity_group_from_unique_id,
 )
 from custom_components.enphase_ev.const import CONF_SITE_ID
+from custom_components.enphase_ev.registry_sync import RegistryCleanupRetry
 from custom_components.enphase_ev.serial_discovery import (
     active_battery_serials_for_cleanup,
     active_charger_serials_for_cleanup,
@@ -27,6 +28,7 @@ from custom_components.enphase_ev.serial_discovery import (
     inventory_type_selected_for_cleanup,
     serials_from_getter,
 )
+from custom_components.enphase_ev.state_models import BatteryStorageDiscoverySnapshot
 from tests.components.enphase_ev.random_ids import RANDOM_SERIAL
 from custom_components.enphase_ev.serial_entity_metadata import (
     charger_entity_serial_from_unique_id,
@@ -141,7 +143,10 @@ async def test_remove_empty_inactive_serial_devices_preserves_active_supported_d
         inventory_view=SimpleNamespace(
             has_type_for_entities=lambda key: key in {"encharge", "microinverter"}
         ),
-        _battery_status_payload={},
+        battery_storage_discovery=BatteryStorageDiscoverySnapshot(
+            roster_authoritative=True,
+            confirmed_serials=frozenset({active_battery}),
+        ),
         include_inverters=True,
         _inverters_inventory_payload={},
         iter_serials=lambda: [],
@@ -191,7 +196,10 @@ async def test_prune_inactive_serial_entities_removes_retired_charger_entities(
             has_type_for_entities=lambda key: key
             in {"encharge", "ac_battery", "microinverter"}
         ),
-        _battery_status_payload={},
+        battery_storage_discovery=BatteryStorageDiscoverySnapshot(
+            roster_authoritative=True,
+            confirmed_serials=frozenset({active_battery}),
+        ),
         battery_has_acb=True,
         include_inverters=True,
         _inverters_inventory_payload={},
@@ -273,6 +281,111 @@ async def test_prune_inactive_serial_entities_removes_retired_charger_entities(
     assert ent_reg.async_get(active_battery_sensor.entity_id) is not None
     assert ent_reg.async_get(site_sensor.entity_id) is not None
     assert ent_reg.async_get(inverter_sensor.entity_id) is not None
+
+
+async def test_retired_charger_cleanup_continues_after_device_removal_error(
+    hass, config_entry, monkeypatch
+):
+    devices = dr.async_get(hass)
+    entities = er.async_get(hass)
+    old_devices = []
+    for serial in ("OLD-1", "OLD-2"):
+        device = devices.async_get_or_create(
+            config_entry_id=config_entry.entry_id, identifiers={(DOMAIN, serial)}
+        )
+        old_devices.append(device)
+        entities.async_get_or_create(
+            "sensor",
+            DOMAIN,
+            f"{DOMAIN}_{serial}_status",
+            config_entry=config_entry,
+            device_id=device.id,
+        )
+    remove_device = devices.async_remove_device
+
+    def remove_one(device_id):
+        if device_id == old_devices[0].id:
+            raise RuntimeError("Registry update failed")
+        remove_device(device_id)
+
+    monkeypatch.setattr(devices, "async_remove_device", remove_one)
+    coord = SimpleNamespace(
+        cached_reload=True, active_evse_serials=lambda: [RANDOM_SERIAL]
+    )
+    retry = RegistryCleanupRetry()
+    arguments = (hass, config_entry, coord, config_entry.data[CONF_SITE_ID])
+    assert (
+        _prune_inactive_serial_entities(*arguments, dev_reg=devices, retry=retry) == 2
+    )
+    assert devices.async_get(old_devices[0].id) is not None
+    assert devices.async_get(old_devices[1].id) is None
+    assert retry.charger_devices == {old_devices[0].id: "OLD-1"}
+    monkeypatch.setattr(devices, "async_remove_device", remove_device)
+    assert (
+        _prune_inactive_serial_entities(*arguments, dev_reg=devices, retry=retry) == 0
+    )
+    assert devices.async_get(old_devices[0].id) is None
+    assert not retry.pending
+
+
+async def test_retired_charger_retry_handles_registry_entries_without_device(
+    hass, config_entry, monkeypatch
+):
+    devices = dr.async_get(hass)
+    entities = er.async_get(hass)
+    sensor = entities.async_get_or_create(
+        "sensor", DOMAIN, f"{DOMAIN}_OLD-1_status", config_entry=config_entry
+    )
+    firmware = entities.async_get_or_create(
+        "update", DOMAIN, f"{DOMAIN}_OLD-1_charger_firmware", config_entry=config_entry
+    )
+    real_remove = entities.async_remove
+    fail_once = Mock(side_effect=RuntimeError("Registry update failed"))
+    monkeypatch.setattr(entities, "async_remove", fail_once)
+    coord = SimpleNamespace(
+        cached_reload=True, active_evse_serials=lambda: [RANDOM_SERIAL]
+    )
+    retry = RegistryCleanupRetry()
+    arguments = (hass, config_entry, coord, config_entry.data[CONF_SITE_ID])
+    assert (
+        _prune_inactive_serial_entities(*arguments, dev_reg=devices, retry=retry) == 0
+    )
+    fail_once.assert_called_once_with(sensor.entity_id)
+    assert retry.pending
+    assert not retry.charger_devices
+
+    monkeypatch.setattr(entities, "async_remove", real_remove)
+    assert (
+        _prune_inactive_serial_entities(*arguments, dev_reg=devices, retry=retry) == 1
+    )
+    assert not retry.pending
+    assert entities.async_get(firmware.entity_id) is firmware
+
+
+async def test_charger_device_retry_keeps_a_charger_back_in_live_inventory(
+    hass, config_entry
+):
+    devices = dr.async_get(hass)
+    device = devices.async_get_or_create(
+        config_entry_id=config_entry.entry_id, identifiers={(DOMAIN, RANDOM_SERIAL)}
+    )
+    coord = SimpleNamespace(
+        cached_reload=True, active_evse_serials=lambda: [RANDOM_SERIAL]
+    )
+    retry = RegistryCleanupRetry(charger_devices={device.id: RANDOM_SERIAL})
+    assert (
+        _prune_inactive_serial_entities(
+            hass,
+            config_entry,
+            coord,
+            config_entry.data[CONF_SITE_ID],
+            dev_reg=devices,
+            retry=retry,
+        )
+        == 0
+    )
+    assert devices.async_get(device.id) is device
+    assert not retry.pending
 
 
 @pytest.mark.asyncio
@@ -559,10 +672,24 @@ def test_serial_registry_identifier_helpers_cover_edge_paths(config_entry) -> No
             inventory_view=SimpleNamespace(
                 has_type_for_entities=lambda key: key == "encharge"
             ),
-            _battery_status_payload={},
+            battery_storage_discovery=BatteryStorageDiscoverySnapshot(
+                roster_authoritative=True,
+                confirmed_serials=frozenset({"BAT-1"}),
+            ),
             iter_battery_serials=lambda: ["BAT-1"],
         )
     ) == {"BAT-1"}
+    assert (
+        active_battery_serials_for_cleanup(
+            SimpleNamespace(
+                _devices_inventory_ready=True,
+                battery_storage_discovery=BatteryStorageDiscoverySnapshot(
+                    roster_authoritative=True
+                ),
+            )
+        )
+        is None
+    )
     assert (
         active_battery_serials_for_cleanup(
             SimpleNamespace(
@@ -595,7 +722,10 @@ def test_serial_registry_identifier_helpers_cover_edge_paths(config_entry) -> No
                 inventory_view=SimpleNamespace(
                     has_type_for_entities=lambda _key: False
                 ),
-                _battery_status_payload={},
+                battery_storage_discovery=BatteryStorageDiscoverySnapshot(
+                    roster_authoritative=True,
+                    confirmed_serials=frozenset(),
+                ),
                 iter_battery_serials=lambda: [],
             )
         )
@@ -701,7 +831,10 @@ def test_serial_registry_identifier_helpers_cover_edge_paths(config_entry) -> No
         inventory_view=SimpleNamespace(
             has_type_for_entities=lambda key: key == "encharge"
         ),
-        _battery_status_payload={},
+        battery_storage_discovery=BatteryStorageDiscoverySnapshot(
+            roster_authoritative=True,
+            confirmed_serials=frozenset({"BAT-1"}),
+        ),
         iter_serials=lambda: BadIter(),
         iter_battery_serials=lambda: [None, " BAT-1 "],
         iter_inverter_serials=lambda: [],
