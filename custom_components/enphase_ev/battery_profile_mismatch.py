@@ -79,6 +79,14 @@ class BatteryProfileMismatch:
         if self.live_absent:
             self.reset()
             return
+        if coord.storm_alert_active is True:
+            # Storm Guard can temporarily override BatteryConfig to Full Backup.
+            # A dismissed issue is already hidden, so retain that choice.
+            issue = ir.async_get(coord.hass).async_get_issue(DOMAIN, self.issue_id)
+            self.reset(
+                clear_issue=issue is not None and issue.dismissed_version is None
+            )
+            return
         if (
             not self.configured
             or not self.live

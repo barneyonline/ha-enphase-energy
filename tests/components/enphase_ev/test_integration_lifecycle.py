@@ -2055,6 +2055,62 @@ async def test_overdue_reserve_repair_opens_on_coordinator_refresh(
 
 
 @pytest.mark.session_history_real
+async def test_coordinator_suppresses_profile_mismatch_during_storm_alert(
+    hass, config_entry, platform_cloud, freezer
+):
+    """Check the repair during normal polling on a charger-only selection."""
+    responses, calls, unexpected = platform_cloud
+    hass.config_entries.async_update_entry(
+        config_entry,
+        data={**config_entry.data, CONF_SELECTED_TYPE_KEYS: ["iqevse"]},
+    )
+    responses["devices_inventory"]["result"].append(
+        {"type": "encharge", "devices": [{"serial_number": "BAT-A"}]}
+    )
+    responses["battery_site_settings"] = {
+        "data": {"hasEncharge": True, "userDetails": {"isOwner": True}}
+    }
+    responses["battery_status"] = {
+        "storages": [{"serial_number": "BAT-A", "battery_mode": "Self-Consumption"}]
+    }
+    responses["storm_guard_profile"] = {"data": {"profile": "backup_only"}}
+    responses["storm_guard_alert"] = {"stormAlerts": [{"id": "a", "status": "active"}]}
+
+    async def advance_refresh(coord):
+        freezer.tick(timedelta(minutes=5, seconds=1))
+        await coord.async_refresh()
+        await hass.async_block_till_done()
+        assert coord.last_update_success
+
+    assert await hass.config_entries.async_setup(config_entry.entry_id)
+    try:
+        await _finish_startup(hass, config_entry)
+        coord = config_entry.runtime_data.coordinator
+        mismatch = coord.battery_runtime.profile_mismatch
+        registry = ir.async_get(hass)
+        for _ in range(3):
+            await advance_refresh(coord)
+            assert coord.storm_alert_active is True
+            assert mismatch.configured == "backup_only"
+            assert mismatch.live == "self-consumption"
+            assert registry.async_get_issue(DOMAIN, mismatch.issue_id) is None
+
+        responses["storm_guard_alert"] = {"stormAlerts": []}
+        await advance_refresh(coord)
+        assert coord.storm_alert_active is False
+        assert registry.async_get_issue(DOMAIN, mismatch.issue_id) is None
+        await advance_refresh(coord)
+        assert registry.async_get_issue(DOMAIN, mismatch.issue_id) is None
+        await advance_refresh(coord)
+        assert registry.async_get_issue(DOMAIN, mismatch.issue_id) is not None
+        calls["set_battery_profile"].assert_not_awaited()
+        assert unexpected == []
+    finally:
+        assert await hass.config_entries.async_unload(config_entry.entry_id)
+        await hass.async_block_till_done()
+
+
+@pytest.mark.session_history_real
 @pytest.mark.parametrize(
     "outcome",
     [
