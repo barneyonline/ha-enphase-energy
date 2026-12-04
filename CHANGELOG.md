@@ -4,8 +4,28 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
-- Suppress the **Battery profile sources disagree** Repair during active Storm Alerts. If the sources still disagree after the alert ends, the warning requires another ten minutes of disagreement. (#1041)
-- Show the four directional Battery Power sensors when enabled. They show **Unknown** while waiting for their first verified readings.
+## v5.7.2 - 2026-12-04
+
+### 🚧 Breaking changes
+
+- None
+
+### ✨ New features
+
+- None
+
+### 🐛 Bug fixes
+
+- Suppress the **Battery profile sources disagree** Repair during active Storm Alerts. If the sources still disagree after the alert ends, the warning requires another ten minutes of disagreement. (#1041, #1042)
+- Show the four directional Battery Power sensors as soon as they are enabled. They show **Unknown** while waiting for their first verified readings. (#1043)
+
+### 🔧 Improvements
+
+- None
+
+### 🔄 Other changes
+
+- None
 
 ## v5.7.1 - 2026-12-03
 
