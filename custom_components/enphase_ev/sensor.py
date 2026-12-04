@@ -333,19 +333,11 @@ async def async_setup_entry(
         and has_directional_battery_entities(hass, str(coord.site_id))
     )
 
-    def _directional_power_snapshot() -> DirectionalBatteryPowerSnapshot | None:
-        snapshot = getattr(coord, "directional_battery_power_snapshot", None)
-        return (
-            snapshot if isinstance(snapshot, DirectionalBatteryPowerSnapshot) else None
-        )
-
-    known_directional_battery_power = _directional_power_snapshot() is not None and any(
-        ent_reg.async_get_entity_id(
-            "sensor", DOMAIN, registry_setup.site_sensor_unique_id(key)
-        )
-        is not None
-        for key in DIRECTIONAL_BATTERY_POWER_FIELDS
-    )
+    if isinstance(
+        getattr(coord, "directional_battery_power_snapshot", None),
+        DirectionalBatteryPowerSnapshot,
+    ):
+        await coord.async_prepare_directional_battery_power_registration()
     microinverter_lifetime_energy_enabled = bool(
         entry.options.get(
             OPT_MICROINVERTER_LIFETIME_ENERGY_ENABLED,
@@ -388,6 +380,14 @@ async def async_setup_entry(
     last_inverter_serial_set: set[str] | None = None
     last_entity_shape_signature: tuple[object, ...] | None = None
     last_inverter_telemetry_set: set[str] | None = None
+
+    def _directional_battery_power_registration_ready() -> bool:
+        power = getattr(coord, "directional_battery_power_snapshot", None)
+        return (
+            isinstance(power, DirectionalBatteryPowerSnapshot)
+            and power.registration_ready
+            and coord.directional_battery_power_supported()
+        )
 
     @callback
     def _async_sync_site_entities() -> None:
@@ -849,7 +849,6 @@ async def async_setup_entry(
             "battery_charge"
         ) and _site_lifetime_power_channel_present("battery_discharge")
         if site_has_battery and battery_device_available:
-            directional_power = _directional_power_snapshot()
             if directional_battery_energy_enabled and (
                 known_directional_battery_energy
                 or DIRECTIONAL_BATTERY_ENERGY_FIELDS.keys() <= site_energy.keys()
@@ -858,13 +857,10 @@ async def async_setup_entry(
                     _add_site_entity(
                         flow_key, EnphaseDirectionalBatteryEnergySensor(coord, flow_key)
                     )
-            if directional_power is not None and (
-                known_directional_battery_power or directional_power.qualified
-            ):
+            if _directional_battery_power_registration_ready():
                 for key in DIRECTIONAL_BATTERY_POWER_FIELDS:
                     _add_site_entity(
-                        key,
-                        EnphaseDirectionalBatteryPowerSensor(coord, key),
+                        key, EnphaseDirectionalBatteryPowerSensor(coord, key)
                     )
             if battery_power_supported:
                 _add_site_entity("battery_power", EnphaseBatteryPowerSensor(coord))
@@ -1201,9 +1197,8 @@ async def async_setup_entry(
                     values.append(False)
             known_channels = tuple(values)
         vpp_runtime = getattr(coord, "vpp_runtime", None)
-        directional_power = _directional_power_snapshot()
         return (
-            directional_power is not None and directional_power.qualified,
+            _directional_battery_power_registration_ready(),
             bool(getattr(coord, "_devices_inventory_ready", False)),
             _site_has_battery(coord),
             getattr(coord, "battery_has_enpower", None),

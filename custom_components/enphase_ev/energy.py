@@ -115,7 +115,7 @@ class EnergyManager:
         has_directional_battery_entities: Callable[[], bool] | None = None,
         has_directional_battery_power_entities: Callable[[], bool] | None = None,
         directional_site_timezone: Callable[[], str | None] | None = None,
-        publish_directional_energy: Callable[[], None] | None = None,
+        publish_directional_battery_state: Callable[[str], None] | None = None,
         directional_energy_active: Callable[[], bool] | None = None,
     ) -> None:
         self._client_provider = client_provider
@@ -143,7 +143,7 @@ class EnergyManager:
         self._site_energy_guard: dict[str, LifetimeGuardState] = {}
         self._site_energy_last_reset: dict[str, str | None] = {}
         self._directional_battery_energy_enabled = directional_battery_enabled
-        self._publish_directional_energy = publish_directional_energy
+        self._publish_directional_battery_state = publish_directional_battery_state
         self._directional_energy_active = directional_energy_active or (lambda: True)
         self._directional_energy_waiting = False
         self._directional_battery = DirectionalBatteryEnergy(
@@ -267,7 +267,11 @@ class EnergyManager:
     def site_energy_refresh_due(self, *, force: bool = False) -> bool:
         """Return True when the site-energy cache should be refreshed."""
 
-        if not self._runtime_active() or self._service_backoff_active():
+        if not self._runtime_active():
+            return False
+        if self._directional_battery.power_checkpoint_retry_pending:
+            return True
+        if self._service_backoff_active():
             return False
         force_refresh = (
             force
@@ -1248,10 +1252,35 @@ class EnergyManager:
         self._mark_hems_lifetime_available()
         return payload
 
-    async def _async_load_directional_battery_history(self) -> None:
-        loaded = await self._directional_battery.async_load()
-        if loaded is not None and self.directional_battery_power is not None:
-            self.directional_battery_power.reconcile_cumulative_floor(*loaded)
+    async def async_prepare_directional_battery_power_registration(self) -> None:
+        """Record first-use checkpoint state before creating the power entities."""
+        await self._async_load_directional_battery_history(
+            self._site_energy_cache_generation, prepare_power_registration=True
+        )
+
+    async def _async_load_directional_battery_history(
+        self, generation: int, *, prepare_power_registration: bool = False
+    ) -> bool:
+        loaded = await self._directional_battery.async_load(
+            prepare_power_registration=prepare_power_registration
+        )
+        if self._site_energy_read_superseded(generation):
+            return False
+        power = self.directional_battery_power
+        if power is not None:
+            previous = power.snapshot
+            power.set_checkpoint_load_status(
+                failed=not self._directional_battery.power_checkpoint_ready,
+                registration_ready=self._directional_battery.power_registration_ready,
+            )
+            if loaded is not None:
+                power.reconcile_cumulative_floor(*loaded)
+            if (
+                previous != power.snapshot
+                and self._publish_directional_battery_state is not None
+            ):
+                self._publish_directional_battery_state("directional_battery_power")
+        return True
 
     async def _async_refresh_site_energy_locked(self, *, force: bool) -> None:
         """Refresh lifetime energy cache with TTL enforcement."""
@@ -1265,20 +1294,32 @@ class EnergyManager:
             or resume_directional
         )
         now_mono = time.monotonic()
-        if self._service_backoff_active():
-            return
-        if (
+        cloud_due = not (
             not force_refresh
             and self._site_energy_refresh_ts is not None
             and (now_mono - self._site_energy_refresh_ts) < self._site_energy_cache_ttl
+        )
+        if (
+            not cloud_due
+            and not self._directional_battery.power_checkpoint_retry_pending
         ):
             return
-        if context_retry:
-            # Consume the metadata-triggered retry before reading. A malformed
-            # response must obey the usual cache TTL on the following poll.
-            await self._async_load_directional_battery_history()
-            if self._site_energy_read_superseded(generation):
-                return
+        # Check storage independently of cloud reporting. A metadata retry also
+        # needs to consume the new site context even if the response is malformed.
+        power = self.directional_battery_power
+        if (
+            power is not None
+            and not await self._async_load_directional_battery_history(generation)
+        ):
+            return
+        if not cloud_due or self._service_backoff_active():
+            return
+        if (
+            power is None
+            and context_retry
+            and not await self._async_load_directional_battery_history(generation)
+        ):
+            return
         self._site_energy_force_refresh = False
         if resume_directional:
             self._directional_energy_waiting = False
@@ -1367,14 +1408,14 @@ class EnergyManager:
         directional_energy_blocked = False
         power_totals: dict[str, tuple[float, int]] = {}
         publish_power = False
-        power = self.directional_battery_power
         if (
             accept
             and isinstance(payload, dict)
             and directional_battery_source_is_fresh(directional_source)
         ):
-            await self._async_load_directional_battery_history()
-            if self._site_energy_read_superseded(generation):
+            if (
+                power is None or self._directional_battery.site_context_refresh_due()
+            ) and not await self._async_load_directional_battery_history(generation):
                 return
             energy_checkpoint = self._directional_battery.energy_save_checkpoint()
             if self._directional_battery_energy_enabled:
@@ -1455,14 +1496,18 @@ class EnergyManager:
                             recovery,
                         )
                         recovery = power.recovery_checkpoint(directional_source)
-                    if (
-                        recovery is not None
-                        and self._site_energy_read_is_current(generation)
-                        and not await self._directional_battery.async_save_power(
+                    if recovery is not None and self._site_energy_read_is_current(
+                        generation
+                    ):
+                        assert power is not None
+                        saved = await self._directional_battery.async_save_power(
                             recovery
                         )
-                    ):
-                        publish_power = False
+                        power.set_checkpoint_save_status(
+                            failed=not saved,
+                            registration_ready=self._directional_battery.power_registration_ready,
+                        )
+                        publish_power = publish_power and saved
                     if directional_totals and (
                         not self._site_energy_read_is_current(generation)
                         or not self._directional_energy_active()
@@ -1531,7 +1576,7 @@ class EnergyManager:
             self.site_energy = flows
             self._site_energy_meta = meta
             if (
-                self._publish_directional_energy is not None
+                self._publish_directional_battery_state is not None
                 and directional_totals
                 and any(
                     (previous_flow := previous_flows.get(flow)) is None
@@ -1541,7 +1586,7 @@ class EnergyManager:
             ):
                 # Existing entities must see the acknowledged total before
                 # later coordinator reads can be interrupted by unload.
-                self._publish_directional_energy()
+                self._publish_directional_battery_state("directional_battery_energy")
         else:
             self._clear_directional_battery_flows()
 
