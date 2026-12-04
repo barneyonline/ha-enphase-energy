@@ -19,6 +19,7 @@ from .api import SiteEnergyUnavailable, guarded_read_scope
 from .cloud_retry import retry_after_delay, transient_backoff_delay
 from .const import (
     CLOUD_TELEMETRY_STALE_AFTER_S,
+    DAILY_ENERGY_BUCKET_MINUTES,
     DIRECTIONAL_BATTERY_ENERGY_FIELDS,
     SITE_ENERGY_DEFAULT_INTERVAL_MIN,
 )
@@ -29,6 +30,7 @@ from .directional_battery_energy import (
 )
 from .directional_battery_power import DirectionalBatteryPower
 from .log_redaction import redact_site_id, redact_text
+from .storage import async_finish_storage_operation
 
 LIFETIME_DROP_JITTER_KWH = 0.02
 LIFETIME_RESET_DROP_THRESHOLD_KWH = 0.5
@@ -38,7 +40,6 @@ LIFETIME_CONFIRM_TOLERANCE_KWH = 0.05
 LIFETIME_CONFIRM_COUNT = 2
 LIFETIME_CONFIRM_WINDOW_S = 180.0
 SITE_ENERGY_CACHE_TTL = 300.0
-DAILY_ENERGY_BUCKET_MINUTES = 24 * 60
 SITE_ENERGY_FAILURE_BACKOFF_S = 15 * 60
 HEMS_LIFETIME_FAILURE_BACKOFF_S = 60 * 60
 DEVICE_LIFETIME_CHANNELS: tuple[str, ...] = ("evse", "heatpump", "water_heater")
@@ -681,16 +682,10 @@ class EnergyManager:
         *,
         for_power: bool,
     ) -> DirectionalBatteryObservation:
-        start = payload.get("start_date")
-        interval = payload.get(
-            "interval_minutes", payload.get("interval", DAILY_ENERGY_BUCKET_MINUTES)
-        )
         if (
             source is None
-            or payload.get("update_pending")
-            or self._coerce_energy_value(interval) != DAILY_ENERGY_BUCKET_MINUTES
-            or not isinstance(start, str)
-            or (start_date := dt_util.parse_date(start)) is None
+            or (start_date := self._directional_battery.daily_report_start(payload))
+            is None
         ):
             return DirectionalBatteryObservation({})
         return self._directional_battery.observe(
@@ -1276,6 +1271,10 @@ class EnergyManager:
             if loaded is not None:
                 power.reconcile_cumulative_floor(*loaded)
             if (
+                readings := self._directional_battery.take_restored_power_readings()
+            ) is not None:
+                power.restore_readings(readings)
+            if (
                 previous != power.snapshot
                 and self._publish_directional_battery_state is not None
             ):
@@ -1451,6 +1450,11 @@ class EnergyManager:
                         source=self._directional_battery.power_source,
                         source_signature=self._directional_battery.power_source_signature,
                         startup=self._directional_battery.power_startup_reference(),
+                        restart_baseline=(
+                            self._directional_battery.power_restart_baseline()
+                            if power.snapshot.restored_readings is not None
+                            else None
+                        ),
                     )
                 elif self._directional_battery.power_source_context_ready:
                     power.reject_report(
@@ -1501,7 +1505,14 @@ class EnergyManager:
                     ):
                         assert power is not None
                         saved = await self._directional_battery.async_save_power(
-                            recovery
+                            recovery,
+                            keep_saved_baseline=power.display_baseline is not None
+                            or (
+                                power.awaiting_first_report
+                                and self._directional_battery.power_report_matches_checkpoint(
+                                    payload, recovery.reported_at
+                                )
+                            ),
                         )
                         power.set_checkpoint_save_status(
                             failed=not saved,
@@ -1535,6 +1546,7 @@ class EnergyManager:
                 if power is not None:
                     power.invalidate()
                 return
+        previous_power_reading = power.interval if power is not None else None
         if power is not None:
             if publish_power:
                 power.publish(dt_util.utcnow())
@@ -1575,6 +1587,7 @@ class EnergyManager:
                 self._hems_lifetime_source_timestamp = accepted_hems_source
             self.site_energy = flows
             self._site_energy_meta = meta
+            readings = power.snapshot.readings if power is not None else None
             if (
                 self._publish_directional_battery_state is not None
                 and directional_totals
@@ -1587,6 +1600,23 @@ class EnergyManager:
                 # Existing entities must see the acknowledged total before
                 # later coordinator reads can be interrupted by unload.
                 self._publish_directional_battery_state("directional_battery_energy")
+            elif (
+                readings is not None
+                and readings.interval != previous_power_reading
+                and self._publish_directional_battery_state is not None
+            ):
+                self._publish_directional_battery_state("directional_battery_power")
+            if readings is not None:
+                assert power is not None
+                self._directional_battery_save_idle.clear()
+                try:
+                    await async_finish_storage_operation(
+                        self._directional_battery.async_save_published_power(
+                            readings, power.display_baseline
+                        )
+                    )
+                finally:
+                    self._directional_battery_save_idle.set()
         else:
             self._clear_directional_battery_flows()
 

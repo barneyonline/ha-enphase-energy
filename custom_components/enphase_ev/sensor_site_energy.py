@@ -34,10 +34,8 @@ from .const import (
 from .coordinator import EnphaseCoordinator
 from .current_power_runtime import is_idle_power_sample
 from .device_info_helpers import _cloud_device_info
-from .directional_battery_power import (
-    DIRECTIONAL_BATTERY_POWER_FIELDS,
-    DirectionalBatteryPowerReading,
-)
+from .directional_battery_energy import DirectionalBatteryPowerReading
+from .directional_battery_power import DIRECTIONAL_BATTERY_POWER_FIELDS
 from .energy import (
     LIFETIME_RESET_DROP_THRESHOLD_KWH,
     LIFETIME_RESET_FLOOR_KWH,
@@ -2806,7 +2804,7 @@ class EnphaseDirectionalBatteryPowerSensor(_SiteBaseEntity):
     _attr_native_unit_of_measurement = UnitOfPower.WATT
     _attr_state_class = SensorStateClass.MEASUREMENT
     _unrecorded_attributes = _SiteBaseEntity._unrecorded_attributes | frozenset(
-        {"sampled_at_utc", "last_window_seconds"}
+        {"sampled_at_utc", "last_window_seconds", "using_cached"}
     )
 
     def __init__(self, coord: EnphaseCoordinator, key: str) -> None:
@@ -2819,6 +2817,9 @@ class EnphaseDirectionalBatteryPowerSensor(_SiteBaseEntity):
         snapshot = self._coord.directional_battery_power_snapshot
         if snapshot is None or snapshot.checkpoint_blocked:
             return None
+        restored = snapshot.restored_readings
+        if restored is not None:
+            return restored.average if self._averaging_enabled else restored.interval
         return snapshot.average if self._averaging_enabled else snapshot.interval
 
     def _freshness_deadline(self) -> datetime | None:
@@ -2851,9 +2852,12 @@ class EnphaseDirectionalBatteryPowerSensor(_SiteBaseEntity):
         reading = self._reading()
         if reading is None:
             return {}
+        snapshot = self._coord.directional_battery_power_snapshot
+        assert snapshot is not None
         return {
             "sampled_at_utc": reading.reported_at.isoformat(),
             "last_window_seconds": reading.window_seconds,
+            "using_cached": snapshot.restored_readings is not None,
         }
 
 

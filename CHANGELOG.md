@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+### 🐛 Bug fixes
+
+- Restore the last fresh directional IQ Battery power readings after Home Assistant restarts, so the Energy Dashboard can calculate battery power while waiting for the next verified sample.
+
 ## v5.7.2 - 2026-12-04
 
 ### 🚧 Breaking changes

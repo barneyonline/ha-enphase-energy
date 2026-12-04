@@ -2,6 +2,7 @@
 
 import asyncio
 from copy import deepcopy
+from dataclasses import replace
 from datetime import timedelta
 from http import HTTPStatus
 import inspect
@@ -204,8 +205,8 @@ def _directional_power_entity_ids(registry, site_id):
     ]
 
 
-def _stage_directional_grid_report(freezer, lifetime, grid_wh):
-    freezer.tick(timedelta(minutes=5))
+def _stage_directional_grid_report(freezer, lifetime, grid_wh, *, minutes=5):
+    freezer.tick(timedelta(minutes=minutes))
     lifetime.update(
         last_report_date=dt_util.utcnow().timestamp(),
         grid_battery=[grid_wh],
@@ -646,6 +647,55 @@ async def test_directional_battery_power_publishes_revision_lifecycle(
     )
 
 
+async def _async_start_energy_dashboard(hass, tmp_path):
+    from homeassistant.helpers.recorder import async_initialize_recorder
+
+    async_initialize_recorder(hass)
+    assert await async_setup_component(
+        hass,
+        "energy",
+        {
+            "energy": {},
+            "recorder": {"db_url": f"sqlite:///{tmp_path / 'recorder.db'}"},
+        },
+    )
+    await hass.async_block_till_done()
+
+
+async def _async_add_directional_battery_to_energy_dashboard(hass, site_id):
+    """Configure HA Core to calculate net battery power from the four sensors."""
+    registry = er.async_get(hass)
+
+    def entity_id(key):
+        return registry.async_get_entity_id(
+            "sensor", DOMAIN, site_sensor_unique_id(site_id, key)
+        )
+
+    suffixes = ("from_grid", "from_solar", "to_home", "to_grid")
+    power_config = {
+        f"stat_rate_{suffix}": entity_id(f"battery_power_{suffix}")
+        for suffix in suffixes
+    }
+    sources = ha_energy.ENERGY_SOURCE_SCHEMA(
+        [
+            {
+                "type": "battery",
+                **{
+                    f"stat_energy_{suffix}": entity_id(f"battery_energy_{suffix}")
+                    for suffix in suffixes
+                },
+                "power_config": power_config,
+            }
+        ]
+    )
+    energy_manager = await ha_energy.async_get_manager(hass)
+    await energy_manager.async_update({"energy_sources": sources})
+    await hass.async_block_till_done()
+    battery_source = energy_manager.data["energy_sources"][0]
+    assert battery_source["power_config"] == power_config
+    return battery_source["stat_rate"]
+
+
 @pytest.mark.session_history_real
 @pytest.mark.parametrize("power_enabled", [False, True])
 async def test_directional_battery_power_platform_lifecycle(
@@ -666,18 +716,7 @@ async def test_directional_battery_power_platform_lifecycle(
         ha_energy, "BATTERY_POWER_CONFIG_SCHEMA"
     )
     if dashboard_supported:
-        from homeassistant.helpers.recorder import async_initialize_recorder
-
-        async_initialize_recorder(hass)
-        assert await async_setup_component(
-            hass,
-            "energy",
-            {
-                "energy": {},
-                "recorder": {"db_url": f"sqlite:///{tmp_path / 'recorder.db'}"},
-            },
-        )
-        await hass.async_block_till_done()
+        await _async_start_energy_dashboard(hass, tmp_path)
     assert await hass.config_entries.async_setup(config_entry.entry_id)
     await _finish_startup(hass, config_entry)
     coord = config_entry.runtime_data.coordinator
@@ -735,7 +774,7 @@ async def test_directional_battery_power_platform_lifecycle(
         device_id
     }
 
-    def assert_group(values=None, *, empty_state=STATE_UNAVAILABLE):
+    def assert_group(values=None, *, empty_state=STATE_UNAVAILABLE, cached_at=None):
         for key, value in zip(ids, values or (None,) * 4, strict=True):
             state = hass.states.get(ids[key])
             if value is None:
@@ -745,9 +784,10 @@ async def test_directional_battery_power_platform_lifecycle(
                 assert state.attributes["device_class"] == "power"
                 assert state.attributes["state_class"] == "measurement"
                 assert state.attributes["unit_of_measurement"] == "W"
-                assert (
-                    state.attributes["sampled_at_utc"] == dt_util.utcnow().isoformat()
+                assert state.attributes["sampled_at_utc"] == (
+                    cached_at or dt_util.utcnow().isoformat()
                 )
+                assert state.attributes["using_cached"] is (cached_at is not None)
 
     assert_group((0, 0, 0, 0))
     await publish(
@@ -764,28 +804,9 @@ async def test_directional_battery_power_platform_lifecycle(
 
     dashboard_power_id = None
     if dashboard_supported:
-        suffixes = ("from_grid", "from_solar", "to_home", "to_grid")
-        power_config = {
-            f"stat_rate_{suffix}": ids[f"battery_power_{suffix}"] for suffix in suffixes
-        }
-        sources = ha_energy.ENERGY_SOURCE_SCHEMA(
-            [
-                {
-                    "type": "battery",
-                    **{
-                        f"stat_energy_{suffix}": energy_ids[f"battery_energy_{suffix}"]
-                        for suffix in suffixes
-                    },
-                    "power_config": power_config,
-                }
-            ]
+        dashboard_power_id = await _async_add_directional_battery_to_energy_dashboard(
+            hass, coord.site_id
         )
-        energy_manager = await ha_energy.async_get_manager(hass)
-        await energy_manager.async_update({"energy_sources": sources})
-        await hass.async_block_till_done()
-        battery_source = energy_manager.data["energy_sources"][0]
-        assert battery_source["power_config"] == power_config
-        dashboard_power_id = battery_source["stat_rate"]
         assert float(hass.states.get(dashboard_power_id).state) == -372
 
     await publish(battery_grid=[None])
@@ -819,6 +840,7 @@ async def test_directional_battery_power_platform_lifecycle(
     assert_group((600, 0, 0, 0))
     await publish()
     assert_group((300, 0, 0, 0))
+    last_sampled_at = dt_util.utcnow().isoformat()
 
     hass.config_entries.async_update_entry(
         config_entry, options={OPT_DIRECTIONAL_BATTERY_POWER_ENABLED: False}
@@ -845,14 +867,14 @@ async def test_directional_battery_power_platform_lifecycle(
     await _finish_startup(hass, config_entry)
     coord = config_entry.runtime_data.coordinator
     assert entity_ids(DIRECTIONAL_BATTERY_POWER_FIELDS) == ids
-    assert_group(empty_state=STATE_UNKNOWN)
+    assert_group((0, 0, 0, 0), cached_at=last_sampled_at)
     assert await hass.config_entries.async_reload(config_entry.entry_id)
     await _finish_startup(hass, config_entry)
     coord = config_entry.runtime_data.coordinator
     assert entity_ids(DIRECTIONAL_BATTERY_POWER_FIELDS) == ids
-    assert_group(empty_state=STATE_UNKNOWN)
+    assert_group((0, 0, 0, 0), cached_at=last_sampled_at)
     await publish()
-    assert_group(empty_state=STATE_UNKNOWN)
+    assert_group((0, 0, 0, 0))
     await publish(grid_battery=[12150], charge=[12460])
     assert_group((600, 0, 0, 0))
     assert not set(DIRECTIONAL_BATTERY_ENERGY_FIELDS) & coord.energy.site_energy.keys()
@@ -863,6 +885,309 @@ async def test_directional_battery_power_platform_lifecycle(
     await publish()
     assert_group((0, 0, 0, 0))
     assert unexpected == []
+
+
+@pytest.mark.session_history_real
+@pytest.mark.parametrize("averaging_enabled", [False, True])
+@pytest.mark.parametrize("startup_report", ["missing", "unchanged", "stale"])
+async def test_battery_power_restores_last_reading_on_cold_start(
+    hass,
+    config_entry,
+    platform_cloud,
+    freezer,
+    averaging_enabled,
+    startup_report,
+    tmp_path,
+):
+    responses, _, _ = platform_cloud
+    _configure_directional_battery_site(hass, config_entry, responses)
+    hass.config_entries.async_update_entry(
+        config_entry,
+        options={
+            OPT_DIRECTIONAL_BATTERY_POWER_ENABLED: True,
+            OPT_USE_15_MINUTE_POWER_AVERAGE: averaging_enabled,
+        },
+    )
+    dashboard_supported = hasattr(ha_energy, "BATTERY_POWER_CONFIG_SCHEMA")
+    if dashboard_supported:
+        await _async_start_energy_dashboard(hass, tmp_path)
+    assert await hass.config_entries.async_setup(config_entry.entry_id)
+    await _finish_startup(hass, config_entry)
+    coord = config_entry.runtime_data.coordinator
+    registry = er.async_get(hass)
+    entity_ids = _directional_power_entity_ids(registry, coord.site_id)
+    assert all(entity_ids)
+
+    lifetime = responses["lifetime_energy"]
+    for grid_wh in (12050, 12150):
+        _stage_directional_grid_report(freezer, lifetime, grid_wh)
+        await _publish_directional_report(hass, config_entry)
+    sampled_at = dt_util.utcnow().isoformat()
+    watts = 900 if averaging_enabled else 1200
+    expected_readings = [watts, 0, 0, 0]
+    assert [float(hass.states.get(entity_id).state) for entity_id in entity_ids] == (
+        expected_readings
+    )
+    dashboard_power_id = None
+    if dashboard_supported:
+        dashboard_power_id = await _async_add_directional_battery_to_energy_dashboard(
+            hass, coord.site_id
+        )
+        assert float(hass.states.get(dashboard_power_id).state) == -watts
+
+    assert await hass.config_entries.async_unload(config_entry.entry_id)
+    freezer.tick(timedelta(minutes=1))
+    if startup_report == "missing":
+        responses["lifetime_energy"] = None
+    elif startup_report == "stale":
+        responses["lifetime_energy"] = {
+            **lifetime,
+            "last_report_date": (dt_util.utcnow() - timedelta(minutes=31)).timestamp(),
+        }
+    assert await hass.config_entries.async_setup(config_entry.entry_id)
+    await _finish_startup(hass, config_entry)
+    states = [hass.states.get(entity_id) for entity_id in entity_ids]
+    assert [float(state.state) for state in states] == expected_readings
+    assert [state.attributes["sampled_at_utc"] for state in states] == [sampled_at] * 4
+    assert all(state.attributes["using_cached"] is True for state in states)
+    if dashboard_power_id is not None:
+        assert float(hass.states.get(dashboard_power_id).state) == -watts
+
+    responses["lifetime_energy"] = lifetime
+    _stage_directional_grid_report(freezer, lifetime, 12300)
+    await _publish_directional_report(hass, config_entry)
+    states = [hass.states.get(entity_id) for entity_id in entity_ids]
+    assert [float(state.state) for state in states] == [1500, 0, 0, 0]
+    assert [state.attributes["sampled_at_utc"] for state in states] == [
+        dt_util.utcnow().isoformat()
+    ] * 4
+    assert all(state.attributes["using_cached"] is False for state in states)
+    if dashboard_power_id is not None:
+        assert float(hass.states.get(dashboard_power_id).state) == -1500
+    assert await hass.config_entries.async_unload(config_entry.entry_id)
+    responses["lifetime_energy"] = None
+    freezer.tick(timedelta(minutes=29, seconds=59))
+    assert await hass.config_entries.async_setup(config_entry.entry_id)
+    await _finish_startup(hass, config_entry)
+    assert all(
+        hass.states.get(entity_id).attributes["using_cached"]
+        for entity_id in entity_ids
+    )
+    freezer.tick(timedelta(seconds=1))
+    async_fire_time_changed(hass, dt_util.utcnow())
+    await hass.async_block_till_done()
+    assert {hass.states.get(entity_id).state for entity_id in entity_ids} == {
+        STATE_UNAVAILABLE
+    }
+    if dashboard_power_id is not None:
+        assert hass.states.get(dashboard_power_id).state == STATE_UNAVAILABLE
+    assert await hass.config_entries.async_unload(config_entry.entry_id)
+
+
+@pytest.mark.session_history_real
+@pytest.mark.parametrize(
+    "startup", ["legacy_checkpoint", "same_clock_correction", "invalid_baseline"]
+)
+async def test_directional_power_reseeds_when_saved_baseline_is_unusable(
+    hass, config_entry, platform_cloud, freezer, startup
+):
+    responses, _, _ = platform_cloud
+    _configure_directional_battery_site(hass, config_entry, responses)
+    hass.config_entries.async_update_entry(
+        config_entry, options={OPT_DIRECTIONAL_BATTERY_POWER_ENABLED: True}
+    )
+    assert await hass.config_entries.async_setup(config_entry.entry_id)
+    await _finish_startup(hass, config_entry)
+    lifetime = responses["lifetime_energy"]
+    _stage_directional_grid_report(freezer, lifetime, 12050)
+    coord = await _publish_directional_report(hass, config_entry)
+    grid_id = _directional_power_entity_ids(er.async_get(hass), coord.site_id)[0]
+    store = directional_battery_store(hass, coord.site_id, for_power=True)
+    checkpoint = await store.async_load()
+    assert float(hass.states.get(grid_id).state) == 600
+
+    assert await hass.config_entries.async_unload(config_entry.entry_id)
+    if startup == "legacy_checkpoint":
+        del checkpoint["readings"]
+        del checkpoint["baseline"]
+        await store.async_save(checkpoint)
+        waiting_state = STATE_UNKNOWN
+    elif startup == "same_clock_correction":
+        lifetime.update(grid_battery=[12100], charge=[12400])
+        waiting_state = "600"
+    else:
+        checkpoint["baseline"]["wh"]["charge"] = -1
+        await store.async_save(checkpoint)
+        waiting_state = "600"
+    assert await hass.config_entries.async_setup(config_entry.entry_id)
+    await _finish_startup(hass, config_entry)
+    assert hass.states.get(grid_id).state == waiting_state
+
+    # A second restart cannot make the corrected window eligible again.
+    assert await hass.config_entries.async_unload(config_entry.entry_id)
+    assert await hass.config_entries.async_setup(config_entry.entry_id)
+    await _finish_startup(hass, config_entry)
+    _stage_directional_grid_report(freezer, lifetime, 12150)
+    await _publish_directional_report(hass, config_entry)
+    assert hass.states.get(grid_id).state == waiting_state
+    _stage_directional_grid_report(freezer, lifetime, 12225)
+    await _publish_directional_report(hass, config_entry)
+    assert float(hass.states.get(grid_id).state) == 900
+    assert await hass.config_entries.async_unload(config_entry.entry_id)
+
+
+@pytest.mark.session_history_real
+@pytest.mark.parametrize("energy_enabled", [True, False])
+async def test_directional_power_restores_a_partially_elapsed_window(
+    hass, config_entry, platform_cloud, freezer, energy_enabled
+):
+    responses, _, _ = platform_cloud
+    _configure_directional_battery_site(hass, config_entry, responses)
+    hass.config_entries.async_update_entry(
+        config_entry, options={OPT_DIRECTIONAL_BATTERY_POWER_ENABLED: True}
+    )
+    assert await hass.config_entries.async_setup(config_entry.entry_id)
+    await _finish_startup(hass, config_entry)
+    lifetime = responses["lifetime_energy"]
+    _stage_directional_grid_report(freezer, lifetime, 12050)
+    coord = await _publish_directional_report(hass, config_entry)
+    grid_id = _directional_power_entity_ids(er.async_get(hass), coord.site_id)[0]
+    first_sample = hass.states.get(grid_id)
+    assert float(first_sample.state) == 600
+
+    if not energy_enabled:
+        hass.config_entries.async_update_entry(
+            config_entry,
+            options={
+                OPT_DIRECTIONAL_BATTERY_POWER_ENABLED: True,
+                OPT_DIRECTIONAL_BATTERY_ENERGY_ENABLED: False,
+            },
+        )
+        await _finish_startup(hass, config_entry)
+    _stage_directional_grid_report(freezer, lifetime, 12060, minutes=2)
+    await _publish_directional_report(hass, config_entry)
+    assert (
+        hass.states.get(grid_id).attributes["sampled_at_utc"]
+        == first_sample.attributes["sampled_at_utc"]
+    )
+
+    assert await hass.config_entries.async_unload(config_entry.entry_id)
+    assert await hass.config_entries.async_setup(config_entry.entry_id)
+    await _finish_startup(hass, config_entry)
+    assert hass.states.get(grid_id).state == first_sample.state
+    assert hass.states.get(grid_id).attributes["using_cached"] is True
+
+    # Three minutes after the short report, the original window reaches five.
+    _stage_directional_grid_report(freezer, lifetime, 12150, minutes=3)
+    await _publish_directional_report(hass, config_entry)
+    assert float(hass.states.get(grid_id).state) == 1200
+    assert hass.states.get(grid_id).attributes["using_cached"] is False
+    assert await hass.config_entries.async_unload(config_entry.entry_id)
+
+
+@pytest.mark.session_history_real
+async def test_directional_power_display_write_failure_keeps_previous_restart_reading(
+    hass, config_entry, platform_cloud, freezer, monkeypatch, caplog
+):
+    responses, _, _ = platform_cloud
+    _configure_directional_battery_site(hass, config_entry, responses)
+    hass.config_entries.async_update_entry(
+        config_entry, options={OPT_DIRECTIONAL_BATTERY_POWER_ENABLED: True}
+    )
+    assert await hass.config_entries.async_setup(config_entry.entry_id)
+    await _finish_startup(hass, config_entry)
+    lifetime = responses["lifetime_energy"]
+    _stage_directional_grid_report(freezer, lifetime, 12050)
+    coord = await _publish_directional_report(hass, config_entry)
+    grid_id = _directional_power_entity_ids(er.async_get(hass), coord.site_id)[0]
+    previous = hass.states.get(grid_id)
+    power_key = directional_battery_store(hass, coord.site_id, for_power=True).key
+    write = Store._async_write_data
+    _stage_directional_grid_report(freezer, lifetime, 12150)
+    new_clock = dt_util.utcnow().isoformat()
+
+    async def fail_display_write(store, data):
+        if (
+            store.key == power_key
+            and data["data"].get("readings", {}).get("reported_at") == new_clock
+        ):
+            raise OSError("display write failed")
+        await write(store, data)
+
+    monkeypatch.setattr(Store, "_async_write_data", fail_display_write)
+    await _publish_directional_report(hass, config_entry)
+    assert float(hass.states.get(grid_id).state) == 1200
+    assert "Unable to save published directional battery power readings" in caplog.text
+
+    assert await hass.config_entries.async_unload(config_entry.entry_id)
+    responses["lifetime_energy"] = None
+    assert await hass.config_entries.async_setup(config_entry.entry_id)
+    await _finish_startup(hass, config_entry)
+    restored = hass.states.get(grid_id)
+    assert restored.state == previous.state
+    assert (
+        restored.attributes["sampled_at_utc"] == previous.attributes["sampled_at_utc"]
+    )
+    assert restored.attributes["using_cached"] is True
+    assert await hass.config_entries.async_unload(config_entry.entry_id)
+
+
+@pytest.mark.session_history_real
+@pytest.mark.parametrize("interruption", ["cancelled", "superseded"])
+async def test_directional_power_restart_ignores_an_unpublished_storage_write(
+    hass, config_entry, platform_cloud, freezer, monkeypatch, interruption
+):
+    responses, _, _ = platform_cloud
+    _configure_directional_battery_site(hass, config_entry, responses)
+    hass.config_entries.async_update_entry(
+        config_entry, options={OPT_DIRECTIONAL_BATTERY_POWER_ENABLED: True}
+    )
+    assert await hass.config_entries.async_setup(config_entry.entry_id)
+    await _finish_startup(hass, config_entry)
+    lifetime = responses["lifetime_energy"]
+    _stage_directional_grid_report(freezer, lifetime, 12050)
+    coord = await _publish_directional_report(hass, config_entry)
+    grid_id = _directional_power_entity_ids(er.async_get(hass), coord.site_id)[0]
+    previous = hass.states.get(grid_id)
+    assert float(previous.state) == 600
+    power_key = directional_battery_store(hass, coord.site_id, for_power=True).key
+    write = Store._async_write_data
+    written, release = asyncio.Event(), asyncio.Event()
+
+    async def hold_power_write(store, data):
+        await write(store, data)
+        if store.key == power_key:
+            written.set()
+            await release.wait()
+
+    monkeypatch.setattr(Store, "_async_write_data", hold_power_write)
+    _stage_directional_grid_report(freezer, lifetime, 12150)
+    refresh = asyncio.create_task(coord.energy._async_refresh_site_energy(force=True))
+    try:
+        await asyncio.wait_for(written.wait(), timeout=5)
+        assert hass.states.get(grid_id) == previous
+        if interruption == "cancelled":
+            refresh.cancel()
+        else:
+            coord.energy._invalidate_site_energy_cache()
+    finally:
+        release.set()
+        if refresh.cancelling():
+            with pytest.raises(asyncio.CancelledError):
+                await refresh
+        else:
+            await refresh
+    assert await hass.config_entries.async_unload(config_entry.entry_id)
+    responses["lifetime_energy"] = None
+    assert await hass.config_entries.async_setup(config_entry.entry_id)
+    await _finish_startup(hass, config_entry)
+    restored = hass.states.get(grid_id)
+    assert restored.state == previous.state
+    assert (
+        restored.attributes["sampled_at_utc"] == previous.attributes["sampled_at_utc"]
+    )
+    assert restored.attributes["using_cached"] is True
+    assert await hass.config_entries.async_unload(config_entry.entry_id)
 
 
 @pytest.mark.session_history_real
@@ -1417,11 +1742,13 @@ async def test_directional_power_holds_when_a_registered_checkpoint_is_lost(
         attempts = calls["lifetime_energy"].await_count
         await coord.async_refresh()
         await hass.async_block_till_done()
-        assert hass.states.get(power_id).state == STATE_UNKNOWN
+        assert hass.states.get(power_id).state == "600"
+        assert hass.states.get(power_id).attributes["using_cached"] is True
         assert calls["lifetime_energy"].await_count == attempts
         coord.energy._service_backoff_until = None
     await publish(12200)
-    assert hass.states.get(power_id).state == STATE_UNKNOWN
+    assert hass.states.get(power_id).state == "600"
+    assert hass.states.get(power_id).attributes["using_cached"] is True
     await publish(12250)
     assert float(hass.states.get(power_id).state) == 600
     assert await hass.config_entries.async_unload(config_entry.entry_id)
@@ -1430,7 +1757,7 @@ async def test_directional_power_holds_when_a_registered_checkpoint_is_lost(
 @pytest.mark.session_history_real
 @pytest.mark.parametrize("previously_enabled", [False, True])
 async def test_directional_power_does_not_advance_disabled_energy_history(
-    hass, config_entry, platform_cloud, freezer, previously_enabled
+    hass, config_entry, platform_cloud, freezer, previously_enabled, monkeypatch
 ):
     responses, _, unexpected = platform_cloud
     _configure_directional_battery_site(hass, config_entry, responses)
@@ -1489,10 +1816,44 @@ async def test_directional_power_does_not_advance_disabled_energy_history(
     checkpoint = await power_store.async_load()
     assert checkpoint["pairs"]["charge"]["wh"]["grid_battery"] == 1150
     saved = await store.async_load()
+    battery = coord.energy._directional_battery
+    assert battery.power_report_matches_checkpoint(lifetime, dt_util.utcnow())
+    assert not battery.power_report_matches_checkpoint(
+        {**lifetime, "battery_grid": [0]}, dt_util.utcnow()
+    )
+    assert not battery.power_report_matches_checkpoint(
+        {**lifetime, "grid_battery": [12150, 1150], "charge": [12450, 1250]},
+        dt_util.utcnow(),
+    )
     if previously_enabled:
         assert saved["totals"]["grid_battery"] == 12000
+        cumulative = battery._saved_history
+        assert cumulative is not None
+        with monkeypatch.context() as scoped:
+            # An equally recent cumulative report from a different lifetime
+            # start cannot corroborate the power checkpoint's source scope.
+            scoped.setattr(
+                battery,
+                "_saved_history",
+                replace(
+                    cumulative,
+                    start=cumulative.start + timedelta(days=1),
+                    reported_at=dt_util.utcnow(),
+                ),
+            )
+            assert battery.power_restart_baseline() is None
     else:
         assert saved is None
+
+    assert await hass.config_entries.async_unload(config_entry.entry_id)
+    assert await hass.config_entries.async_setup(config_entry.entry_id)
+    await _finish_startup(hass, config_entry)
+    coord = config_entry.runtime_data.coordinator
+    await publish(5, 12100, 1225)
+    assert (
+        coord.directional_battery_power_snapshot.interval.watts["grid_battery"] == 900
+    )
+    assert await store.async_load() == saved
 
     hass.config_entries.async_update_entry(
         config_entry,
@@ -1503,11 +1864,11 @@ async def test_directional_power_does_not_advance_disabled_energy_history(
     )
     await _finish_startup(hass, config_entry)
     coord = config_entry.runtime_data.coordinator
-    await publish(5, 12100, 1200)
+    await publish(5, 12100, 1275)
     entity_id = er.async_get(hass).async_get_entity_id(
         "sensor", DOMAIN, f"{DOMAIN}_site_{coord.site_id}_battery_energy_from_grid"
     )
-    assert float(hass.states.get(entity_id).state) == 13.3
+    assert float(hass.states.get(entity_id).state) == 13.375
     assert not unexpected
     assert await hass.config_entries.async_unload(config_entry.entry_id)
 

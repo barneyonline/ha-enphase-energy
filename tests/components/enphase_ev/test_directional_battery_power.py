@@ -14,6 +14,7 @@ from custom_components.enphase_ev import energy as energy_mod
 from custom_components.enphase_ev.directional_battery_energy import (
     DirectionalBatteryEnergy,
     DirectionalBatteryPairReference,
+    DirectionalBatteryPowerReadings,
     DirectionalBatteryRecovery,
     directional_battery_store,
 )
@@ -31,10 +32,59 @@ _SOURCE = (_START.date(), "UTC")
 _FIELDS = tuple(DIRECTIONAL_BATTERY_POWER_FIELDS.values())
 
 
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("reported_at", None),
+        ("reported_at", (_START + timedelta(seconds=1)).isoformat()),
+        ("reported_at", (_START - timedelta(minutes=30)).isoformat()),
+        ("interval", None),
+        ("window_seconds", True),
+        ("window_seconds", 1),
+        ("window_seconds", float("inf")),
+        ("watts", None),
+        ("watts", {"grid_battery": 600}),
+        ("watts", dict.fromkeys(_FIELDS, True)),
+        ("watts", dict.fromkeys(_FIELDS, -1)),
+        ("watts", dict.fromkeys(_FIELDS, 10**400)),
+    ],
+)
+def test_power_restore_requires_a_fresh_complete_group(monkeypatch, field, value):
+    monkeypatch.setattr(energy_mod.dt_util, "utcnow", lambda: _START)
+    reading = {"window_seconds": 300, "watts": dict.fromkeys(_FIELDS, 600)}
+    saved = {"reported_at": _START.isoformat(), "interval": reading, "average": reading}
+    assert DirectionalBatteryPowerReadings.from_dict(saved, _START) is not None
+    if field in saved:
+        saved[field] = value
+    else:
+        saved["average"] = {**reading, field: value}
+    assert DirectionalBatteryPowerReadings.from_dict(saved, _START) is None
+
+
+@pytest.mark.parametrize("offset", [60, 61])
+def test_power_restore_accepts_confirmed_extremes_within_source_skew(
+    monkeypatch, offset
+):
+    monkeypatch.setattr(energy_mod.dt_util, "utcnow", lambda: _START)
+    reported_at = _START + timedelta(seconds=offset)
+    reading = {"window_seconds": 300, "watts": dict.fromkeys(_FIELDS, 1_200_000)}
+    saved = {
+        "reported_at": reported_at.isoformat(),
+        "interval": reading,
+        "average": reading,
+    }
+    restored = DirectionalBatteryPowerReadings.from_dict(saved, reported_at)
+    if offset == 60:
+        assert restored is not None
+        assert restored.as_dict() == saved
+    else:
+        assert restored is None
+
+
 @pytest.fixture
 def replay():
     manager = EnergyManager.__new__(EnergyManager)
-    power = DirectionalBatteryPower(300)
+    default_power = DirectionalBatteryPower(300)
 
     def report(
         seconds,
@@ -49,6 +99,8 @@ def replay():
         rollover=False,
         overrides=None,
         startup=None,
+        power=default_power,
+        restart_baseline=None,
     ):
         """Supply the raw partial bucket and exact lifetime direction sums."""
         values = (grid, solar, home, export)
@@ -77,11 +129,44 @@ def replay():
             manager._coerce_lifetime_bucket,
             source=_SOURCE,
             startup=startup,
+            restart_baseline=restart_baseline,
         )
         power.publish(timestamp + timedelta(seconds=delay))
         return power
 
     return report
+
+
+@pytest.mark.parametrize("recovery_missing", [True, False])
+def test_restored_reading_bridges_missing_raw_checkpoint_inputs(
+    replay, recovery_missing
+):
+    replay(0)
+    previous = replay(300, grid=1050)
+    saved = previous.recovery_checkpoint(_START + timedelta(seconds=300))
+    readings = previous.snapshot.readings
+    baseline = previous.display_baseline
+    assert saved is not None and readings is not None and baseline is not None
+    charge = saved.pairs["charge"]
+    partial = replace(
+        charge, wh={key: value for key, value in charge.wh.items() if key != "charge"}
+    )
+    saved = replace(saved, pairs={**saved.pairs, "charge": partial})
+    power = DirectionalBatteryPower(300)
+    power.restore_readings(readings)
+
+    replay(
+        600,
+        grid=1100,
+        startup=None if recovery_missing else saved,
+        power=power,
+        restart_baseline=baseline,
+    )
+    assert power.interval is None
+    assert power.snapshot.restored_readings == readings
+    replay(900, grid=1150, power=power)
+    assert power.interval.watts["grid_battery"] == 600
+    assert power.snapshot.restored_readings is None
 
 
 def test_source_window_baseline_fractional_wh_and_confirmed_zero(replay):
@@ -341,7 +426,7 @@ async def test_interrupted_lifetime_save_breaks_the_power_window(
     read = AsyncMock()
     manager = coordinator_factory(client=SimpleNamespace(lifetime_energy=read)).energy
 
-    async def save_history(*_checkpoint):
+    async def save_history(*_checkpoint, **_options):
         if now == _START + timedelta(minutes=15):
             if outcome.endswith("_superseded"):
                 manager._invalidate_site_energy_cache()
@@ -404,7 +489,7 @@ async def test_power_publication_waits_for_storage_ack(
     finish_save = asyncio.Event()
     storage_recovered = False
 
-    async def save_history(*_checkpoint):
+    async def save_history(*_checkpoint, **_options):
         if now == _START:
             return True
         saving.set()

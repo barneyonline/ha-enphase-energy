@@ -795,14 +795,21 @@ was revised. The group's qualification and both power readings participate in
 coordinator snapshot equality. Each entity uses the group's source timestamp
 for freshness. Reloads use saved raw counters and a checksum of closed history
 to detect a dropout or revision. The group publishes after storage acknowledges
-the checkpoint and the refresh is still current. The opt-in directional power
+the raw counter checkpoint and the refresh is still current. The integration
+saves the display readings after publication so an interrupted refresh cannot
+replace them. The opt-in directional power
 setting registers the sensors on the known IQ Battery device. Startup can
 discover the IQ Battery and load the sensor platform while the background power
 task reads lifetime energy. The group shows
-**Unknown** while waiting for its first
-[verified short-window reading](api/directional_battery_power.md) in the current
-run and becomes unavailable when a checkpoint cannot be read or saved. The
-integration saves an initial waiting checkpoint before registering the sensors.
+its last fresh interval or rolling average from the checkpoint, with
+`using_cached: true`, until a new
+[verified short-window reading](api/directional_battery_power.md) is ready.
+The original source timestamp still bounds expiry. A matching trusted raw
+checkpoint can seed the next window. With no eligible reading, the group shows
+**Unknown** while waiting for its first verified reading. A raw checkpoint read
+or save failure makes the group unavailable. A display write failure leaves the
+last saved group available for restart. The integration saves an initial
+waiting checkpoint before registering the sensors.
 This allows recovery after a restart or entity removal before the cloud supplies
 a baseline. If storage is temporarily unavailable, new entities appear when the
 integration can acknowledge the initial checkpoint. Later checkpoints protect
