@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Mapping, cast
 
 from .auth_refresh_state import AuthRefreshSnapshot
@@ -83,6 +84,9 @@ class IntegrationSnapshot:
     battery_configuration_profile: str | None = None
     features: FeatureSnapshot = field(default_factory=FeatureSnapshot)
     runtime_revisions: tuple[tuple[str, int], ...] = ()
+    # Stage publication preserves these freshness transitions independently of
+    # the regular coordinator's poll equality.
+    enrichment_freshness: tuple[datetime | None, ...] = field(default=(), compare=False)
     revision: int = field(default=0, compare=False)
 
 

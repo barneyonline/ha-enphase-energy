@@ -328,7 +328,10 @@ the shared login and discards its late result before any auth state or Repairs
 update. A waiting manual reauthentication call returns failure without setting
 a retry cooldown when retirement cancels its login. Startup enrichment
 merges its changes into current charger data after awaits, preserving intervening
-commands, polls, and removals.
+commands, polls, and removals. Warmup compares each stage result with the last
+published snapshot before notifying entities. Its working charger copies share
+nested values and replace fields. Readiness and freshness transitions still
+publish when charger values stay the same.
 
 Cloud request metrics are scoped to logical operations. Core refresh, startup
 warmup, session-history enrichment, and schedule sync use separate scopes, so
@@ -1243,6 +1246,11 @@ also restore a numeric balance when their units and every required contributing
 source clock are valid. Missing, future, expired, malformed or extreme restored
 readings remain unavailable. Display restoration does not authorize a new delta
 calculation from the restored watts or bypass bucket-baseline validation.
+
+Directional battery energy and power use one scan of each daily report to
+normalize buckets and reconcile charge and discharge pairs. Each keeps its own
+coverage and continuity checks. Energy retains its Recorder rounding rules and
+power retains its independent recovery checkpoint.
 
 ### Power Sensor Restart Continuity
 

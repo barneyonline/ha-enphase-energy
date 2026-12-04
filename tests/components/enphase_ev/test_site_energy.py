@@ -1310,6 +1310,60 @@ async def test_directional_battery_storage_refuses_invalid_history(
     assert not restored.totals(directional_battery_payload, start, reported_at)
 
 
+async def test_directional_energy_and_power_share_daily_bucket_validation(
+    directional_battery_payload, monkeypatch
+) -> None:
+    now = datetime.fromtimestamp(1_700_000_001, timezone.utc)
+    monkeypatch.setattr(energy_mod.dt_util, "utcnow", lambda: now)
+    client = SimpleNamespace(
+        lifetime_energy=AsyncMock(return_value=directional_battery_payload)
+    )
+    manager = EnergyManager(
+        client_provider=lambda: client,
+        site_id="site",
+        logger=logging.getLogger(__name__),
+        directional_battery_power_enabled=True,
+    )
+    bucket_coercions = Mock(wraps=manager._coerce_lifetime_bucket)
+    monkeypatch.setattr(
+        manager._directional_battery, "_coerce_bucket", bucket_coercions
+    )
+
+    await manager._async_refresh_site_energy(force=True)
+    assert manager.site_energy["battery_energy_from_grid"].value_kwh == 2.952
+    assert bucket_coercions.call_count == 3 * 6 + 4
+
+    now += timedelta(minutes=5)
+    directional_battery_payload.update(
+        last_report_date=now.timestamp(),
+        grid_battery=[None, 2750, 252],
+        charge=[None, 3510, 572],
+    )
+    bucket_coercions.reset_mock()
+    await manager._async_refresh_site_energy(force=True)
+
+    assert bucket_coercions.call_count == 3 * 6 + 4
+    assert manager.site_energy["battery_energy_from_grid"].value_kwh == 3.002
+    assert manager.directional_battery_power.interval.watts["grid_battery"] == 600
+
+
+@pytest.mark.parametrize("energy_enabled", [False, True])
+def test_shared_directional_report_preserves_power_boolean_rejection(
+    coordinator_factory, directional_battery_payload, energy_enabled
+) -> None:
+    manager = coordinator_factory().energy
+    # The power policy rejects raw booleans even when the energy validator is
+    # supplied one directly, before API normalization.
+    directional_battery_payload["battery_grid"] = [None, 0, False]
+    source = datetime.fromtimestamp(1_700_000_001, timezone.utc)
+    energy, power = manager._directional_battery_observations(
+        directional_battery_payload, source, energy=energy_enabled, power=True
+    )
+    assert bool(energy.totals) is energy_enabled
+    assert not power.totals
+    assert power.closed_revision is None
+
+
 @pytest.mark.parametrize("fault", ["invalid", "load_failure", "write_failure"])
 async def test_directional_battery_power_storage_failure_preserves_energy(
     directional_battery_payload, monkeypatch, caplog, fault

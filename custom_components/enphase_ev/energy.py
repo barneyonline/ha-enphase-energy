@@ -680,25 +680,27 @@ class EnergyManager:
         *,
         for_power: bool = False,
     ) -> dict[str, tuple[float, int]]:
-        return self._directional_battery_observation(
-            payload, source, for_power=for_power
-        ).totals
+        energy, power = self._directional_battery_observations(
+            payload, source, energy=not for_power, power=for_power
+        )
+        return power.totals if for_power else energy.totals
 
-    def _directional_battery_observation(
+    def _directional_battery_observations(
         self,
         payload: dict[str, object],
         source: datetime | None,
         *,
-        for_power: bool,
-    ) -> DirectionalBatteryObservation:
+        energy: bool,
+        power: bool,
+    ) -> tuple[DirectionalBatteryObservation, DirectionalBatteryObservation]:
         if (
             source is None
             or (start_date := self._directional_battery.daily_report_start(payload))
             is None
         ):
-            return DirectionalBatteryObservation({})
-        return self._directional_battery.observe(
-            payload, start_date, source, for_power=for_power
+            return DirectionalBatteryObservation({}), DirectionalBatteryObservation({})
+        return self._directional_battery.observe_report(
+            payload, start_date, source, energy=energy, power=power
         )
 
     def directional_battery_context_refresh_due(self) -> bool:
@@ -1419,6 +1421,7 @@ class EnergyManager:
         if (
             accept
             and isinstance(payload, dict)
+            and directional_source is not None
             and directional_battery_source_is_fresh(directional_source)
         ):
             if (
@@ -1429,22 +1432,21 @@ class EnergyManager:
             if self._directional_battery_energy_enabled:
                 directional_energy_blocked = not self._directional_energy_active()
                 self._directional_energy_waiting = directional_energy_blocked
-                if not directional_energy_blocked:
-                    directional_totals = self._directional_battery_totals(
-                        payload, directional_source
-                    )
-            recovery = None
-            if power is not None:
-                assert directional_source is not None
-                observation = DirectionalBatteryObservation({})
-                if (
+            energy_observation, observation = self._directional_battery_observations(
+                payload,
+                directional_source,
+                energy=self._directional_battery_energy_enabled
+                and not directional_energy_blocked,
+                power=power is not None
+                and (
                     power.source_clock_is_current(directional_source)
                     or self._directional_battery.pending_power_revision_at
                     == directional_source
-                ):
-                    observation = self._directional_battery_observation(
-                        payload, directional_source, for_power=True
-                    )
+                ),
+            )
+            directional_totals = energy_observation.totals
+            recovery = None
+            if power is not None:
                 power_totals = observation.totals
                 publish_power = (
                     bool(power_totals) or observation.closed_revision is not None
@@ -1503,7 +1505,6 @@ class EnergyManager:
                         and not self._directional_battery.power_history_pending
                         and self._site_energy_read_is_current(generation)
                     ):
-                        assert directional_source is not None
                         power.reconcile_cumulative_floor(
                             self._directional_battery.cumulative_power_floor(),
                             recovery,

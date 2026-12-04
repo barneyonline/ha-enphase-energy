@@ -1423,6 +1423,7 @@ class EnphaseCoordinator(
                     "events": self.system_events_runtime.active_events,
                     "standing_alarms": self.system_events_runtime._standing_alarms,
                     "available": self.system_events_runtime.available,
+                    "history_available": self.system_events_runtime.history_available,
                     "truncated": self.system_events_runtime._snapshot_truncated,
                     "repairs_enabled": self.system_events_runtime.repairs_enabled,
                 },
@@ -1463,6 +1464,11 @@ class EnphaseCoordinator(
             ),
             locked_ai_reserve_edit_range=self.battery_runtime.locked_ai_reserve_edit_range(),
             battery_configuration_profile=self.battery_configuration_profile,
+            enrichment_freshness=(
+                getattr(self, "tariff_last_refresh_utc", None),
+                getattr(self, "tariff_rates_last_refresh_utc", None),
+                self.system_events_runtime._last_success_utc,
+            ),
             revision=self._publication_revision,
         )
         previous = self._integration_snapshot

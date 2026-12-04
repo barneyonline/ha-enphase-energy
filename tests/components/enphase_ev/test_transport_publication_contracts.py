@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from copy import deepcopy
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from time import monotonic
 from unittest.mock import AsyncMock, Mock
 
@@ -1305,6 +1305,50 @@ async def test_reload_quiesces_a_runtime_without_an_energy_manager(coordinator_f
     coord.energy = None
     assert await coord.async_quiesce_for_reload()
     assert not coord.runtime_active
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["none", "tariff", "event_history", "current_power"])
+async def test_warmup_dispatches_only_observable_stage_changes(
+    coordinator_factory, monkeypatch, change
+):
+    class SessionHistory(list):
+        def __deepcopy__(self, _memo):
+            pytest.fail("Warmup must share unchanged session history")
+
+    coord = coordinator_factory(data={})
+    sessions = SessionHistory([{"energy_kwh": 1.5}])
+    data = {"EVSE": {"energy_today_sessions": sessions}} if change == "none" else {}
+    coord.publish_enrichment(data)
+    first_publication = coord.data
+    listener = Mock()
+    monkeypatch.setattr(coord, "async_update_listeners", listener)
+    monkeypatch.setattr(coord.refresh_runner, "async_start_startup_power", AsyncMock())
+    monkeypatch.setattr(coord.discovery_snapshot, "schedule_save", Mock())
+
+    async def run_stage(_timings, *, plan):
+        if plan.stages[0].stage_key != "state":
+            return
+        now = datetime(2026, 12, 5, tzinfo=UTC)
+        if change == "tariff":
+            coord.tariff_rates_last_refresh_utc = now
+        elif change == "event_history":
+            coord.system_events_runtime._history_last_success_utc = now
+        elif change == "current_power":
+            coord._current_power_consumption_w = 123.0
+
+    monkeypatch.setattr(
+        coord.refresh_runner, "async_run_refresh_plan", AsyncMock(side_effect=run_stage)
+    )
+    await coord.refresh_runner.async_startup_warmup_runner()
+
+    if change == "none":
+        listener.assert_not_called()
+        assert coord.data is first_publication
+    else:
+        listener.assert_called_once_with()
+        assert coord.data == {}
+    coord.discovery_snapshot.schedule_save.assert_called_once()
 
 
 def test_observation_timestamp_excluded_but_command_auth_health_changes_publish(
