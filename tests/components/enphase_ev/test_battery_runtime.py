@@ -1091,8 +1091,7 @@ def test_battery_runtime_top_level_helper_passthroughs_cover_private_hooks() -> 
                 "normal" if value == "Normal" else None
             ),
             _battery_status_severity_value=lambda value: 2 if value == "normal" else 0,
-            _battery_storage_key=lambda payload: payload.get("serial_number"),
-            _normalize_battery_id=lambda value: str(value),
+            _battery_storage_data={},
             _refresh_cached_topology=refreshed,
             _normalize_battery_grid_mode=lambda value: (
                 "on_grid" if value == "on-grid" else None
@@ -1108,7 +1107,7 @@ def test_battery_runtime_top_level_helper_passthroughs_cover_private_hooks() -> 
     assert runtime._normalize_battery_status_text("Normal") == "normal"
     assert runtime._battery_status_severity_value("normal") == 2
     assert runtime._battery_storage_key({"serial_number": "BAT-1"}) == "BAT-1"
-    assert runtime._normalize_battery_id(3) == "3"
+    assert runtime.normalize_battery_id(3) == "3"
     runtime._refresh_cached_topology()
     refreshed.assert_called_once_with()
     assert runtime._normalize_battery_grid_mode("on-grid") == "on_grid"
@@ -1144,8 +1143,8 @@ def test_battery_runtime_top_level_helper_passthroughs_cover_fallback_paths() ->
     assert runtime._parse_percent_value("55") is None
     assert runtime._normalize_battery_status_text("Normal") is None
     assert runtime._battery_status_severity_value("normal") == 0
-    assert runtime._battery_storage_key({"serial_number": "BAT-1"}) is None
-    assert runtime._normalize_battery_id(3) is None
+    assert runtime._battery_storage_key({}) is None
+    assert runtime.normalize_battery_id(None) is None
     runtime._refresh_cached_topology()
     assert runtime._normalize_battery_grid_mode("on-grid") is None
     assert runtime._normalize_minutes_of_day("00:45") is None

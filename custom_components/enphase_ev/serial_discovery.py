@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from .device_types import normalize_type_key
+from .state_models import BatteryStorageDiscoverySnapshot
 
 
 def inventory_type_available_for_cleanup(coord: object, type_key: str) -> bool | None:
@@ -97,9 +98,11 @@ def serials_from_getter(getter: object) -> set[str] | None:
 def active_charger_serials_for_cleanup(coord: object) -> set[str] | None:
     """Return active EVSE serials when EVSE inventory is authoritative."""
 
-    if not bool(getattr(coord, "_devices_inventory_ready", False)):
-        return None
-    active_inventory = getattr(coord, "_active_inventory_evse_serials", None)
+    active_inventory = getattr(coord, "active_evse_serials", None)
+    if not callable(active_inventory):
+        if not bool(getattr(coord, "_devices_inventory_ready", False)):
+            return None
+        active_inventory = getattr(coord, "_active_inventory_evse_serials", None)
     if callable(active_inventory):
         try:
             serials = active_inventory()
@@ -111,6 +114,14 @@ def active_charger_serials_for_cleanup(coord: object) -> set[str] | None:
     return serials_from_getter(getattr(coord, "iter_serials", None))
 
 
+def battery_storage_discovery(coord: object) -> BatteryStorageDiscoverySnapshot:
+    """Read the coordinator's battery discovery snapshot."""
+    snapshot = getattr(coord, "battery_storage_discovery", None)
+    if isinstance(snapshot, BatteryStorageDiscoverySnapshot):
+        return snapshot
+    return BatteryStorageDiscoverySnapshot()
+
+
 def active_battery_serials_for_cleanup(coord: object) -> set[str] | None:
     """Return active storage battery serials when battery status is authoritative."""
 
@@ -119,17 +130,14 @@ def active_battery_serials_for_cleanup(coord: object) -> set[str] | None:
     battery_type_available = inventory_type_available_for_cleanup(coord, "encharge")
     if getattr(coord, "_battery_has_encharge", None) is False:
         return set()
-    if battery_type_available is False:
-        if inventory_type_known_absent_for_cleanup(coord, "encharge"):
-            return set()
-        if isinstance(getattr(coord, "_battery_status_payload", None), dict):
-            return serials_from_getter(getattr(coord, "iter_battery_serials", None))
-        return None
-    if battery_type_available is True and not isinstance(
-        getattr(coord, "_battery_status_payload", None), dict
+    if battery_type_available is False and inventory_type_known_absent_for_cleanup(
+        coord, "encharge"
     ):
+        return set()
+    discovery = battery_storage_discovery(coord)
+    if not discovery.roster_authoritative or discovery.confirmed_serials is None:
         return None
-    return serials_from_getter(getattr(coord, "iter_battery_serials", None))
+    return set(discovery.confirmed_serials)
 
 
 def active_inverter_serials_for_cleanup(coord: object) -> set[str] | None:

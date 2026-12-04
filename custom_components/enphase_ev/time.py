@@ -23,6 +23,7 @@ from .evse_schedule_editor import (
     evse_schedule_editor_active,
 )
 from .runtime_data import EnphaseConfigEntry, get_runtime_data
+from .serial_entity_metadata import CHARGER_TIME_UNIQUE_SUFFIXES
 
 PARALLEL_UPDATES = 0
 
@@ -181,9 +182,7 @@ async def async_setup_entry(
             active_unique_ids=active_unique_ids | active_site_time_unique_ids,
             is_managed=lambda unique_id: (
                 unique_id in _managed_site_time_unique_ids()
-                or unique_id.endswith(
-                    ("_schedule_edit_start_time", "_schedule_edit_end_time")
-                )
+                or unique_id.endswith(CHARGER_TIME_UNIQUE_SUFFIXES)
             ),
         )
 

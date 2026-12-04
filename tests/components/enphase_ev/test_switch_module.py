@@ -2711,12 +2711,12 @@ async def test_storm_guard_evse_switch_turn_on_off(coordinator_factory) -> None:
     sw = StormGuardEvseSwitch(coord, RANDOM_SERIAL)
 
     await sw.async_turn_on()
-    coord.async_set_storm_evse_enabled.assert_awaited_with(True)
+    coord.async_set_storm_evse_enabled.assert_awaited_with(True, serial=RANDOM_SERIAL)
     coord.async_request_refresh.assert_awaited_once()
 
     coord.async_request_refresh.reset_mock()
     await sw.async_turn_off()
-    coord.async_set_storm_evse_enabled.assert_awaited_with(False)
+    coord.async_set_storm_evse_enabled.assert_awaited_with(False, serial=RANDOM_SERIAL)
     coord.async_request_refresh.assert_awaited_once()
 
 

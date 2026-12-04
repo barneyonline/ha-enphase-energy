@@ -465,6 +465,7 @@ class CoordinatorDiagnostics:
             tariff_available = not tariff_degraded
 
         hems_auth_backoff_remaining_s = coord._hems_auth_backoff_remaining_s()
+        readiness = getattr(coord, "startup_readiness", None)
         metrics: dict[str, object] = {
             "site_id": coord.site_id,
             "site_name": coord.site_name,
@@ -505,8 +506,12 @@ class CoordinatorDiagnostics:
             "bootstrap_phase_timings": coord.bootstrap_phase_timings,
             "setup_phase_timings": coord.setup_phase_timings,
             "setup_milestones": coord.setup_milestones,
+            "entity_readiness": (
+                readiness.diagnostics() if readiness is not None else {}
+            ),
             "startup_power_phase_timings": coord.startup_power_phase_timings,
             "warmup_phase_timings": coord.warmup_phase_timings,
+            "deferred_evse_warmup_phase_timings": coord.deferred_evse_warmup_phase_timings,
             "warmup_in_progress": getattr(coord, "_warmup_in_progress", False),
             "warmup_last_error": getattr(coord, "_warmup_last_error", None),
             "type_device_keys": type_keys,
@@ -1328,10 +1333,6 @@ class CoordinatorDiagnostics:
         if age < 0:
             return True
         return age < max(1.0, float(stale_after_s))
-
-    def status_stale_window_s(self) -> float:
-        coord = self.coordinator
-        return float(max(1, 2 * coord._slow_interval_floor()))
 
     def payload_health_diagnostics(self) -> dict[str, object]:
         """Return diagnostics-safe payload health details."""

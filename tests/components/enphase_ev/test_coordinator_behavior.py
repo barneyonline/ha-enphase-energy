@@ -992,16 +992,15 @@ def test_type_device_model_id_omits_redundant_variants(hass, monkeypatch) -> Non
     assert coord.inventory_view.type_device_model_id("encharge") is None
 
 
-def test_sum_session_energy_rounds_to_two_decimals_without_session_manager(
-    hass, monkeypatch
-) -> None:
+@pytest.mark.parametrize(("with_manager", "expected"), [(False, 3.58), (True, 3.579)])
+def test_sum_session_energy_rounding(hass, monkeypatch, with_manager, expected) -> None:
     coord = _make_coordinator(hass, monkeypatch)
-    if hasattr(coord, "session_history"):
+    if not with_manager:
         delattr(coord, "session_history")
 
     assert (
         coord._sum_session_energy([{"energy_kwh": 1.234}, {"energy_kwh": 2.345}])
-        == 3.58
+        == expected
     )  # noqa: SLF001
 
 
@@ -1181,12 +1180,10 @@ async def test_async_update_data_continues_when_heatpump_refresh_raises(
         async_fetch=AsyncMock(return_value=[]),
         invalidate=MagicMock(),
     )
-    coord.session_history = SimpleNamespace(
-        get_cache_view=lambda *_, **__: SimpleNamespace(
-            sessions=[], needs_refresh=False, blocked=False
-        ),
-        sum_energy=lambda *_: 0.0,
+    coord.session_history.get_cache_view = lambda *_, **__: SimpleNamespace(
+        sessions=[], needs_refresh=False, blocked=False
     )
+    coord.session_history.sum_energy = lambda *_: 0.0
     coord.client.status = AsyncMock(
         return_value={
             "ts": "2026-02-28T00:00:00Z",
@@ -1228,12 +1225,10 @@ async def test_async_update_data_prefers_heatpump_power_when_all_heatpump_refres
         async_fetch=AsyncMock(return_value=[]),
         invalidate=MagicMock(),
     )
-    coord.session_history = SimpleNamespace(
-        get_cache_view=lambda *_, **__: SimpleNamespace(
-            sessions=[], needs_refresh=False, blocked=False
-        ),
-        sum_energy=lambda *_: 0.0,
+    coord.session_history.get_cache_view = lambda *_, **__: SimpleNamespace(
+        sessions=[], needs_refresh=False, blocked=False
     )
+    coord.session_history.sum_energy = lambda *_: 0.0
     coord.client.status = AsyncMock(
         return_value={
             "ts": "2026-02-28T00:00:00Z",
@@ -1310,12 +1305,10 @@ async def test_update_data_success_clears_reauth_and_converts_millisecond_timest
         async_fetch=AsyncMock(return_value=[]),
         invalidate=MagicMock(),
     )
-    coord.session_history = SimpleNamespace(
-        get_cache_view=lambda *_, **__: SimpleNamespace(
-            sessions=[], needs_refresh=False, blocked=False
-        ),
-        sum_energy=lambda *_: 0.0,
+    coord.session_history.get_cache_view = lambda *_, **__: SimpleNamespace(
+        sessions=[], needs_refresh=False, blocked=False
     )
+    coord.session_history.sum_energy = lambda *_: 0.0
     coord.client.status = AsyncMock(
         return_value={
             "ts": 1_700_000_000_000,
@@ -1489,10 +1482,13 @@ def test_end_topology_refresh_batch_flushes_pending_refresh(
     coordinator_factory,
 ) -> None:
     coord = coordinator_factory(serials=[])
-    coord._topology_refresh_suppressed = 1  # noqa: SLF001
+    coord._begin_topology_refresh_batch()
+    coord._begin_topology_refresh_batch()
     coord._topology_refresh_pending = True  # noqa: SLF001
     coord._refresh_cached_topology = Mock(return_value=True)  # type: ignore[assignment]  # noqa: SLF001
 
+    assert coord._end_topology_refresh_batch() is False
+    coord._refresh_cached_topology.assert_not_called()
     assert coord._end_topology_refresh_batch() is True  # noqa: SLF001
     coord._refresh_cached_topology.assert_called_once()
     assert coord._topology_refresh_pending is False  # noqa: SLF001
@@ -1558,6 +1554,7 @@ def test_topology_listener_and_summary_helpers_cover_edge_paths(
         == (  # noqa: SLF001
             id(getattr(coord, "_hems_devices_payload", None)),
             id(getattr(coord, "_devices_inventory_payload", None)),
+            False,
             id(getattr(coord, "_restored_gateway_iq_energy_router_records", None)),
         )
     )
@@ -2853,9 +2850,16 @@ async def test_async_start_stop_trigger_paths(hass, monkeypatch):
     coord.client.stop_charging.assert_awaited_once_with(RANDOM_SERIAL)
     coord.require_plugged.assert_called()
 
+    coord.evse_status_health.available = False
     reply = await coord.async_trigger_ocpp_message(RANDOM_SERIAL, "Status")
     coord.client.trigger_message.assert_awaited_once_with(RANDOM_SERIAL, "Status")
     assert reply["sent"] == "Status"
+
+    coord.begin_cached_reload(None)
+    with pytest.raises(ServiceValidationError) as blocked:
+        await coord.async_trigger_ocpp_message(RANDOM_SERIAL, "Status")
+    assert blocked.value.translation_key == "charger_status_unavailable"
+    coord.client.trigger_message.assert_awaited_once()
 
 
 @pytest.mark.asyncio
@@ -4652,6 +4656,15 @@ async def test_startup_publishes_charger_diagnostics_as_their_sources_finish(
     )
     summary_started = asyncio.Event()
     release_summary = asyncio.Event()
+    summary_published = asyncio.Event()
+    original_publish = coord.publish_enrichment
+
+    def publish(data, **kwargs) -> None:
+        original_publish(data, **kwargs)
+        if data.get(RANDOM_SERIAL, {}).get("status") == "NORMAL":
+            summary_published.set()
+
+    coord.publish_enrichment = publish
 
     async def fetch_summary():
         summary_started.set()
@@ -4723,6 +4736,7 @@ async def test_startup_publishes_charger_diagnostics_as_their_sources_finish(
         monkeypatch.setattr(coord._debounced_refresh, "async_cancel", cancel_debounce)
         release_summary.set()
         await asyncio.wait_for(discovery_started.wait(), timeout=5)
+        await asyncio.wait_for(summary_published.wait(), timeout=5)
         discovery_states = (
             hass.states.get(charger_status.entity_id).state,
             hass.states.get(electrical_phase.entity_id).state,
@@ -4915,7 +4929,7 @@ def test_snapshot_helpers_and_discovery_capture_edge_paths(hass, monkeypatch) ->
         {"device-uid": "REST-1", "device-type": "IQ_ENERGY_ROUTER"}
     ]
 
-    coord._hems_inventory_ready = True  # noqa: SLF001
+    coord._hems_devices_payload = {"data": {"hems-devices": {"gateway": []}}}
     assert coord.inventory_view.gateway_iq_energy_router_records() == []
 
 
@@ -5121,45 +5135,95 @@ async def test_discovery_snapshot_restore_save_and_metrics_edge_paths(
 
 
 @pytest.mark.asyncio
-async def test_startup_warmup_publishes_power_before_discovery(
+async def test_startup_warmup_publishes_power_while_site_energy_waits(
     coordinator_factory,
+    monkeypatch,
 ) -> None:
     coord = coordinator_factory()
-    order: list[str] = []
+    state_published = asyncio.Event()
+    site_energy_started, release_site_energy = asyncio.Event(), asyncio.Event()
+    discovery_started = asyncio.Event()
 
-    async def _refresh_current_power() -> None:
-        order.append("current_power")
+    async def refresh_current_power() -> None:
         coord._current_power_consumption_w = 123.0  # noqa: SLF001
 
-    async def _refresh_site_energy() -> None:
-        order.append("site_energy")
+    async def refresh_site_energy() -> None:
+        site_energy_started.set()
+        await release_site_energy.wait()
         coord.energy.site_energy = {"production": []}
 
-    async def _refresh_discovery() -> None:
-        order.append("discovery")
+    def publish(_data, **_kwargs) -> None:
+        if coord.current_power_snapshot.w == 123:
+            state_published.set()
 
-    def _publish(_data) -> None:
-        order.append("publish")
-
-    coord._async_refresh_current_power_consumption = AsyncMock(  # noqa: SLF001
-        side_effect=_refresh_current_power
+    monkeypatch.setattr(
+        coord.current_power_runtime, "async_refresh", refresh_current_power
     )
-    coord.energy._async_refresh_site_energy = AsyncMock(  # noqa: SLF001
-        side_effect=_refresh_site_energy
+    monkeypatch.setattr(coord.energy, "_async_refresh_site_energy", refresh_site_energy)
+    monkeypatch.setattr(
+        coord.battery_runtime,
+        "async_refresh_battery_site_settings",
+        AsyncMock(side_effect=discovery_started.set),
     )
-    coord._async_refresh_battery_site_settings = AsyncMock(  # noqa: SLF001
-        side_effect=_refresh_discovery
+    monkeypatch.setattr(coord, "publish_enrichment", publish)
+    warmup = asyncio.create_task(coord.refresh_runner.async_startup_warmup_runner())
+    try:
+        await asyncio.wait_for(site_energy_started.wait(), timeout=1)
+        await asyncio.wait_for(discovery_started.wait(), timeout=1)
+        await asyncio.wait_for(state_published.wait(), timeout=1)
+        assert not warmup.done()
+        assert not coord.energy.site_energy
+    finally:
+        release_site_energy.set()
+        await warmup
+    assert "power_s" in coord.warmup_phase_timings
+
+
+async def test_startup_publishes_timeseries_and_battery_before_history(
+    coordinator_factory, monkeypatch
+) -> None:
+    coord = coordinator_factory(data={RANDOM_SERIAL: {"status": "NORMAL"}})
+    history_started, release_history = asyncio.Event(), asyncio.Event()
+    battery_published, timeseries_published = asyncio.Event(), asyncio.Event()
+    original_publish = coord.publish_enrichment
+
+    def publish(data, **kwargs) -> None:
+        original_publish(data, **kwargs)
+        if coord.battery_aggregate_charge_pct == 64:
+            battery_published.set()
+        if data.get(RANDOM_SERIAL, {}).get("evse_daily_energy_kwh") == 4:
+            timeseries_published.set()
+
+    async def refresh_battery_status() -> bool:
+        coord._battery_aggregate_charge_pct = 64  # noqa: SLF001
+        return True
+
+    async def history() -> None:
+        history_started.set()
+        await release_history.wait()
+
+    def merge_timeseries(data, **_kwargs) -> None:
+        data[RANDOM_SERIAL]["evse_daily_energy_kwh"] = 4
+
+    monkeypatch.setattr(coord, "publish_enrichment", publish)
+    monkeypatch.setattr(
+        coord.battery_runtime, "async_refresh_battery_status", refresh_battery_status
     )
-    coord.publish_enrichment = Mock(side_effect=_publish)  # type: ignore[assignment]
-
-    await coord.refresh_runner.async_startup_warmup_runner()
-
-    first_publish = order.index("publish")
-    assert order.index("current_power") < first_publish
-    assert order.index("site_energy") < first_publish
-    assert first_publish < order.index("discovery")
-    assert coord.publish_enrichment.call_count == 5  # type: ignore[attr-defined]
-    assert "power_s" in coord._warmup_phase_timings  # noqa: SLF001
+    monkeypatch.setattr(coord.system_events_runtime, "async_refresh_history", history)
+    monkeypatch.setattr(coord.evse_timeseries, "async_refresh", AsyncMock())
+    monkeypatch.setattr(
+        coord.evse_timeseries, "merge_charger_payloads", merge_timeseries
+    )
+    warmup = asyncio.create_task(coord.refresh_runner.async_startup_warmup_runner())
+    try:
+        await asyncio.wait_for(history_started.wait(), timeout=1)
+        assert battery_published.is_set()
+        assert timeseries_published.is_set()
+        assert not warmup.done()
+        coord.evse_timeseries.async_refresh.assert_awaited_once()
+    finally:
+        release_history.set()
+        await warmup
 
 
 @pytest.mark.asyncio
@@ -5228,10 +5292,16 @@ async def test_retirement_while_warmup_awaits_power_skips_checkpoint_retry(
 
 
 @pytest.mark.asyncio
-async def test_startup_warmup_publishes_vpp_only_state(coordinator_factory) -> None:
-    coord = coordinator_factory(data={})
-    coord.data = {}
-    coord.config_entry = SimpleNamespace(options={OPT_VPP_EVENTS_ENABLED: True})
+@pytest.mark.parametrize("family", ["vpp", "heatpump"])
+async def test_startup_warmup_publishes_manager_only_state(
+    coordinator_factory, family
+) -> None:
+    coord = coordinator_factory(
+        data={} if family == "vpp" else {RANDOM_SERIAL: {"status": "NORMAL"}}
+    )
+    coord.config_entry = SimpleNamespace(
+        options={OPT_VPP_EVENTS_ENABLED: True}, pref_disable_polling=True
+    )
     coord.energy.site_energy = None
     coord._current_power_consumption_w = None  # noqa: SLF001
     for attr in (
@@ -5242,35 +5312,35 @@ async def test_startup_warmup_publishes_vpp_only_state(coordinator_factory) -> N
         "tariff_rates_last_refresh_utc",
     ):
         setattr(coord, attr, None)
-    coord.publish_enrichment({})
+    coord.publish_enrichment(dict(coord.data))
     baseline_revision = coord.integration_snapshot.revision
     sequence: list[str] = []
-    original_publish = coord.publish_enrichment
-
-    def _publish(data) -> None:
-        sequence.append("publish")
-        original_publish(data)
+    remove_listener = coord.async_add_listener(lambda: sequence.append("publish"))
 
     async def _run_plan(_timings, *, plan) -> None:
         stage_key = plan.stages[0].stage_key
         sequence.append(str(stage_key))
-        if stage_key == "state":
+        if family == "vpp" and stage_key == "state":
             coord.vpp_runtime._enrollment_state = "enrolled"  # noqa: SLF001
             coord.vpp_runtime._events_last_success_mono = (
                 time.monotonic()
             )  # noqa: SLF001
+        if family == "heatpump" and stage_key == "heatpump":
+            coord.heatpump_state._heatpump_power_w = 180
 
-    coord.publish_enrichment = Mock(side_effect=_publish)  # type: ignore[assignment]
     coord.refresh_runner.async_start_startup_power = AsyncMock()  # type: ignore[method-assign]
     coord.refresh_runner.async_run_refresh_plan = AsyncMock(  # type: ignore[method-assign]
         side_effect=_run_plan
     )
     coord.discovery_snapshot.schedule_save = Mock()  # type: ignore[assignment]
 
-    await coord.refresh_runner.async_startup_warmup_runner()
-
-    assert sequence.index("state") < sequence.index("publish")
-    assert coord.publish_enrichment.call_count == 1  # type: ignore[attr-defined]
+    try:
+        await coord.refresh_runner.async_startup_warmup_runner()
+    finally:
+        remove_listener()
+    changed_stage = "state" if family == "vpp" else "heatpump"
+    assert sequence.index(changed_stage) < sequence.index("publish")
+    assert sequence.count("publish") == 1
     assert coord.integration_snapshot.revision == baseline_revision + 1
 
 
@@ -5280,11 +5350,14 @@ async def test_startup_warmup_runner_and_task_edge_paths(
 ) -> None:
     coord = coordinator_factory()
     coord._current_power_consumption_w = 1.0  # noqa: SLF001
-    coord.publish_enrichment = Mock(  # type: ignore[assignment]
-        side_effect=[None, RuntimeError("publish")]
-    )
+
+    def fail_to_publish(_data, **_kwargs) -> None:
+        if coord.publish_enrichment.call_count == 1:
+            raise RuntimeError("publish")
+
+    coord.publish_enrichment = Mock(side_effect=fail_to_publish)  # type: ignore[assignment]
     coord.discovery_snapshot.schedule_save = Mock()  # type: ignore[assignment]
-    coord._async_refresh_battery_site_settings = AsyncMock(  # type: ignore[assignment]  # noqa: SLF001
+    coord.battery_runtime.async_refresh_battery_site_settings = AsyncMock(  # type: ignore[assignment]  # noqa: SLF001
         return_value=None
     )
 
@@ -5292,12 +5365,11 @@ async def test_startup_warmup_runner_and_task_edge_paths(
 
     assert coord._warmup_last_error == "publish"  # noqa: SLF001
     assert coord._warmup_in_progress is False  # noqa: SLF001
-    assert "discovery_s" in coord._warmup_phase_timings  # noqa: SLF001
     coord.discovery_snapshot.schedule_save.assert_called_once()  # type: ignore[attr-defined]
 
     coord = coordinator_factory()
     coord.discovery_snapshot.schedule_save = Mock()  # type: ignore[assignment]
-    coord._async_refresh_battery_site_settings = AsyncMock(  # type: ignore[assignment]  # noqa: SLF001
+    coord.battery_runtime.async_refresh_battery_site_settings = AsyncMock(  # type: ignore[assignment]  # noqa: SLF001
         side_effect=asyncio.CancelledError()
     )
     with pytest.raises(asyncio.CancelledError):
@@ -5336,36 +5408,12 @@ async def test_startup_warmup_runner_and_task_edge_paths(
 
     await coord.refresh_runner.async_startup_warmup_runner()
 
-    assert coord.publish_enrichment.call_args_list == [call({})] * 5  # type: ignore[attr-defined]
-    coord.discovery_snapshot.schedule_save.assert_called_once()  # type: ignore[attr-defined]
-
-    coord = coordinator_factory(data={})
-    coord.data = {}
-    coord.energy.site_energy = {"production": []}
-    assert coord.refresh_runner._warmup_site_state_available() is True  # noqa: SLF001
-
-    coord = coordinator_factory(data={})
-    coord.data = {}
-    coord._current_power_consumption_w = 123.0  # noqa: SLF001
-    assert coord.refresh_runner._warmup_site_state_available() is True  # noqa: SLF001
-    coord._current_power_consumption_w = None  # noqa: SLF001
-    coord.system_events_runtime._last_success_utc = datetime.now(  # noqa: SLF001
-        timezone.utc
+    assert coord.publish_enrichment.call_args_list  # type: ignore[attr-defined]
+    assert all(
+        args == call({}, only_when_changed=True)
+        for args in coord.publish_enrichment.call_args_list
     )
-    assert coord.refresh_runner._warmup_site_state_available() is True  # noqa: SLF001
-    coord.system_events_runtime._last_success_utc = None  # noqa: SLF001
-    coord.energy.site_energy = None
-    for attr in (
-        "tariff_billing",
-        "tariff_import_rate",
-        "tariff_export_rate",
-        "tariff_last_refresh_utc",
-        "tariff_rates_last_refresh_utc",
-    ):
-        setattr(coord, attr, None)
-    assert coord.refresh_runner._warmup_site_state_available() is False  # noqa: SLF001
-    coord.tariff_billing = {}
-    assert coord.refresh_runner._warmup_site_state_available() is True  # noqa: SLF001
+    coord.discovery_snapshot.schedule_save.assert_called_once()  # type: ignore[attr-defined]
 
     coord = coordinator_factory()
     coord.discovery_snapshot.schedule_save = Mock()  # type: ignore[assignment]
@@ -5464,7 +5512,7 @@ async def test_startup_warmup_helper_refreshes_cover_fallback_and_merge_paths(
 ) -> None:
     coord = coordinator_factory(serials=[RANDOM_SERIAL])
     coord.data = {RANDOM_SERIAL: {"name": "Garage EV"}}
-    set_updated = Mock()
+    set_updated = Mock(wraps=coord.publish_enrichment)
     coord.publish_enrichment = set_updated  # type: ignore[assignment]
 
     from custom_components.enphase_ev import refresh_runner as runner_mod
@@ -5488,23 +5536,22 @@ async def test_startup_warmup_helper_refreshes_cover_fallback_and_merge_paths(
     merged_timeseries = set_updated.call_args_list[-1].args[0]
     assert merged_timeseries[RANDOM_SERIAL]["timeseries"] is True
 
-    coord._async_enrich_sessions = AsyncMock(  # type: ignore[assignment]  # noqa: SLF001
+    coord.evse_runtime.async_enrich_sessions = AsyncMock(  # type: ignore[assignment]  # noqa: SLF001
         return_value={
             RANDOM_SERIAL: [{"energy_kwh": 1.5}],
             "missing": [{"energy_kwh": 0.2}],
         }
     )
-    coord._sum_session_energy = Mock(return_value=1.5)  # type: ignore[assignment]  # noqa: SLF001
-    coord._sync_session_history_issue = Mock()  # type: ignore[assignment]  # noqa: SLF001
+    coord.diagnostics.sync_session_history_issue = Mock()  # type: ignore[assignment]  # noqa: SLF001
     await coord.refresh_runner.async_refresh_session_state_for_warmup()
-    merged_sessions = set_updated.call_args_list[-1].args[0]
+    merged_sessions = coord.data
     assert merged_sessions[RANDOM_SERIAL]["energy_today_sessions"] == [
         {"energy_kwh": 1.5}
     ]
     assert merged_sessions[RANDOM_SERIAL]["energy_today_sessions_kwh"] == 1.5
-    coord._sync_session_history_issue.assert_called_once()
+    coord.diagnostics.sync_session_history_issue.assert_called_once()
 
-    coord._async_enrich_sessions = AsyncMock(return_value={})  # type: ignore[assignment]  # noqa: SLF001
+    coord.evse_runtime.async_enrich_sessions = AsyncMock(return_value={})  # type: ignore[assignment]  # noqa: SLF001
     await coord.refresh_runner.async_refresh_session_state_for_warmup()
     coord.data = None
     await coord.refresh_runner.async_refresh_session_state_for_warmup()
@@ -5735,7 +5782,7 @@ def test_restored_site_energy_and_router_hints_expire_after_authoritative_refres
     )
 
     coord._site_energy_discovery_ready = True  # noqa: SLF001
-    coord._hems_inventory_ready = True  # noqa: SLF001
+    coord._hems_devices_payload = {"data": {"hems-devices": {"gateway": []}}}
 
     assert coord.discovery_snapshot.site_energy_channel_known("heat_pump") is False
     assert coord.discovery_snapshot.site_energy_channel_known("water_heater") is False

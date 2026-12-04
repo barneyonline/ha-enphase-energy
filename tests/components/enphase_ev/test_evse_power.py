@@ -145,6 +145,24 @@ def test_build_evse_power_snapshot_seeds_on_known_idle_to_charging_transition() 
     assert snapshot["derived_last_energy_ts"] == pytest.approx(1_300.0)
 
 
+def test_repeated_lifetime_sample_cannot_keep_idle_power_after_charging_starts() -> (
+    None
+):
+    snapshot = build_evse_power_snapshot(
+        {"sampled_at_ts": 1_000, "lifetime_kwh": 10.0, "actual_charging": True},
+        {"actual_charging": False},
+        {
+            "derived_last_lifetime_kwh": 10.0,
+            "derived_last_energy_ts": 1_000,
+            "derived_last_sample_ts": 1_000,
+            "derived_power_w": 0,
+            "derived_power_method": "idle",
+        },
+    )
+    assert snapshot["derived_power_method"] == "seeded"
+    assert snapshot["derived_last_energy_ts"] == 1_000
+
+
 def test_build_evse_power_snapshot_handles_missing_lifetime_as_idle() -> None:
     snapshot = build_evse_power_snapshot(
         {"last_reported_at": "2024-01-01T00:00:00Z[UTC]", "charging": False},

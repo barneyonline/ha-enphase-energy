@@ -16,7 +16,7 @@ from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 
 from .api import SiteEnergyUnavailable, guarded_read_scope
-from .cloud_retry import retry_after_delay, transient_backoff_delay
+from .cloud_retry import ReadCooldown, retry_after_delay, transient_backoff_delay
 from .const import (
     CLOUD_TELEMETRY_STALE_AFTER_S,
     DAILY_ENERGY_BUCKET_MINUTES,
@@ -315,6 +315,15 @@ class EnergyManager:
     @property
     def service_last_failure_utc(self) -> datetime | None:
         return self._service_last_failure_utc
+
+    def capture_site_energy_cooldown(self) -> ReadCooldown | None:
+        return ReadCooldown.active(self._service_backoff_until, self._service_failures)
+
+    def restore_site_energy_cooldown(self, cooldown: ReadCooldown) -> None:
+        self._service_available = False
+        self._service_failures = cooldown.failures
+        self._service_backoff_until = cooldown.until
+        self._service_backoff_ends_utc = cooldown.utc_deadline
 
     def _service_backoff_active(self) -> bool:
         return bool(

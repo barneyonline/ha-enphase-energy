@@ -41,6 +41,8 @@ from custom_components.enphase_ev.time import (
 )
 from tests.components.enphase_ev.random_ids import RANDOM_SERIAL
 
+from .conftest import confirm_cached_reload_chargers
+
 from .device_info_helpers import device_info_fields
 
 
@@ -114,6 +116,7 @@ def _prepare_evse_schedule_coord(coord) -> dict[str, dict[str, dict[str, object]
     coord.client.delete_schedule = AsyncMock()
     schedule_sync = SimpleNamespace(
         _slot_cache=slot_cache,
+        control_available=lambda _serial: True,
         async_refresh=AsyncMock(),
         async_upsert_slot=AsyncMock(),
         async_delete_slot=AsyncMock(),
@@ -761,3 +764,29 @@ async def test_evse_schedule_buttons_surface_existing_schedule_write_failure(
     request.assert_awaited_once()
     assert coord.schedule_sync._slot_cache == _slot_cache()
     assert editor.current_selection(RANDOM_SERIAL) == "slot-1"
+
+
+async def test_cached_reload_empty_schedule_read_notifies_controls(
+    config_entry, coordinator_factory
+):
+    coord = coordinator_factory()
+    sync = coord.schedule_sync
+    _prepare_evse_schedule_coord(coord)
+    coord.schedule_sync = sync
+    coord.cached_reload = True
+    confirm_cached_reload_chargers(coord, RANDOM_SERIAL)
+    coord.schedule_sync._slot_cache[RANDOM_SERIAL] = {}
+    editor = _attach_editor_runtime(config_entry, coord)
+    coord.schedule_sync.async_add_listener(editor.sync_from_coordinator)
+    notify = Mock()
+    editor.async_add_listener(notify)
+    save = EvseScheduleSaveButton(coord, config_entry, RANDOM_SERIAL)
+
+    assert not save.available
+    coord.client.get_schedules = AsyncMock(return_value={"slots": []})
+    try:
+        await coord.schedule_sync._sync_serial(RANDOM_SERIAL)
+        notify.assert_called_once_with()
+        assert save.available
+    finally:
+        await coord.schedule_sync.async_stop()

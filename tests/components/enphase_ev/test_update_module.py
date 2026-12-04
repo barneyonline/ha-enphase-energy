@@ -244,10 +244,17 @@ def test_platform_enables_update_entities() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("topology_only", [False, True])
 async def test_async_setup_entry_adds_firmware_update_entities(
-    hass, config_entry
+    hass, config_entry, monkeypatch, topology_only
 ) -> None:
     coord = DummyCoordinator()
+    if topology_only:
+        register_topology = MagicMock(return_value=lambda: None)
+        monkeypatch.setattr(
+            coord, "async_add_topology_listener", register_topology, raising=False
+        )
+        monkeypatch.setattr(coord, "async_add_listener", None)
     catalog_manager = DummyCatalogManager(_catalog_payload())
     evse_manager = DummyEvseFirmwareManager(_evse_payload())
     config_entry.runtime_data = EnphaseRuntimeData(
@@ -264,6 +271,8 @@ async def test_async_setup_entry_adds_firmware_update_entities(
 
     await async_setup_entry(hass, config_entry, _capture)
 
+    if topology_only:
+        register_topology.assert_called_once()
     assert len(added) == 2
     unique_ids = {entity.unique_id for entity in added}
     assert f"enphase_ev_site_{coord.site_id}_envoy_firmware" in unique_ids
@@ -1612,6 +1621,16 @@ def test_prune_removed_charger_updates_covers_registry_filters(with_history) -> 
                 config_entry_id="entry-1",
                 unique_id="not_a_charger_update",
             ),
+            **{
+                namespace: SimpleNamespace(
+                    entity_id=f"update.{namespace}_reserved",
+                    domain="update",
+                    platform=DOMAIN,
+                    config_entry_id="entry-1",
+                    unique_id=_charger_update_unique_id(f"{namespace}_RESERVED"),
+                )
+                for namespace in ("site", "inverter")
+            },
             "current_serial": SimpleNamespace(
                 entity_id="update.current_serial",
                 domain="update",
@@ -1689,3 +1708,65 @@ def test_catalogue_release_metadata_without_release_urls(urls):
     )
     assert gateway.release_url is None
     assert charger.release_url is None
+
+
+async def test_cached_reload_update_entities_respect_restored_cloud_retry(
+    hass, monkeypatch
+):
+    from custom_components.enphase_ev import update as update_module
+
+    coord = DummyCoordinator()
+    coord.cached_reload = True
+    coord.cloud_retry_delay = 30.0
+    details = DummyEvseFirmwareManager(_evse_payload())
+    details.async_get_details = AsyncMock(return_value=details.cached_details)
+    catalog = DummyCatalogManager(_catalog_payload())
+    charger = ChargerFirmwareUpdateEntity(
+        coordinator=coord,
+        manager=details,
+        catalog_manager=catalog,
+        serial=TEST_EVSE_SERIAL,
+        description=UpdateEntityDescription(key="charger_firmware"),
+    )
+    charger.hass = hass
+    await charger._async_refresh_details()
+    details.async_get_details.assert_not_awaited()
+    assert charger.installed_version == "25.37.1.13"
+
+    waiting, release, progress_read = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    progress = DummyGatewayUpdateManager({})
+    progress.async_get_status = AsyncMock(side_effect=lambda: progress_read.set())
+    gateway = FirmwareUpdateEntity(
+        coordinator=coord,
+        manager=catalog,
+        device_type="envoy",
+        translation_key="gateway_firmware",
+        description=UpdateEntityDescription(key="gateway_firmware"),
+        installed_version_getter=_gateway_installed_version,
+        progress_manager=progress,
+    )
+    gateway.hass = hass
+    monkeypatch.setattr(gateway, "async_write_ha_state", MagicMock())
+
+    real_sleep = asyncio.sleep
+
+    async def sleep(delay):
+        if delay == 30.0:
+            waiting.set()
+            await release.wait()
+        else:
+            await real_sleep(delay)
+
+    monkeypatch.setattr(update_module.asyncio, "sleep", sleep)
+    task = asyncio.create_task(gateway._async_refresh_progress_loop())
+    try:
+        await asyncio.wait_for(waiting.wait(), timeout=1)
+        progress.async_get_status.assert_not_awaited()
+        coord.cloud_retry_delay = 0
+        release.set()
+        await asyncio.wait_for(progress_read.wait(), timeout=1)
+        await charger._async_refresh_details()
+        details.async_get_details.assert_awaited_once()
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)

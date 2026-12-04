@@ -12,6 +12,8 @@ from homeassistant.exceptions import ServiceValidationError
 from custom_components.enphase_ev.runtime_data import EnphaseRuntimeData
 from tests.components.enphase_ev.random_ids import RANDOM_SERIAL, RANDOM_SITE_ID
 
+from .conftest import confirm_cached_reload_chargers
+
 from .device_info_helpers import device_info_fields
 
 
@@ -1988,3 +1990,72 @@ async def test_battery_schedule_type_ignores_unknown_label(
     before = editor.edit.schedule_type
     await entity.async_select_option("unknown")
     assert editor.edit.schedule_type == before
+
+
+async def test_cached_reload_expires_scheduler_capability_with_the_preference_cache(
+    coordinator_factory,
+):
+    import time
+    from custom_components.enphase_ev.evse_runtime import CHARGE_MODE_CACHE_TTL
+    from custom_components.enphase_ev.select import ChargeModeSelect
+
+    coord = coordinator_factory()
+    coord.cached_reload = True
+    serial = coord.iter_serials()[0]
+    confirm_cached_reload_chargers(coord, serial)
+    entity = ChargeModeSelect(coord, serial)
+    assert not entity.available
+    coord.client.charge_mode = AsyncMock(return_value="MANUAL_CHARGING")
+    assert await coord.evse_runtime.async_get_charge_mode(serial) == "MANUAL_CHARGING"
+    assert entity.available
+    coord.evse_runtime.state._charge_mode_cache[serial] = (
+        "MANUAL_CHARGING",
+        time.monotonic() - CHARGE_MODE_CACHE_TTL - 1,
+    )
+    assert coord.evse_runtime.cached_charge_mode_preference(serial) is None
+    assert not entity.available
+    coord.client.set_charge_mode = AsyncMock()
+    with pytest.raises(ServiceValidationError):
+        await coord.evse_runtime.async_set_charge_mode(serial, "SCHEDULED_CHARGING")
+    coord.client.set_charge_mode.assert_not_awaited()
+    assert await coord.evse_runtime.async_get_charge_mode(serial) == "MANUAL_CHARGING"
+    assert entity.available
+
+
+async def test_automatic_poll_recovers_embedded_charge_mode_capability_for_each_charger(
+    coordinator_factory, monkeypatch
+):
+    from custom_components.enphase_ev.select import ChargeModeSelect
+
+    serials = (RANDOM_SERIAL, "another-charger")
+    coord = coordinator_factory(serials=list(serials))
+    coord.cached_reload = True
+    coord._has_successful_refresh = True
+    confirm_cached_reload_chargers(coord, *serials)
+    coord.client.status = AsyncMock(
+        return_value={
+            "evChargerData": [
+                {"sn": serial, "charging": False, "chargeMode": "MANUAL_CHARGING"}
+                for serial in serials
+            ],
+        }
+    )
+    coord.client.charge_mode = AsyncMock(return_value="MANUAL_CHARGING")
+    monkeypatch.setattr(coord, "_async_run_post_status_refresh_pipeline", AsyncMock())
+    monkeypatch.setattr(coord, "_async_run_post_session_refresh_pipeline", AsyncMock())
+    monkeypatch.setattr(coord.summary, "async_fetch", AsyncMock(return_value=[]))
+    for name in (
+        "async_resolve_green_battery_settings",
+        "async_resolve_auth_settings",
+        "async_resolve_charger_config",
+    ):
+        monkeypatch.setattr(coord.evse_runtime, name, AsyncMock(return_value={}))
+    assert all(not ChargeModeSelect(coord, serial).available for serial in serials)
+
+    # A sibling scheduler endpoint has already recovered global availability.
+    coord.mark_scheduler_available()
+    await coord.async_refresh()
+    assert {call.args[0] for call in coord.client.charge_mode.await_args_list} == set(
+        serials
+    )
+    assert all(ChargeModeSelect(coord, serial).available for serial in serials)

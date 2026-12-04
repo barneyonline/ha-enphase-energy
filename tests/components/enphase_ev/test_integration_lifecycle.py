@@ -47,6 +47,7 @@ from custom_components.enphase_ev.const import (
     CONF_SITE_ONLY,
     DIRECTIONAL_BATTERY_ENERGY_FIELDS,
     DOMAIN,
+    EVSE_SUMMARY_READ_FIELDS,
     ISSUE_BATTERY_PROFILE_PENDING,
     OPT_DIRECTIONAL_BATTERY_ENERGY_ENABLED,
     OPT_DIRECTIONAL_BATTERY_POWER_ENABLED,
@@ -449,6 +450,7 @@ async def test_directional_battery_discards_write_when_battery_support_disappear
             # Change the capability while storage is in flight without also
             # starting unrelated platform discovery and its freshness timers.
             coord._battery_has_encharge = False
+            responses["battery_site_settings"]["data"]["hasEncharge"] = False
         await write_data(target, data)
 
     monkeypatch.setattr(Store, "_async_write_data", remove_battery_during_write)
@@ -475,6 +477,7 @@ async def test_directional_battery_discards_write_when_battery_support_disappear
         await refresh(12075, seconds=1, force=False)
         assert calls["lifetime_energy"].await_count == attempts
         coord._battery_has_encharge = True
+        responses["battery_site_settings"]["data"]["hasEncharge"] = True
         await hass.async_block_till_done()
         assert coord.energy.site_energy_refresh_due()
         await refresh(12050, seconds=1, force=False)
@@ -2492,7 +2495,7 @@ async def test_real_platform_setup_reload_and_unload(
         current.coordinator.schedule_amp_restart(RANDOM_SERIAL, delay=30)
         restart = current.coordinator._amp_restart_tasks[RANDOM_SERIAL]
         await asyncio.wait_for(sleeping.wait(), 5)
-        calls["stop_charging"].assert_awaited_once_with(RANDOM_SERIAL)
+        calls["stop_charging"].assert_awaited_once_with(RANDOM_SERIAL, on_dispatch=ANY)
         calls["start_charging"].assert_not_awaited()
 
     session = current.coordinator.client._cookie_header_session
@@ -2562,7 +2565,11 @@ async def test_gateway_connectivity_publishes_summary_invalidity_and_recovery(
         await coord.async_refresh()
         await hass.async_block_till_done()
         assert coord.last_update_success
-        assert dict(coord.data) == previous_data
+        expected_data = deepcopy(previous_data)
+        if change == "failure":
+            last_report = EVSE_SUMMARY_READ_FIELDS["last_reported_at"]
+            expected_data[RANDOM_SERIAL].pop(last_report.live_value)
+        assert dict(coord.data) == expected_data
         assert coord.summary.diagnostics()["using_stale"] is (change == "failure")
         assert hass.states.get(sensor_id).state == "unknown"
         assert len(publications) == 1

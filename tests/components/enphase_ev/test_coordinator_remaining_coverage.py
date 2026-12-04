@@ -1043,12 +1043,10 @@ async def test_async_update_data_success_handles_edge_payloads(
         needs_refresh = True
         blocked = False
 
-    coord.session_history = SimpleNamespace(
-        get_cache_view=lambda sn, day, now: _View(
-            sessions=[], needs_refresh=True, blocked=False
-        ),
-        sum_energy=lambda sessions: 0.0,
+    coord.session_history.get_cache_view = lambda sn, day, now: _View(
+        sessions=[], needs_refresh=True, blocked=False
     )
+    coord.session_history.sum_energy = lambda sessions: 0.0
 
     data_ts = "1700000123456"
     obj1 = {
@@ -1152,6 +1150,9 @@ async def test_async_update_data_success_handles_edge_payloads(
     ]
 
     summary = SimpleNamespace(
+        publication_health=(True, False, True),
+        read_deadline=lambda: None,
+        observed_at=None,
         prepare_refresh=lambda **_: False,
         async_fetch=AsyncMock(return_value=summary_entries),
         invalidate=MagicMock(),
@@ -1166,7 +1167,7 @@ async def test_async_update_data_success_handles_edge_payloads(
         now_calls["count"] += 1
         if now_calls["count"] == 1:
             raise RuntimeError("boom")
-        return datetime(2025, 1, 1, tzinfo=timezone.utc)
+        return datetime.now(tz=timezone.utc)
 
     as_local_calls = {"count": 0}
 
@@ -1249,13 +1250,14 @@ async def test_async_update_data_resets_issues_and_network_config(
         options={}, data={"entry_id": "123"}, entry_id="123"
     )
 
-    coord.session_history = SimpleNamespace(
-        get_cache_view=lambda *args, **kwargs: SimpleNamespace(
-            sessions=[], needs_refresh=False, blocked=False
-        ),
-        sum_energy=lambda *_: 0.0,
+    coord.session_history.get_cache_view = lambda *args, **kwargs: SimpleNamespace(
+        sessions=[], needs_refresh=False, blocked=False
     )
+    coord.session_history.sum_energy = lambda *_: 0.0
     coord.summary = SimpleNamespace(
+        publication_health=(True, False, True),
+        read_deadline=lambda: None,
+        observed_at=None,
         prepare_refresh=lambda **_: False,
         async_fetch=AsyncMock(
             return_value=[
@@ -1329,12 +1331,10 @@ async def test_async_update_data_session_end_fix_handles_invalid_timestamp(
         async_fetch=AsyncMock(return_value=[]),
         invalidate=MagicMock(),
     )
-    coord.session_history = SimpleNamespace(
-        get_cache_view=lambda *args, **kwargs: SimpleNamespace(
-            sessions=[], needs_refresh=False, blocked=False
-        ),
-        sum_energy=lambda sessions: 0.0,
+    coord.session_history.get_cache_view = lambda *args, **kwargs: SimpleNamespace(
+        sessions=[], needs_refresh=False, blocked=False
     )
+    coord.session_history.sum_energy = lambda sessions: 0.0
 
     await coord._async_update_data()
     assert coord._session_end_fix[sn] == 123456
@@ -1368,12 +1368,10 @@ async def test_async_update_data_session_end_fix_default_branch(
         async_fetch=AsyncMock(return_value=[]),
         invalidate=MagicMock(),
     )
-    coord.session_history = SimpleNamespace(
-        get_cache_view=lambda *args, **kwargs: SimpleNamespace(
-            sessions=[], needs_refresh=False, blocked=False
-        ),
-        sum_energy=lambda sessions: 0.0,
+    coord.session_history.get_cache_view = lambda *args, **kwargs: SimpleNamespace(
+        sessions=[], needs_refresh=False, blocked=False
     )
+    coord.session_history.sum_energy = lambda sessions: 0.0
 
     await coord._async_update_data()
     assert coord._session_end_fix[sn]
@@ -1404,12 +1402,10 @@ async def test_async_update_data_handles_invalid_global_timestamp(coordinator_fa
         async_fetch=AsyncMock(return_value=[]),
         invalidate=MagicMock(),
     )
-    coord.session_history = SimpleNamespace(
-        get_cache_view=lambda *args, **kwargs: SimpleNamespace(
-            sessions=[], needs_refresh=False, blocked=False
-        ),
-        sum_energy=lambda sessions: 0.0,
+    coord.session_history.get_cache_view = lambda *args, **kwargs: SimpleNamespace(
+        sessions=[], needs_refresh=False, blocked=False
     )
+    coord.session_history.sum_energy = lambda sessions: 0.0
 
     result = await coord._async_update_data()
     assert result[sn]["last_reported_at"] is None
@@ -1528,16 +1524,17 @@ async def test_async_update_data_covers_remaining_branches(
     }
 
     coord.summary = SimpleNamespace(
+        publication_health=(True, False, True),
+        read_deadline=lambda: None,
+        observed_at=None,
         prepare_refresh=lambda **_: False,
         async_fetch=AsyncMock(return_value=[summary_entry]),
         invalidate=lambda: None,
     )
-    coord.session_history = SimpleNamespace(
-        get_cache_view=lambda *_, **__: SimpleNamespace(
-            sessions=[], needs_refresh=False, blocked=False
-        ),
-        sum_energy=lambda *_: 0.0,
+    coord.session_history.get_cache_view = lambda *_, **__: SimpleNamespace(
+        sessions=[], needs_refresh=False, blocked=False
     )
+    coord.session_history.sum_energy = lambda *_: 0.0
     coord.client.status = AsyncMock(return_value=payload)
     coord.config_entry = SimpleNamespace(
         options={}, data={"entry_id": "123"}, entry_id="123"

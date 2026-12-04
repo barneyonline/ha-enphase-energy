@@ -586,6 +586,7 @@ class SystemEventsRuntime:
         self.coordinator = coordinator
         self._events: tuple[SystemEvent, ...] = ()
         self._standing_alarms: tuple[StandingAlarm, ...] = ()
+        self._refresh_lock = asyncio.Lock()
         self._last_success_utc: datetime | None = None
         self._reported_issue_ids: set[str] = set()
         self._active_reported_issue_ids: set[str] = set()
@@ -1261,6 +1262,11 @@ class SystemEventsRuntime:
     async def async_refresh(self) -> None:
         """Refresh events, retaining cached state across optional failures."""
 
+        async with self._refresh_lock:
+            if self.coordinator.runtime_active:
+                await self._async_read_events()
+
+    async def _async_read_events(self) -> None:
         if not self.repairs_enabled:
             self._clear_repairs()
         if not self.refresh_due():
@@ -1273,8 +1279,9 @@ class SystemEventsRuntime:
         )
         if not callable(fetcher) or not callable(alarm_fetcher):
             raise OptionalEndpointUnavailable("System events endpoint unavailable")
-        payload = await fetcher()
-        alarm_payload = await alarm_fetcher()
+        with runtime_read_scope(lambda: self.coordinator.runtime_active):
+            payload = await fetcher()
+            alarm_payload = await alarm_fetcher()
         if not isinstance(payload, dict) or not isinstance(alarm_payload, dict):
             raise OptionalEndpointUnavailable("System events endpoint unavailable")
         self._events, resolved_fingerprints = _parse_system_event_snapshot(

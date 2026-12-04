@@ -36,6 +36,7 @@ from .runtime_helpers import (
 )
 from .labels import battery_schedule_button_label
 from .runtime_data import EnphaseConfigEntry, get_runtime_data
+from .serial_entity_metadata import CHARGER_BUTTON_UNIQUE_SUFFIXES
 
 PARALLEL_UPDATES = 0
 
@@ -206,13 +207,7 @@ async def async_setup_entry(
                     _site_button_unique_id("battery_schedule_delete"),
                     _site_button_unique_id("battery_schedule_add"),
                 }
-                or unique_id.endswith(
-                    (
-                        "_schedule_refresh",
-                        "_schedule_save",
-                        "_schedule_delete",
-                    )
-                )
+                or unique_id.endswith(CHARGER_BUTTON_UNIQUE_SUFFIXES)
             ),
         )
 
@@ -471,6 +466,7 @@ class BatteryScheduleDeleteButton(_BatteryScheduleButton):
 
 
 class _EvseScheduleButton(EvseScheduleEditorEntity, ButtonEntity):  # type: ignore[misc]
+    _requires_live_schedule = False
     _attr_has_entity_name = True
     _attr_entity_category = EntityCategory.CONFIG
 
@@ -495,6 +491,10 @@ class _EvseScheduleButton(EvseScheduleEditorEntity, ButtonEntity):  # type: igno
             super().available
             and evse_schedule_editor_active(self._coord, self._entry)
             and self._editor is not None
+            and (
+                not self._requires_live_schedule
+                or self._coord.evse_schedule_control_available(self._sn)
+            )
         )
 
 
@@ -520,6 +520,8 @@ class EvseScheduleRefreshButton(_EvseScheduleButton):
 
 
 class EvseScheduleSaveButton(_EvseScheduleButton):
+    _requires_live_schedule = True
+
     def __init__(
         self, coord: EnphaseCoordinator, entry: EnphaseConfigEntry, sn: str
     ) -> None:
@@ -562,6 +564,8 @@ class EvseScheduleSaveButton(_EvseScheduleButton):
 
 
 class EvseScheduleDeleteButton(_EvseScheduleButton):
+    _requires_live_schedule = True
+
     def __init__(
         self, coord: EnphaseCoordinator, entry: EnphaseConfigEntry, sn: str
     ) -> None:

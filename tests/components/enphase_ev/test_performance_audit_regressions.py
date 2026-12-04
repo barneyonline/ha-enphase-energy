@@ -5,7 +5,7 @@ import json
 import subprocess
 import sys
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -122,6 +122,9 @@ def _prepare_refresh_target(
         }
     )
     coord.summary = SimpleNamespace(
+        publication_health=(True, False, True),
+        read_deadline=lambda: None,
+        observed_at=None,
         prepare_refresh=lambda **_kwargs: False,
         async_fetch=AsyncMock(
             return_value=[{"serialNumber": RANDOM_SERIAL, "displayName": "Garage EV"}]
@@ -206,6 +209,8 @@ def test_session_history_apply_updates_skips_unchanged_publish(
     coordinator_factory,
     monkeypatch,
 ) -> None:
+    from custom_components.enphase_ev.const import EVSE_SESSION_HISTORY_DAY
+
     today = datetime(2026, 2, 2, 12, tzinfo=timezone.utc)
     monkeypatch.setattr(dt_util, "now", lambda: today)
     coord = coordinator_factory(serials=["EV1", "EV2"])
@@ -213,6 +218,7 @@ def test_session_history_apply_updates_skips_unchanged_publish(
     coord.data = {
         "EV1": {
             "display_name": "Garage EV",
+            EVSE_SESSION_HISTORY_DAY: today.date().isoformat(),
             "energy_today_sessions": sessions,
             "energy_today_sessions_kwh": 1.25,
         },
@@ -221,13 +227,17 @@ def test_session_history_apply_updates_skips_unchanged_publish(
     publish = MagicMock()
     coord.session_history._publish_callback = publish  # noqa: SLF001
 
-    coord.session_history._apply_updates({"EV1": list(sessions)}, today)  # noqa: SLF001
+    coord.session_history.publish_updates(
+        {"EV1": list(sessions)}, today
+    )  # noqa: SLF001
 
     publish.assert_not_called()
 
     fresh_sessions = [{"session_id": "fresh", "energy_kwh": 2.0}]
 
-    coord.session_history._apply_updates({"EV1": fresh_sessions}, today)  # noqa: SLF001
+    coord.session_history.publish_updates(
+        {"EV1": fresh_sessions}, today
+    )  # noqa: SLF001
 
     publish.assert_called_once()
     merged = publish.call_args.args[0]
@@ -484,6 +494,9 @@ async def test_immediate_session_history_buckets_refresh_concurrently(
         }
     )
     coord.summary = SimpleNamespace(
+        publication_health=(True, False, True),
+        read_deadline=lambda: None,
+        observed_at=None,
         prepare_refresh=lambda **_kwargs: False,
         async_fetch=AsyncMock(
             return_value=[
@@ -540,7 +553,14 @@ async def test_immediate_session_history_buckets_refresh_concurrently(
 
     data = await coord._async_update_data()  # noqa: SLF001
 
+    from custom_components.enphase_ev.const import EVSE_SESSION_HISTORY_DAY
+
     assert set(started) == {RANDOM_SERIAL, "EV2"}
+    assert data[RANDOM_SERIAL][EVSE_SESSION_HISTORY_DAY] == now_local.date().isoformat()
+    assert (
+        data["EV2"][EVSE_SESSION_HISTORY_DAY]
+        == (now_local - timedelta(days=1)).date().isoformat()
+    )
     assert data[RANDOM_SERIAL]["energy_today_sessions"] == [
         {"session_id": f"fresh-{RANDOM_SERIAL}", "energy_kwh": 2.0}
     ]

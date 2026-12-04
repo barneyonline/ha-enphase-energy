@@ -15,6 +15,7 @@ from custom_components.enphase_ev.control_updates import (
     control_readback,
     control_request_status,
     current_control_value,
+    require_evse_control_status,
     tracked_control,
 )
 from custom_components.enphase_ev.control_values import (
@@ -35,6 +36,43 @@ from custom_components.enphase_ev.sensor_control_updates import (
     EnphaseDeviceUpdateStatusSensor,
 )
 from custom_components.enphase_ev.switch import GreenBatterySwitch, ChargingSwitch
+
+
+@pytest.mark.parametrize(
+    ("available", "serial"),
+    [
+        ({"runtime_active": True}, "EV-1"),
+        (
+            {
+                "runtime_active": True,
+                "evse_control_status_available_for": lambda _sn: None,
+            },
+            "EV-1",
+        ),
+        ({"evse_control_status_available_for": lambda _sn: True}, "EV-1"),
+        (
+            {
+                "runtime_active": True,
+                "evse_control_status_available_for": lambda _sn: True,
+            },
+            None,
+        ),
+    ],
+)
+def test_cached_write_requires_explicit_target_readiness(available, serial):
+    coord = SimpleNamespace(
+        cached_reload=True, evse_control_status_available=True, **available
+    )
+    with pytest.raises(ServiceValidationError) as unavailable:
+        require_evse_control_status(coord, serial)
+    assert unavailable.value.translation_key == "charger_status_unavailable"
+
+
+def test_evse_write_rejects_stopped_runtime_before_cached_reload():
+    coord = SimpleNamespace(runtime_active=False, evse_control_status_available=True)
+    with pytest.raises(ServiceValidationError) as unavailable:
+        require_evse_control_status(coord, "EV-1")
+    assert unavailable.value.translation_key == "charger_status_unavailable"
 
 
 @pytest.fixture
@@ -580,13 +618,13 @@ async def test_saved_schedule_uses_get_feedback_and_ignores_malformed_reads(
     )
     response, err = await sync._async_fetch_serial_sync("EV1")
     assert err is None
+    sync._apply_sync_serial_result("EV1", response, None)
     assert update.status == "pending"
     coord.control_updates.finish(("evse_schedule_enabled", "EV1"), update)
     assert update.status == "confirmed"
-    sync._apply_sync_serial_result("EV1", response, None)
     assert sync.get_slot("EV1", "1")["enabled"] is True
     coord.client.get_schedules.return_value = {"slots": [None]}
-    await sync._async_fetch_serial_sync("EV1")
+    sync._apply_sync_serial_result("EV1", *await sync._async_fetch_serial_sync("EV1"))
     assert (
         coord.control_updates.values[("evse_schedule_enabled", "EV1")]["slots"]["1"][
             "enabled"
@@ -1100,12 +1138,12 @@ async def test_new_schedule_confirmation_requires_its_created_id(coordinator_fac
     coord.client.get_schedules = AsyncMock(
         return_value={"slots": [dict(slot, id="old")]}
     )
-    await sync._async_fetch_serial_sync("EV1")
+    sync._apply_sync_serial_result("EV1", *await sync._async_fetch_serial_sync("EV1"))
     assert update.status == "pending"
     coord.client.get_schedules.return_value = {
         "slots": [dict(slot, id="old"), dict(slot, id="new")]
     }
-    await sync._async_fetch_serial_sync("EV1")
+    sync._apply_sync_serial_result("EV1", *await sync._async_fetch_serial_sync("EV1"))
     assert update.status == "confirmed"
 
 
@@ -2353,7 +2391,7 @@ async def test_schedule_confirmation_accepts_equivalent_wire_values(
         chargingLevelAmp="24",
     )
     coord.client.get_schedules = AsyncMock(return_value={"slots": [feedback]})
-    await sync._async_fetch_serial_sync("EV1")
+    sync._apply_sync_serial_result("EV1", *await sync._async_fetch_serial_sync("EV1"))
     assert update.status == "confirmed"
 
 
