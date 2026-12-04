@@ -1571,7 +1571,7 @@ async def test_directional_power_respects_a_late_cumulative_history(
         power_store.async_load.return_value = power_store.async_save.await_args.args[0]
         manager = new_manager()
         await refresh(700)
-        assert manager.directional_battery_power.interval is None
+        assert manager.directional_battery_power.interval.watts["grid_battery"] == 600
         await refresh(750)
         assert manager.directional_battery_power.interval.watts["grid_battery"] == 600
         return

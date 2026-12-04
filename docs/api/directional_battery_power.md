@@ -90,8 +90,12 @@ to the nearest watt, so movement below half a watt can display as 0 W.
 These checks have fixture coverage. The available
 recordings do not establish a real-world window error bound. On sites with a
 known IQ Battery, the sensors are registered when directional power is enabled.
-They show **Unknown** while waiting for the first accepted window after startup
-or re-enabling. A checkpoint failure makes them unavailable.
+After startup or re-enabling, the last accepted group is visible until a new
+window is verified or the original 30-minute source deadline expires. If there
+is no fresh saved reading, the sensors show **Unknown** while waiting for an
+accepted window. A checkpoint failure makes them unavailable.
+After upgrading from a version that saved only source counters, the first
+verified window supplies the readings for future restarts.
 
 ## Captures needed to validate accuracy
 

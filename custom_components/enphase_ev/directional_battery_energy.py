@@ -25,6 +25,8 @@ from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 
 from .const import (
+    CURRENT_POWER_STALE_AFTER_S,
+    DAILY_ENERGY_BUCKET_MINUTES,
     DIRECTIONAL_BATTERY_ENERGY_FIELDS,
     DOMAIN,
     SITE_ENERGY_DEFAULT_INTERVAL_MIN,
@@ -521,6 +523,10 @@ class DirectionalBatteryPowerReport:
     def scope(self) -> tuple[DirectionalBatterySource, int]:
         return self.source, self.bucket_count
 
+    def baseline_record(self) -> dict[str, object]:
+        """Encode the source counters used as the start of a power window."""
+        return {"reported_at": self.reported_at.isoformat(), "wh": dict(self.wh)}
+
 
 @dataclass(frozen=True, slots=True)
 class DirectionalBatteryObservation:
@@ -548,12 +554,93 @@ class DirectionalBatteryRecovery:
 
 
 @dataclass(frozen=True, slots=True)
+class DirectionalBatteryPowerReading:
+    """Four readings whose source and calculation windows agree."""
+
+    reported_at: datetime
+    window_seconds: float
+    watts: Mapping[str, int]
+
+    def as_dict(self) -> dict[str, object]:
+        return {
+            "window_seconds": self.window_seconds,
+            "watts": dict(self.watts),
+        }
+
+    @classmethod
+    def from_dict(
+        cls, raw: object, reported_at: datetime
+    ) -> DirectionalBatteryPowerReading | None:
+        if not isinstance(raw, dict):
+            return None
+        window = raw.get("window_seconds")
+        watts = raw.get("watts")
+        if (
+            not isinstance(window, (int, float))
+            or isinstance(window, bool)
+            or not SITE_ENERGY_DEFAULT_INTERVAL_MIN * 60
+            <= window
+            < CURRENT_POWER_STALE_AFTER_S
+            or not isinstance(watts, dict)
+            or watts.keys() != set(_FIELDS)
+            or any(
+                type(value) is not int or not 0 <= value <= float_info.max
+                for value in watts.values()
+            )
+        ):
+            return None
+        return cls(reported_at, window, MappingProxyType(dict(watts)))
+
+
+@dataclass(frozen=True, slots=True)
+class DirectionalBatteryPowerReadings:
+    """The interval and rolling average from one accepted report."""
+
+    interval: DirectionalBatteryPowerReading
+    average: DirectionalBatteryPowerReading
+
+    def as_dict(self) -> dict[str, object]:
+        return {
+            "reported_at": self.interval.reported_at.isoformat(),
+            "interval": self.interval.as_dict(),
+            "average": self.average.as_dict(),
+        }
+
+    @classmethod
+    def from_dict(
+        cls, raw: object, latest: datetime
+    ) -> DirectionalBatteryPowerReadings | None:
+        if not isinstance(raw, dict):
+            return None
+        reported_at = _checkpoint_time(raw.get("reported_at"))
+        if (
+            reported_at is None
+            or reported_at > latest
+            or not -SITE_ENERGY_SOURCE_FUTURE_SKEW_S
+            <= (dt_util.utcnow() - reported_at).total_seconds()
+            < CURRENT_POWER_STALE_AFTER_S
+        ):
+            return None
+        interval = DirectionalBatteryPowerReading.from_dict(
+            raw.get("interval"), reported_at
+        )
+        average = DirectionalBatteryPowerReading.from_dict(
+            raw.get("average"), reported_at
+        )
+        if interval is None or average is None:
+            return None
+        return cls(interval, average)
+
+
+@dataclass(frozen=True, slots=True)
 class _PowerCheckpoint:
     """Source identity and trusted raw readings kept across a reload."""
 
     closed_signature: str | None
     closed_signature_size: int | None
     recovery: DirectionalBatteryRecovery
+    readings: DirectionalBatteryPowerReadings | None = None
+    baseline: DirectionalBatteryPowerReport | None = None
 
     def as_dict(self) -> dict[str, object]:
         start, zone_name = self.recovery.source
@@ -566,6 +653,18 @@ class _PowerCheckpoint:
             "size": self.recovery.bucket_count,
             "closed_signature": self.closed_signature,
             "closed_signature_size": self.closed_signature_size,
+            **(
+                {
+                    "readings": self.readings.as_dict(),
+                    "baseline": (
+                        self.baseline.baseline_record()
+                        if self.baseline is not None
+                        else None
+                    ),
+                }
+                if self.readings is not None
+                else {}
+            ),
             "pairs": {
                 key: {
                     "reported_at": pair.reported_at.isoformat(),
@@ -635,18 +734,54 @@ class _PowerCheckpoint:
             if reference is None:
                 return None
             pairs[aggregate] = reference
+        recovery = DirectionalBatteryRecovery(
+            (start_date, zone_name),
+            reported_at,
+            size,
+            pairs,
+            tuple(observed_signatures),
+            cumulative_signature,
+        )
+        readings = DirectionalBatteryPowerReadings.from_dict(
+            data.get("readings"), reported_at
+        )
         return cls(
             signature,
             signature_size if signature is not None else None,
-            DirectionalBatteryRecovery(
-                (start_date, zone_name),
-                reported_at,
-                size,
-                pairs,
-                tuple(observed_signatures),
-                cumulative_signature,
-            ),
+            recovery,
+            readings,
+            _decode_power_baseline(data.get("baseline"), recovery, readings),
         )
+
+
+def _decode_power_baseline(
+    raw: object,
+    recovery: DirectionalBatteryRecovery,
+    readings: DirectionalBatteryPowerReadings | None,
+) -> DirectionalBatteryPowerReport | None:
+    if readings is None or not isinstance(raw, dict):
+        return None
+    reported_at = readings.interval.reported_at
+    wh = raw.get("wh")
+    if (
+        _checkpoint_time(raw.get("reported_at")) != reported_at
+        or not isinstance(wh, dict)
+        or wh.keys() != {*_FIELDS, *_AGGREGATE_PAIRS}
+        or any(
+            not isinstance(value, (int, float))
+            or isinstance(value, bool)
+            or not 0 <= value <= float_info.max
+            for value in wh.values()
+        )
+    ):
+        return None
+    return DirectionalBatteryPowerReport(
+        recovery.source,
+        reported_at,
+        recovery.bucket_count,
+        MappingProxyType(dict(wh)),
+        {},
+    )
 
 
 def _checkpoint_time(raw: object) -> datetime | None:
@@ -878,6 +1013,7 @@ class DirectionalBatteryEnergy:
         self._saved_power_checkpoint: _PowerCheckpoint | None = None
         self._power_checkpoint_needs_migration = False
         self._power_recovery_at_load: DirectionalBatteryRecovery | None = None
+        self._power_readings_at_load: DirectionalBatteryPowerReadings | None = None
         self._power_source_history: _BatteryHistory | None = None
         self._pending_power_source_history: _BatteryHistory | None = None
         self._load_warning_logged = False
@@ -1023,7 +1159,14 @@ class DirectionalBatteryEnergy:
         self._saved_power_checkpoint = checkpoint
         if checkpoint is not None:
             self._power_recovery_at_load = checkpoint.recovery
+            self._power_readings_at_load = checkpoint.readings
         self._power_loaded = True
+
+    def take_restored_power_readings(self) -> DirectionalBatteryPowerReadings | None:
+        """Consume the last accepted readings once after loading the checkpoint."""
+        readings = self._power_readings_at_load
+        self._power_readings_at_load = None
+        return readings
 
     async def _decode_power_checkpoint(self, saved: object) -> _PowerCheckpoint | None:
         checkpoint = _PowerCheckpoint.from_dict(saved)
@@ -1126,15 +1269,25 @@ class DirectionalBatteryEnergy:
             "Unable to restore unpublished directional battery energy history"
         )
 
-    async def async_save_power(self, recovery: DirectionalBatteryRecovery) -> bool:
+    async def async_save_power(
+        self,
+        recovery: DirectionalBatteryRecovery,
+        *,
+        keep_saved_baseline: bool = False,
+    ) -> bool:
         """Persist the power checkpoint before publishing a window."""
         if self._power_store is None:
             return True
         async with self._power_checkpoint_lock:
-            return await self._async_save_power(self._power_store, recovery)
+            return await self._async_save_power(
+                self._power_store, recovery, keep_saved_baseline
+            )
 
     async def _async_save_power(
-        self, store: Store[dict[str, object]], recovery: DirectionalBatteryRecovery
+        self,
+        store: Store[dict[str, object]],
+        recovery: DirectionalBatteryRecovery,
+        keep_saved_baseline: bool,
     ) -> bool:
         previous = self._saved_power_checkpoint
         prior_recovery = (
@@ -1173,7 +1326,19 @@ class DirectionalBatteryEnergy:
         ):
             signature = previous.closed_signature
             signature_size = previous.closed_signature_size
-        checkpoint = _PowerCheckpoint(signature, signature_size, recovery)
+        checkpoint = _PowerCheckpoint(
+            signature,
+            signature_size,
+            recovery,
+            previous.readings if previous is not None else None,
+            (
+                previous.baseline
+                if keep_saved_baseline
+                and prior_recovery is not None
+                and previous is not None
+                else None
+            ),
+        )
         if checkpoint != previous or self._power_checkpoint_needs_migration:
             try:
                 await store.async_save(checkpoint.as_dict())
@@ -1183,6 +1348,30 @@ class DirectionalBatteryEnergy:
             self._saved_power_checkpoint = checkpoint
             self._power_checkpoint_needs_migration = False
         return await self._async_remove_embedded_checkpoint()
+
+    async def async_save_published_power(
+        self,
+        readings: DirectionalBatteryPowerReadings,
+        baseline: DirectionalBatteryPowerReport | None,
+    ) -> None:
+        """Save display values only after the runtime has published them."""
+        store = self._power_store
+        if store is None:
+            return
+        async with self._power_checkpoint_lock:
+            checkpoint = self._saved_power_checkpoint
+            assert checkpoint is not None
+            if checkpoint.readings == readings:
+                return
+            updated = replace(checkpoint, readings=readings, baseline=baseline)
+            try:
+                await store.async_save(updated.as_dict())
+            except (HomeAssistantError, OSError):
+                _LOGGER.warning(
+                    "Unable to save published directional battery power readings"
+                )
+                return
+            self._saved_power_checkpoint = updated
 
     async def _async_remove_embedded_checkpoint(self) -> bool:
         record = self._stored_history_record
@@ -1383,6 +1572,71 @@ class DirectionalBatteryEnergy:
         ):
             saved = None
         return _startup_recovery(recovery, saved)
+
+    def power_restart_baseline(self) -> DirectionalBatteryPowerReport | None:
+        """Return saved calculation inputs after checking the cumulative floor."""
+        checkpoint = self._saved_power_checkpoint
+        if checkpoint is None or checkpoint.baseline is None or not self._loaded:
+            return None
+        saved = self._saved_history
+        if saved is not None:
+            recovery = checkpoint.recovery
+            if saved.reported_at > recovery.reported_at:
+                return None
+            if (saved.source, saved.size) == (recovery.source, recovery.bucket_count):
+                if saved.untrusted_power_pairs or not power_observed_cumulative(
+                    recovery, _legacy_recovery(saved)
+                ):
+                    return None
+            elif saved.reported_at == recovery.reported_at:
+                return None
+        return checkpoint.baseline
+
+    def power_report_matches_checkpoint(
+        self, payload: dict[str, object], reported_at: datetime
+    ) -> bool:
+        """Distinguish an exact startup replay from a same-clock correction."""
+        checkpoint = self._saved_power_checkpoint
+        if checkpoint is None or checkpoint.baseline is None:
+            return False
+        recovery = checkpoint.recovery
+        start, zone = recovery.source
+        if (
+            reported_at != recovery.reported_at
+            or self.daily_report_start(payload) != start
+            or self._zone_name != zone
+        ):
+            return False
+        result = self._evaluate(payload, start, reported_at, None, for_power=True)
+        if result is None:
+            return False
+        history, _ = result
+        if (
+            history.size != recovery.bucket_count
+            or history.size != checkpoint.closed_signature_size
+            or _closed_signature(history.closed_buckets, history.size)
+            != checkpoint.closed_signature
+        ):
+            return False
+        return history.latest_power_wh == {
+            field: value
+            for pair in recovery.pairs.values()
+            for field, value in pair.wh.items()
+        }
+
+    def daily_report_start(self, payload: dict[str, object]) -> date | None:
+        """Identify supported daily reports for both live and replay validation."""
+        raw_start = payload.get("start_date")
+        interval = payload.get(
+            "interval_minutes", payload.get("interval", DAILY_ENERGY_BUCKET_MINUTES)
+        )
+        if (
+            payload.get("update_pending")
+            or self._coerce_bucket(interval) != DAILY_ENERGY_BUCKET_MINUTES
+            or not isinstance(raw_start, str)
+        ):
+            return None
+        return cast(date | None, dt_util.parse_date(raw_start))
 
     def power_startup_for_rejected_report(self) -> DirectionalBatteryRecovery | None:
         """Retain the site clock on the last trusted source checkpoint."""
