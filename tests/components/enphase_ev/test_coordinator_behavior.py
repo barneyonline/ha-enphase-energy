@@ -5194,6 +5194,40 @@ async def test_directional_battery_warmup_does_not_publish_after_retirement(
 
 
 @pytest.mark.asyncio
+async def test_retirement_while_warmup_awaits_power_skips_checkpoint_retry(
+    coordinator_factory, monkeypatch
+) -> None:
+    from custom_components.enphase_ev.directional_battery_power import (
+        DirectionalBatteryPower,
+    )
+
+    coord = coordinator_factory()
+    runner = coord.refresh_runner
+    coord.energy.directional_battery_power = DirectionalBatteryPower(300)
+    run_plan = AsyncMock()
+    retry_due = Mock(return_value=True)
+
+    async def retire_during_power_refresh():
+        coord.mark_runtime_stopped()
+
+    async def start_power():
+        coord._startup_power_task = asyncio.create_task(retire_during_power_refresh())
+
+    monkeypatch.setattr(coord, "directional_battery_power_supported", lambda: False)
+    monkeypatch.setattr(
+        coord.energy, "directional_battery_context_refresh_due", retry_due
+    )
+    monkeypatch.setattr(runner, "async_start_startup_power", start_power)
+    monkeypatch.setattr(runner, "async_run_refresh_plan", run_plan)
+
+    await runner.async_startup_warmup_runner()
+
+    assert run_plan.await_args_list[0].kwargs["plan"].stages[0].stage_key == "discovery"
+    assert not coord.runtime_active
+    retry_due.assert_not_called()
+
+
+@pytest.mark.asyncio
 async def test_startup_warmup_publishes_vpp_only_state(coordinator_factory) -> None:
     coord = coordinator_factory(data={})
     coord.data = {}
@@ -7835,7 +7869,7 @@ async def test_directional_publication_waits_for_initial_coordinator_data(
     coord = coordinator_factory()
     coord.data = None
     revisions = dict(coord._runtime_publication_revisions)
-    coord._publish_directional_battery_energy()
+    coord._publish_directional_battery_state("directional_battery_energy")
     assert coord.data is None
     assert coord._runtime_publication_revisions == revisions
 

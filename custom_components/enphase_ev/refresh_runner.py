@@ -385,12 +385,26 @@ class RefreshRunner:
         if coordinator.storm_guard_state != previous:
             coordinator.publish_runtime_state_update("storm_guard")
 
+    async def async_refresh_battery_discovery_for_warmup(
+        self, refresh: Callable[[], Awaitable[None]]
+    ) -> None:
+        """Publish newly confirmed IQ Battery support during discovery."""
+        coordinator = self._coordinator
+        awaiting_discovery = (
+            coordinator.directional_battery_power_snapshot is not None
+            and not coordinator.directional_battery_power_supported()
+        )
+        await refresh()
+        if awaiting_discovery and coordinator.directional_battery_power_supported():
+            coordinator._publish_directional_battery_state("directional_battery_power")
+
     async def _async_startup_power_runner_impl(self) -> None:
         coordinator = self._coordinator
         timings: dict[str, float] = {}
         plan = (
             STARTUP_POWER_PLAN
             if coordinator._evse_status_refresh_enabled()
+            or coordinator.directional_battery_power_snapshot is not None
             else STARTUP_CURRENT_POWER_PLAN
         )
         with request_metrics_scope("startup_power") as request_metrics:
@@ -438,8 +452,7 @@ class RefreshRunner:
             warmup_data.clear()
             warmup_data.update(deepcopy(merged))
 
-        try:
-            await self.async_start_startup_power()
+        async def finish_startup_power() -> None:
             power_task = getattr(coordinator, "_startup_power_task", None)
             if power_task is not None:
                 try:
@@ -458,6 +471,17 @@ class RefreshRunner:
             )
             if warmup_data or self._warmup_site_state_available():
                 publish_stage()
+
+        try:
+            await self.async_start_startup_power()
+            discover_battery_before_waiting = (
+                coordinator.directional_battery_power_snapshot is not None
+                and not coordinator.directional_battery_power_supported()
+            )
+            if not discover_battery_before_waiting:
+                await finish_startup_power()
+            if not coordinator.runtime_active:
+                return
             plan = warmup_plan(warmup_data, owner=coordinator)
             for stage in plan.stages:
                 await self.async_run_refresh_plan(
@@ -468,6 +492,10 @@ class RefreshRunner:
                     return
                 if warmup_data or self._warmup_site_state_available():
                     publish_stage()
+            if discover_battery_before_waiting:
+                await finish_startup_power()
+            if not coordinator.runtime_active:
+                return
             context_refresh_due = getattr(
                 getattr(coordinator, "energy", None),
                 "directional_battery_context_refresh_due",

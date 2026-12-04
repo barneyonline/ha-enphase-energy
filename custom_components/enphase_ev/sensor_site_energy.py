@@ -2817,7 +2817,7 @@ class EnphaseDirectionalBatteryPowerSensor(_SiteBaseEntity):
 
     def _reading(self) -> DirectionalBatteryPowerReading | None:
         snapshot = self._coord.directional_battery_power_snapshot
-        if snapshot is None:
+        if snapshot is None or snapshot.checkpoint_blocked:
             return None
         return snapshot.average if self._averaging_enabled else snapshot.interval
 
@@ -2829,8 +2829,14 @@ class EnphaseDirectionalBatteryPowerSensor(_SiteBaseEntity):
 
     @property
     def available(self) -> bool:
+        snapshot = self._coord.directional_battery_power_snapshot
+        waiting = (
+            snapshot is not None
+            and not snapshot.qualified
+            and not snapshot.checkpoint_blocked
+        )
         return (
-            self._reading() is not None
+            (waiting or self._reading() is not None)
             and site_battery_device_available(self._coord)
             and super().available
         )

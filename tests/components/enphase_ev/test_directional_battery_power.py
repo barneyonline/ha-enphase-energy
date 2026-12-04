@@ -7,12 +7,15 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from homeassistant.helpers.storage import Store
 
 from custom_components.enphase_ev import coordinator as coord_mod
 from custom_components.enphase_ev import energy as energy_mod
 from custom_components.enphase_ev.directional_battery_energy import (
+    DirectionalBatteryEnergy,
     DirectionalBatteryPairReference,
     DirectionalBatteryRecovery,
+    directional_battery_store,
 )
 from custom_components.enphase_ev.directional_battery_power import (
     DIRECTIONAL_BATTERY_POWER_FIELDS,
@@ -136,6 +139,76 @@ def test_entity_starts_without_value_or_source_attributes(coordinator_factory):
     assert not entity.available
     assert entity.native_value is None
     assert entity.extra_state_attributes == {}
+
+
+async def test_replacement_runtime_waits_for_retired_checkpoint_write(
+    hass, monkeypatch, replay
+):
+    first_store = directional_battery_store(hass, "checkpoint-test", for_power=True)
+    next_store = directional_battery_store(hass, "checkpoint-test", for_power=True)
+    first, replacement = (
+        DirectionalBatteryEnergy(float, None, enabled=True, power_store=store)
+        for store in (first_store, next_store)
+    )
+    write_started = asyncio.Event()
+    release_write = asyncio.Event()
+    replacement_reading = asyncio.Event()
+    write = Store._async_write_data
+    load = next_store.async_load
+
+    async def hold_marker(target, data):
+        if target is first_store:
+            write_started.set()
+            await release_write.wait()
+        await write(target, data)
+
+    async def observe_replacement_read():
+        replacement_reading.set()
+        return await load()
+
+    monkeypatch.setattr(Store, "_async_write_data", hold_marker)
+    monkeypatch.setattr(next_store, "async_load", observe_replacement_read)
+    first_task = asyncio.create_task(first.async_load(prepare_power_registration=True))
+    await asyncio.wait_for(write_started.wait(), timeout=5)
+    first_task.cancel()
+    replacement_task = asyncio.create_task(
+        replacement.async_load(prepare_power_registration=True)
+    )
+    try:
+        await asyncio.sleep(0)
+        assert not replacement_reading.is_set()
+    finally:
+        release_write.set()
+        with pytest.raises(asyncio.CancelledError):
+            await first_task
+        await replacement_task
+
+    assert replacement.power_registration_ready
+    replay(0)
+    power = replay(300, grid=1050)
+    checkpoint = power.recovery_checkpoint(_START + timedelta(minutes=5))
+    assert await replacement.async_save_power(checkpoint)
+    record = await next_store.async_load()
+    assert record["pairs"]["charge"]["wh"]["grid_battery"] == 1050
+
+
+async def test_superseded_power_checkpoint_load_skips_cloud_request(
+    coordinator_factory, monkeypatch
+):
+    monkeypatch.setattr(coord_mod, "DEFAULT_DIRECTIONAL_BATTERY_POWER_ENABLED", True)
+    read = AsyncMock()
+    manager = coordinator_factory(client=SimpleNamespace(lifetime_energy=read)).energy
+
+    async def load_superseded_checkpoint(**_kwargs):
+        manager._invalidate_site_energy_cache()
+
+    monkeypatch.setattr(
+        manager._directional_battery, "async_load", load_superseded_checkpoint
+    )
+    await manager._async_refresh_site_energy(force=True)
+
+    read.assert_not_awaited()
+    assert manager.site_energy_fetch_diagnostics["last_outcome"] == "superseded"
 
 
 def test_replay_recorded_partial_day_window(replay):
@@ -329,13 +402,14 @@ async def test_power_publication_waits_for_storage_ack(
     power = manager.directional_battery_power
     saving = asyncio.Event()
     finish_save = asyncio.Event()
+    storage_recovered = False
 
     async def save_history(*_checkpoint):
         if now == _START:
             return True
         saving.set()
         await finish_save.wait()
-        return save_result != "failure"
+        return save_result != "failure" or storage_recovered
 
     monkeypatch.setattr(
         manager._directional_battery,
@@ -381,6 +455,21 @@ async def test_power_publication_waits_for_storage_ack(
     else:
         assert power.interval is power.average is None
         assert not power.qualified
+    if save_result == "failure":
+        assert power.snapshot.checkpoint_blocked
+        saving.clear()
+        finish_save.clear()
+        storage_recovered = True
+        now += timedelta(minutes=5)
+        read.return_value = payload(1100)
+        refresh = asyncio.create_task(manager._async_refresh_site_energy(force=True))
+        try:
+            await asyncio.wait_for(saving.wait(), timeout=5)
+            assert power.snapshot.checkpoint_blocked
+        finally:
+            finish_save.set()
+            await refresh
+        assert not power.snapshot.checkpoint_blocked
 
 
 def test_smoothing_uses_elapsed_time_and_interpolates_left_edge(replay):
