@@ -196,6 +196,64 @@ async def test_busy_task_pauses_existing_guided_recovery_without_losing_dismissa
     )
 
 
+@pytest.mark.parametrize("existing_issue", ["none", "visible", "dismissed"])
+async def test_active_storm_alert_suppresses_profile_mismatch_and_restarts_dwell(
+    mismatch_repair, hass, existing_issue
+):
+    coord, clock, _manager = mismatch_repair
+    runtime = coord.battery_runtime
+    mismatch = runtime.profile_mismatch
+    registry = ir.async_get(hass)
+    if existing_issue == "none":
+        mismatch.reset()
+    elif existing_issue == "dismissed":
+        ir.async_ignore_issue(hass, DOMAIN, mismatch.issue_id, True)
+    issue = registry.async_get_issue(DOMAIN, mismatch.issue_id)
+    dismissed_version = issue.dismissed_version if issue else None
+    old_identity = mismatch.identity
+
+    async def refresh():
+        await runtime.async_refresh_storm_alert(force=True)
+        await runtime.async_refresh_storm_guard_profile(force=True)
+        await runtime.async_refresh_battery_status(force=True)
+        coord.diagnostics.sync_battery_profile_pending_issue()
+
+    def assert_suppressed():
+        issue = registry.async_get_issue(DOMAIN, mismatch.issue_id)
+        if existing_issue == "dismissed":
+            assert issue is not None
+            assert issue.dismissed_version == dismissed_version
+        else:
+            assert issue is None
+
+    coord.client.storm_guard_alert.return_value = {
+        "stormAlerts": [{"id": "alert-a", "status": "active"}]
+    }
+    await refresh()
+    clock[0] += 601
+    await refresh()
+    assert coord.storm_alert_active is True
+    assert mismatch.configured == "backup_only"
+    assert mismatch.live == "self-consumption"
+    assert_suppressed()
+    assert mismatch.identity is None
+
+    coord.client.storm_guard_alert.return_value = {"stormAlerts": []}
+    await refresh()
+    assert coord.storm_alert_active is False
+    assert_suppressed()
+    clock[0] += 599
+    await refresh()
+    assert_suppressed()
+    clock[0] += 1
+    await refresh()
+    issue = registry.async_get_issue(DOMAIN, mismatch.issue_id)
+    assert issue is not None
+    assert issue.data["identity"] != old_identity
+    assert issue.dismissed_version == dismissed_version
+    coord.client.set_battery_profile.assert_not_awaited()
+
+
 async def test_persistent_mismatch_has_fresh_scoped_context_and_check(
     mismatch_repair, hass
 ):
@@ -270,16 +328,25 @@ async def test_failed_fresh_read_prevents_retry(mismatch_repair, family):
     coord.client.set_battery_profile.assert_not_awaited()
 
 
-@pytest.mark.parametrize("alerts", [{"stormAlerts": [{"status": "active"}]}, {}])
-async def test_active_or_unknown_alert_blocks_retry(mismatch_repair, alerts):
+@pytest.mark.parametrize("alert_active", [True, None], ids=["active", "unknown"])
+async def test_active_or_unknown_alert_blocks_retry(mismatch_repair, alert_active):
     coord, clock, manager = mismatch_repair
-    coord.client.storm_guard_alert.return_value = alerts
+    coord.client.storm_guard_alert.return_value = (
+        {"stormAlerts": [{"status": "active"}]} if alert_active else {}
+    )
     result = await start_repair(coord, manager)
     result = await manager.async_configure(
         result["flow_id"], {"next_step_id": "retry_profile"}
     )
     result = await manager.async_configure(result["flow_id"], {})
-    assert result["errors"] == {"base": "cannot_retry"}
+    mismatch = coord.battery_runtime.profile_mismatch
+    issue = ir.async_get(coord.hass).async_get_issue(DOMAIN, mismatch.issue_id)
+    if alert_active:
+        assert result["type"] == FlowResultType.CREATE_ENTRY
+        assert issue is None
+    else:
+        assert result["errors"] == {"base": "cannot_retry"}
+        assert issue is not None
     coord.client.set_battery_profile.assert_not_awaited()
 
 
@@ -484,7 +551,9 @@ async def test_unloaded_repair_entry_cannot_write(mismatch_repair, hass):
     coord.client.set_battery_profile.assert_not_awaited()
 
 
-@pytest.mark.parametrize("change", ["reserve", "alert", "unload", "reload"])
+@pytest.mark.parametrize(
+    "change", ["reserve", "alert", "unknown_alert", "unload", "reload"]
+)
 async def test_permission_read_revalidates_displayed_settings_and_entry(
     mismatch_repair, change
 ):
@@ -499,6 +568,8 @@ async def test_permission_read_revalidates_displayed_settings_and_entry(
             coord.battery_runtime.remember_battery_reserve("self-consumption", 25)
         elif change == "alert":
             coord._storm_alert_active = True
+        elif change == "unknown_alert":
+            coord._storm_alert_active = None
         elif change == "unload":
             coord.config_entry._async_set_state(
                 coord.hass, ConfigEntryState.NOT_LOADED, None
@@ -516,8 +587,10 @@ async def test_permission_read_revalidates_displayed_settings_and_entry(
         side_effect=change_permission
     )
     result = await manager.async_configure(result["flow_id"], {})
-    if change in {"reserve", "alert"}:
+    if change in {"reserve", "unknown_alert"}:
         assert result["errors"] == {"base": "cannot_retry"}
+    elif change == "alert":
+        assert result["type"] == FlowResultType.CREATE_ENTRY
     else:
         assert result["type"] == FlowResultType.ABORT
     coord.client.set_battery_profile.assert_not_awaited()
@@ -539,18 +612,28 @@ async def test_reserve_changed_by_fresh_check_requires_new_confirmation(
     coord.client.set_battery_profile.assert_not_awaited()
 
 
-async def test_runtime_retry_rejects_unsupported_profile(mismatch_repair):
+@pytest.mark.parametrize(
+    ("alert_active", "profile", "translation_key"),
+    [
+        (None, "self-consumption", "control_change_pending"),
+        (False, "unsupported", "battery_profile_unsupported"),
+    ],
+)
+async def test_runtime_retry_requires_clear_alert_and_supported_profile(
+    mismatch_repair, alert_active, profile, translation_key
+):
     from homeassistant.exceptions import ServiceValidationError
 
     coord, clock, manager = mismatch_repair
-    coord._storm_alert_active = False
-    with pytest.raises(ServiceValidationError):
+    coord._storm_alert_active = alert_active
+    with pytest.raises(ServiceValidationError) as exc_info:
         await coord.battery_runtime.async_retry_mismatched_profile(
-            profile_key="unsupported",
+            profile_key=profile,
             reserve=5,
             sub_type=None,
             identity=coord.battery_runtime.profile_mismatch.identity,
         )
+    assert exc_info.value.translation_key == translation_key
     coord.client.set_battery_profile.assert_not_awaited()
 
 
