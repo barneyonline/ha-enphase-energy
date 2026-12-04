@@ -54,6 +54,7 @@ from .common import (
     check_enlighten_read_admission,
     check_enlighten_read_current,
     check_guarded_read_response,
+    evse_write_authorizer,
     guarded_read_allows_reauth,
     has_guarded_read_scope,
 )
@@ -251,6 +252,8 @@ async def _json(
         endpoint = URL(url).path
     except Exception:  # noqa: BLE001 - defensive URL parsing
         endpoint = ""
+    if on_dispatch is None:
+        on_dispatch = evse_write_authorizer(method, endpoint)
     while True:
         base_headers = dict(self._h)
         if callable(extra_headers):

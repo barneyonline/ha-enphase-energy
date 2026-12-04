@@ -68,29 +68,56 @@ the authoritative status refresh. Config-entry setup blocks on that refresh befo
 forwarding platforms, with degraded setup permitted for charger-status HTTP 5xx
 failures as described under [charger-status recovery](#charger-status-recovery).
 Translation and integration-version priming run concurrently with that work.
-Optional endpoint families then warm up in feature-aware stages, publishing after
-each stage. Charger Status and Electrical Phase publish when the charger summary
-returns. Storm Guard publishes when the battery settings or profile provides its
-state. Startup publications preserve core poll health and scheduling. Schedule
-sync and other long-running work start in the background.
+After platform forwarding, charger summary and timeseries can run alongside
+power acquisition and battery discovery. Current power and site energy run
+concurrently within the same startup deadline and publish as their reads finish.
+Startup charger Summary, charger timeseries, and battery settings and status can
+use the request slot reserved from optional reads. The overall cloud request
+limit still applies.
+Device inventory reconciles in dependency order. Battery charge, Charger Status,
+Electrical Phase, and Storm Guard publish when their respective reads arrive.
+Charger settings publish after each feature read for each charger, and heat-pump
+state publishes when its warmup changes the integration state.
+Startup history follows entity-facing warmup, and poll history runs after the
+poll's topology batch publishes. After a degraded cold start, the first
+authoritative charger status publishes before optional poll work. Accepted
+Summary readings for retained chargers stay available while enrichment resumes.
+Battery status and completed discovery can publish during an overlapping poll.
 
 Config-entry update handling distinguishes live-applicable options from topology
 changes. Polling, timeout, history, voltage, scheduler, pricing, and notification
 options are applied to the existing coordinator and published without unloading
-entities. Changes that alter platform topology still reload the config entry, but
-`reload_snapshot.py` transfers detached discovery metadata and charger data so
-platforms can recreate entities promptly. Setup constructs a new coordinator and
-private session. The previous lifecycle cancels its tasks and shuts down.
-New option and device selections are applied before restored data is published,
-followed by a background refresh. Cold setup normally runs an authoritative
-first refresh. Isolated charger-status server failures allow degraded setup.
+entities. Topology changes and manual reload can transfer detached discovery
+metadata and charger data after a clean unload of the same site and credentials.
+Only the Core task that held the setup lock during unload can consume the
+handoff. Setup rechecks the site and credentials after startup imports, then
+applies new options and selections to a fresh coordinator and private sessions.
+If applying the handoff fails, setup releases that coordinator and runs the
+normal first refresh with a fresh runtime. Firmware checks run in the background
+when cached entities are forwarded.
+Cached charger telemetry, including Last Reported timestamps, keeps the expiry
+of its own source. Charger Status can remain available from Summary while core
+status attributes expire. Charger timeseries and secondary settings can resume
+when a delayed core refresh first confirms chargers. Later reads reacquire
+connectivity details and session history. Charger controls wait for live
+status for the target charger and any required feature readback. While charger
+amp support is unknown, a start request can use the charger's own current limit.
+Requests for a specific amperage wait for live amp capability. The first
+authoritative core refresh runs in the background after Home Assistant marks the
+new entry loaded. Cold setup requires
+the first refresh except for isolated charger-status server failures.
+Topology comparison tracks discoverable battery identities, roster confirmation,
+and inverter inventory readiness. A cached reload can recreate known battery
+entities while waiting for live status.
+A partial battery status response can publish site-reported charge and add
+sensors for batteries it observes. Omitted batteries retain identity metadata.
+Storage entities can be pruned after the
+included and excluded counts confirm a complete roster, or when inventory,
+site settings, or the entry selection rules out the battery device type.
 Site-only startup reads lifetime energy in the background when directional power
-is enabled.
-Battery status and inverter inventory readiness also participate in topology
-comparison. Restored discovery metadata preserves device identities without
-restoring authoritative endpoint payloads. The first successful refresh must
-notify entity discovery even when those identities have not changed, so
-per-device battery and enabled inverter sensors are created after a reload.
+is enabled. The four directional Battery Power sensors register as soon as IQ
+Battery support and the local checkpoint are ready. They can show Unknown while
+the first cloud reading is pending.
 
 When the configured charger selection is unchanged, reload handoff preserves the
 previous discovered serial list (including an empty list) and drops telemetry for
@@ -200,14 +227,13 @@ array panel-rating reads use the private cookie-header session so shared-session
 cookies cannot override the current saved credentials.
 
 `registry_migrations.py` owns versioned migrations and `registry_sync.py` owns
-ongoing reconciliation. Device and entity registry cleanup is intentionally conservative. Startup migrations
-run once per migration version, while normal reconciliation runs only when the
-coordinator reports a topology change—not for ordinary telemetry updates. Metadata
-listeners compare compact charger and cached type-device signatures independently
-of topology so firmware/model changes update device records. Unchanged metadata
-does not run registry reconciliation or cleanup. Cleanup
-still waits for inventory readiness so transient cloud discovery failures do not
-remove user-customized entities.
+ongoing reconciliation. Startup migrations run once per migration version.
+Metadata listeners compare compact charger and cached type-device signatures
+independently of topology so firmware and model changes update device records.
+Managed charger entities and their empty devices can retire as soon as the
+charger roster is authoritative after reload. Other families wait for their own
+inventory confirmation. A failed charger cleanup retries on a subsequent
+coordinator publication with renewed ownership and membership checks.
 
 ## Coordinator And Refresh Flow
 
@@ -311,10 +337,18 @@ that refresh. Failed and cancelled refresh attempts are retained in the same
 bounded history. Request-layer queue, network, and parsing totals are included
 when the HTTP boundary supplies them.
 
-Startup diagnostics separately expose config-entry phase durations and elapsed
-milestones for core readiness, entity forwarding, power readiness, setup completion,
-and warmup completion. Keep optional network work out of the config-entry critical
-path unless Home Assistant cannot safely create the integration without it.
+Startup diagnostics expose setup import, platform forwarding, activity setup, and
+cached-reload teardown times alongside the core, power, and warmup milestones.
+Deferred charger warmup reports its own stage and cloud request timings.
+Entity readiness tracks first state writes, usable states, and accepted live
+publication for site consumption power, battery charge, and charger status and
+power. Diagnostics count representatives that wrote a state during observation
+and report milestone counts and elapsed-time ranges by family. The observer is
+bounded and removes each state
+subscription after that entity's first usable live write. Once warmup finishes
+and the watched entities are ready, the observer releases its registry
+subscription. Cached values can make an entity usable before the first live
+measurement.
 
 ### EV charger gateway connectivity diagnostic
 
@@ -721,8 +755,12 @@ Entity platforms under `sensor.py`, `binary_sensor.py`, `button.py`, `number.py`
 
 1. Add site-level entities that are supported by selected inventory types and permissions.
 2. Add charger or device entities for discovered serials/type members.
-3. Wait for inventory readiness before pruning managed entity registry entries.
+3. Wait for authoritative inventory for that device family before pruning managed entity registry entries.
 4. Use optimistic coordinator caches only when Enphase writes are known to settle asynchronously.
+
+IQ Energy Router pruning requires an explicit gateway roster from HEMS or the legacy
+Dashboard inventory. Authentication backoff and incomplete router records preserve
+existing registry entries.
 
 Per-charger Storm Guard switches track discovery independently from charging
 switches, so delayed battery capabilities or write access can create them on a
@@ -1326,14 +1364,21 @@ status and the next retry timestamp, including before any power entities exist.
 
 `EvseStatusHealth` isolates HTTP 5xx responses from the EV charger status endpoint.
 The site refresh pipeline continues during its cooldown, including on cold setup,
-while charger entities remain unavailable. Cached charger payloads preserve device
-metadata; they are neither reparsed nor used to confirm pending commands. Serial
+while entities that depend on charger status remain unavailable. Cached charger
+payloads preserve device metadata without confirming pending commands. Serial
 selection and charger caches are preserved until authoritative inventory returns.
-Tracked charger writes reject unavailable status; an explicit Stop action remains
-allowed and still requires fresh readback for confirmation.
-Recovery keeps cached charger entities and writes unavailable until fresh status
-has been normalized and all awaited recovery work is complete. Background state
-publications cannot restore availability using the previous cached payload.
+Tracked charger writes reject unavailable status. An explicit Stop action
+remains available during normal polling outages and requires fresh readback for
+confirmation. After a cached reload, Stop also needs an unexpired status
+observation for the target charger. Every cached charger write checks the
+per-charger deadline again before dispatch. Amperage bounds and scheduler settings retain their
+own confirmation deadlines. A failed schedule read leaves the slots visible and
+withdraws write access until the next valid read.
+Status-dependent availability and charger writes resume after fresh status has
+been normalized and awaited recovery work finishes. During a cached reload,
+Charger Status, Electrical Phase and Charger Power can publish independently
+verified values until their original source deadline, even when the core
+status request fails.
 
 Retries start at approximately one minute and grow to a maximum locally chosen
 wait of ten minutes, with jitter. A longer provider `Retry-After` takes precedence.

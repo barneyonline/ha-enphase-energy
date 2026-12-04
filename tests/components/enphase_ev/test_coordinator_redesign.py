@@ -353,6 +353,10 @@ class _RefreshOwner:
             client=SimpleNamespace(hems_site_supported=True),
         )
         self.refresh_runner = SimpleNamespace(
+            async_refresh_current_power_for_warmup=self._async_refresh_current_power_consumption,
+            async_refresh_battery_site_settings_for_warmup=self._async_refresh_battery_site_settings,
+            async_refresh_battery_status_for_warmup=self.battery_runtime.async_refresh_battery_status,
+            async_refresh_warmup_topology=lambda refresh: refresh(),
             async_refresh_evse_summary_for_warmup=self.async_refresh_evse_summary_for_warmup,
             async_refresh_site_energy_for_warmup=self.async_refresh_site_energy_for_warmup,
             async_refresh_evse_timeseries_for_warmup=self.async_refresh_evse_timeseries_for_warmup,
@@ -448,28 +452,13 @@ class _RefreshOwner:
         self.calls.append("warmup_summary")
         return "warmup-summary"
 
-    def async_refresh_evse_timeseries_for_warmup(
-        self,
-        *,
-        working_data: dict[str, dict[str, object]],
-    ) -> str:
-        self.calls.append(f"warmup_evse_timeseries:{sorted(working_data)}")
+    def async_refresh_evse_timeseries_for_warmup(self) -> str:
         return "warmup-evse-timeseries"
 
-    def async_refresh_session_state_for_warmup(
-        self,
-        *,
-        working_data: dict[str, dict[str, object]],
-    ) -> str:
-        self.calls.append(f"warmup_sessions:{sorted(working_data)}")
+    def async_refresh_session_state_for_warmup(self) -> str:
         return "warmup-sessions"
 
-    def async_refresh_secondary_evse_state_for_warmup(
-        self,
-        *,
-        working_data: dict[str, dict[str, object]],
-    ) -> str:
-        self.calls.append(f"warmup_secondary:{sorted(working_data)}")
+    def async_refresh_secondary_evse_state_for_warmup(self) -> str:
         return "warmup-secondary"
 
 
@@ -483,7 +472,6 @@ def test_followup_refresh_stage_binds_zero_arg_calls() -> None:
         "system_events_s",
         "vpp_s",
         "battery_site_settings_s",
-        "battery_backup_history_s",
         "battery_settings_s",
         "battery_schedules_s",
         "storm_guard_s",
@@ -507,42 +495,49 @@ def test_followup_refresh_stage_binds_zero_arg_calls() -> None:
     assert bound.parallel_calls[3][3] == "battery_site_settings"
     assert bound.ordered_calls[-1][3] == "inventory_topology"
     assert owner.calls == ["vpp", "battery_site_settings", "hems_devices"]
+    history = bind_refresh_stage(owner, FOLLOWUP_PLAN.stages[-1])
+    assert [call[0] for call in history.parallel_calls] == ["battery_backup_history_s"]
+    assert not history.defer_topology
 
 
 def test_refresh_plans_bind_dynamic_followup_and_warmup_calls() -> None:
     owner = _RefreshOwner()
-    working_data = {"SERIAL-1": {"ok": True}}
+    owner.data = {"SERIAL-1": {}}
 
     bound_startup_power = bind_refresh_plan(owner, STARTUP_POWER_PLAN)
-    assert [stage.stage_key for stage in bound_startup_power.stages] == ["power"]
-    assert bound_startup_power.stages[0].deadline_s == STARTUP_POWER_DEADLINE_S
+    (power,) = bound_startup_power.stages
+    assert power.stage_key == "power"
+    assert power.deadline_s == STARTUP_POWER_DEADLINE_S
     assert STARTUP_POWER_DEADLINE_S < 60
-    assert [call[0] for call in bound_startup_power.stages[0].parallel_calls] == [
+    assert [call[0] for call in power.parallel_calls] == [
         "current_power_s",
         "site_energy_s",
     ]
-    assert bound_startup_power.stages[0].parallel_calls[0][2]() == "current-power"
-    assert bound_startup_power.stages[0].parallel_calls[1][2]() == "warmup-site-energy"
+    assert [call[2]() for call in power.parallel_calls] == [
+        "current-power",
+        "warmup-site-energy",
+    ]
 
-    bound_warmup = bind_refresh_plan(owner, warmup_plan(working_data))
-
+    bound_warmup = bind_refresh_plan(owner, warmup_plan(owner))
+    evse, discovery, state, heatpump, history = bound_warmup.stages
     assert [stage.stage_key for stage in bound_warmup.stages] == [
+        "evse",
         "discovery",
         "state",
         "heatpump",
-        "energy",
+        "history",
     ]
-    assert bound_warmup.stages[0].parallel_calls[0][2]() == "warmup-summary"
-    assert bound_warmup.stages[1].parallel_calls[0][0] == "cloud_metadata_s"
-    assert bound_warmup.stages[1].parallel_calls[0][2]() == "cloud_metadata"
-    assert bound_warmup.stages[1].parallel_calls[2][0] == "system_event_history_s"
-    assert bound_warmup.stages[1].parallel_calls[2][2]() == "system_event_history"
-    assert "tariff_s" in [call[0] for call in bound_warmup.stages[1].parallel_calls]
-    assert bound_warmup.stages[2].ordered_calls[0][2]() == "heatpump-runtime"
-    assert bound_warmup.stages[3].parallel_calls[0][2]() == "warmup-site-energy"
-    assert bound_warmup.stages[3].parallel_calls[1][2]() == "warmup-evse-timeseries"
-    assert bound_warmup.stages[3].parallel_calls[2][2]() == "warmup-sessions"
-    assert bound_warmup.stages[3].parallel_calls[3][2]() == "warmup-secondary"
+    assert [call[2]() for call in evse.parallel_calls] == [
+        "warmup-summary",
+        "warmup-evse-timeseries",
+        "warmup-secondary",
+    ]
+    assert discovery.ordered_calls[0][2]() == "site-settings"
+    assert state.parallel_calls[0][2]() == "cloud_metadata"
+    assert "tariff_s" in [call[0] for call in state.parallel_calls]
+    assert heatpump.ordered_calls[0][2]() == "heatpump-runtime"
+    assert history.parallel_calls[0][2]() == "system_event_history"
+    assert history.parallel_calls[2][2]() == "warmup-sessions"
 
     bound_post = bind_refresh_plan(owner, post_session_followup_plan("today"))
 
@@ -560,7 +555,7 @@ def test_warmup_plan_filters_unselected_devices_and_disabled_features() -> None:
     owner.site_only = False
     owner.config_entry = SimpleNamespace(options={})
 
-    plan = warmup_plan({"SERIAL-1": {}}, owner=owner)
+    plan = warmup_plan(owner)
     keys = {
         task.timing_key
         for stage in plan.stages
@@ -580,6 +575,22 @@ def test_warmup_plan_filters_unselected_devices_and_disabled_features() -> None:
     assert "current_power_s" not in keys
     assert "site_energy_s" not in keys
 
+    evse_stage = plan.stages[0]
+    assert [task.timing_key for task in evse_stage.parallel_tasks] == [
+        "evse_summary_s",
+        "evse_timeseries_s",
+        "secondary_evse_state_s",
+    ]
+    assert not evse_stage.ordered_tasks
+
+
+def test_warmup_filters_reads_owned_by_startup_power() -> None:
+    assert all(
+        task.timing_key not in {"current_power_s", "site_energy_s"}
+        for stage in warmup_plan(_RefreshOwner()).stages
+        for task in (*stage.parallel_tasks, *stage.ordered_tasks)
+    )
+
 
 def test_warmup_plan_includes_battery_schedules_only_when_enabled() -> None:
     owner = _RefreshOwner()
@@ -588,7 +599,7 @@ def test_warmup_plan_includes_battery_schedules_only_when_enabled() -> None:
     owner.site_only = True
     owner.config_entry = SimpleNamespace(options={})
 
-    disabled = warmup_plan({}, owner=owner)
+    disabled = warmup_plan(owner)
     disabled_keys = {
         task.timing_key
         for stage in disabled.stages
@@ -598,7 +609,7 @@ def test_warmup_plan_includes_battery_schedules_only_when_enabled() -> None:
     assert "battery_schedules_s" not in disabled_keys
 
     owner.config_entry.options["battery_schedules_enabled"] = True
-    enabled = warmup_plan({}, owner=owner)
+    enabled = warmup_plan(owner)
     enabled_keys = {
         task.timing_key
         for stage in enabled.stages
@@ -669,10 +680,11 @@ def test_dynamic_site_only_followup_plan_keeps_due_inverters() -> None:
 
     plan = build_site_only_followup_plan(owner)
 
-    assert len(plan.stages) == 1
-    assert [task.timing_key for task in plan.stages[0].ordered_tasks][
-        -1
-    ] == "inverters_s"
+    topology, history = plan.stages
+    assert topology.ordered_tasks[-1].timing_key == "inverters_s"
+    assert [task.timing_key for task in history.parallel_tasks] == [
+        "battery_backup_history_s"
+    ]
 
 
 def test_dynamic_site_only_followup_plan_creates_inverter_stage_without_base_followup() -> (
@@ -925,7 +937,8 @@ async def test_coordinator_refresh_plan_runner_executes_each_stage(
     await coord.refresh_runner.async_run_refresh_plan({}, plan=FOLLOWUP_PLAN)
 
     assert seen == [
-        (None, True, 15, 3),
+        (None, True, 14, 3),
+        (None, False, 1, 0),
     ]
 
 

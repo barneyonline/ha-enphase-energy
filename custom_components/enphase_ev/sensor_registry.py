@@ -185,10 +185,7 @@ class EnphaseSensorRegistrySetup:
     ) -> None:
         """Remove IQ Energy Router sensors no longer present in inventory."""
 
-        entities = getattr(self._ent_reg, "entities", None)
-        if not isinstance(entities, dict):
-            return
-        for reg_entry in list(entities.values()):
+        for reg_entry in list(self._entity_registry_values()):
             if not self._registry_entry_matches_sensor(reg_entry):
                 continue
             router_key = self._gateway_iq_router_key_from_unique_id(

@@ -18,7 +18,12 @@ from .battery_schedule_editor import (
     BatteryScheduleEditorEntity,
     battery_scheduler_enabled,
 )
-from .control_updates import current_control_value
+from .control_updates import (
+    current_control_value,
+    evse_amp_capability_ready,
+    require_evse_amp_capability,
+    require_evse_control_status,
+)
 from .ev_battery_preferences import preferences_for
 from .const import DOMAIN, SAFE_LIMIT_AMPS
 from .entity import evse_safe_limit_active, evse_charging_active
@@ -35,6 +40,7 @@ from .runtime_helpers import (
     inventory_type_device_info as _type_device_info,
 )
 from .runtime_data import EnphaseConfigEntry, get_runtime_data
+from .serial_entity_metadata import CHARGER_NUMBER_UNIQUE_SUFFIXES
 from .tariff import tariff_rate_sensor_specs
 
 PARALLEL_UPDATES = 0
@@ -303,7 +309,10 @@ async def async_setup_entry(
             if isinstance(data, dict) and (
                 data.get("default_charge_level_supported") is True
                 or (
-                    unique_id in added_default_charge_level_unique_ids
+                    (
+                        unique_id in added_default_charge_level_unique_ids
+                        or getattr(coord, "cached_reload", False) is True
+                    )
                     and data.get("default_charge_level_supported") is not False
                 )
             ):
@@ -320,13 +329,7 @@ async def async_setup_entry(
             is_managed=lambda unique_id: (
                 unique_id in _managed_site_number_unique_ids()
                 or _tariff_number_managed(unique_id)
-                or unique_id.endswith(
-                    (
-                        "_amps_number",
-                        "_default_charge_level_number",
-                        "_schedule_edit_limit",
-                    )
-                )
+                or unique_id.endswith(CHARGER_NUMBER_UNIQUE_SUFFIXES)
             ),
         )
 
@@ -440,6 +443,7 @@ class BatteryReserveNumber(CoordinatorEntity, NumberEntity):  # type: ignore[mis
 
 
 class ChargingAmpsNumber(EnphaseBaseEntity, NumberEntity):  # type: ignore[misc]
+    _requires_fresh_charger_status = True
     _attr_has_entity_name = True
     _attr_translation_key = "charging_amps"
     _attr_native_unit_of_measurement = UnitOfElectricCurrent.AMPERE
@@ -451,6 +455,10 @@ class ChargingAmpsNumber(EnphaseBaseEntity, NumberEntity):  # type: ignore[misc]
     _safe_limit_active = staticmethod(evse_safe_limit_active)
 
     _charging_active = staticmethod(evse_charging_active)
+
+    @property
+    def available(self) -> bool:
+        return super().available and evse_amp_capability_ready(self._coord, self._sn)
 
     @staticmethod
     def _coerce_amp(value: object) -> int | None:
@@ -501,6 +509,8 @@ class ChargingAmpsNumber(EnphaseBaseEntity, NumberEntity):  # type: ignore[misc]
         return 1.0
 
     async def async_set_native_value(self, value: float) -> None:
+        require_evse_control_status(self._coord, self._sn)
+        require_evse_amp_capability(self._coord, self._sn)
         amps = int(value)
         intent = self._coord.charging_command_token(self._sn)
         # Store desired setpoint locally; do not start charging here.
@@ -515,6 +525,7 @@ class ChargingAmpsNumber(EnphaseBaseEntity, NumberEntity):  # type: ignore[misc]
 
 
 class DefaultChargeLevelNumber(EnphaseBaseEntity, NumberEntity):  # type: ignore[misc]
+    _requires_fresh_charger_status = True
     _attr_has_entity_name = True
     _attr_translation_key = "default_charge_level"
     _attr_native_unit_of_measurement = UnitOfElectricCurrent.AMPERE
@@ -532,6 +543,7 @@ class DefaultChargeLevelNumber(EnphaseBaseEntity, NumberEntity):  # type: ignore
         return (
             super().available
             and self.data.get("default_charge_level_supported") is True
+            and self._coord.evse_default_charge_level_control_available(self._sn)
         )
 
     @property

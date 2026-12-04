@@ -23,7 +23,8 @@ from .api import (
     guarded_read_scope,
 )
 from .api_client.errors import EnlightenReadSuperseded
-from .cloud_retry import retry_after_delay
+from .cloud_retry import ReadCooldown, retry_after_delay
+from .const import EVSE_SESSION_HISTORY_DAY, EVSE_SESSION_HISTORY_PAYLOAD_FIELDS
 from .log_redaction import redact_identifier, redact_text
 from .request_metrics import request_metrics_scope
 from .session_history_pages import SessionHistoryPages, parse_session_timestamp
@@ -237,6 +238,15 @@ class SessionHistoryManager:
     def service_using_stale(self) -> bool:
         return self._service_using_stale
 
+    def capture_cooldown(self) -> ReadCooldown | None:
+        return ReadCooldown.active(self._service_backoff_until, self._service_failures)
+
+    def restore_cooldown(self, cooldown: ReadCooldown) -> None:
+        self._service_available = False
+        self._service_failures = cooldown.failures
+        self._service_backoff_until = cooldown.until
+        self._service_backoff_ends_utc = cooldown.utc_deadline
+
     def _service_backoff_active(self) -> bool:
         return bool(
             self._service_backoff_until
@@ -442,7 +452,7 @@ class SessionHistoryManager:
                 max_cache_age=max_cache_age,
             )
             if updates:
-                self._apply_updates(updates, day_local)
+                self.publish_updates(updates, day_local)
 
         def _finished(task: asyncio.Task[None]) -> None:
             self._enrichment_tasks.discard(task)
@@ -472,7 +482,7 @@ class SessionHistoryManager:
             max_cache_age=max_cache_age,
         )
         if in_background and updates:
-            self._apply_updates(updates, day_local)
+            self.publish_updates(updates, day_local)
         return updates
 
     async def _async_enrich_sessions(
@@ -578,8 +588,12 @@ class SessionHistoryManager:
             updates[sn] = sessions
         return updates
 
-    def _apply_updates(
-        self, updates: dict[str, list[dict[str, Any]]], day_local: datetime
+    def publish_updates(
+        self,
+        updates: dict[str, list[dict[str, Any]]],
+        day_local: datetime,
+        *,
+        baseline: dict[str, dict[str, object]] | None = None,
     ) -> None:
         """Merge enrichment results into the published coordinator data."""
         if (
@@ -594,8 +608,9 @@ class SessionHistoryManager:
             return
         merged: dict[str, dict[str, Any]] | None = None
         select_day = self._publication_day
+        requested_day = self._as_local_history_day(day_local).date()
+        day_key = requested_day.isoformat()
         if select_day is not None:
-            requested_day = self._as_local_history_day(day_local).date()
             current_day = self._as_local_history_day(dt_util.now())
         for sn, sessions in updates.items():
             existing = current.get(sn)
@@ -604,20 +619,77 @@ class SessionHistoryManager:
                 or select_day(existing, current_day).date() != requested_day
             ):
                 continue
+            if baseline is not None:
+                original = baseline.get(sn)
+                if (
+                    original is None
+                    or not isinstance(existing, dict)
+                    or any(
+                        existing.get(field) != original.get(field)
+                        for field in EVSE_SESSION_HISTORY_PAYLOAD_FIELDS
+                    )
+                ):
+                    continue
             entry = dict(existing) if isinstance(existing, dict) else {}
-            sessions_kwh = self._sum_session_energy(sessions)
-            if (
-                entry.get("energy_today_sessions") == sessions
-                and entry.get("energy_today_sessions_kwh") == sessions_kwh
-            ):
+            readings = self.history_payload(day_key, sessions)
+            if all(entry.get(field) == value for field, value in readings.items()):
                 continue
             if merged is None:
                 merged = dict(current)
-            entry["energy_today_sessions"] = sessions
-            entry["energy_today_sessions_kwh"] = sessions_kwh
+            entry.update(readings)
             merged[sn] = entry
         if merged is not None:
             self._publish_callback(merged)
+
+    def history_payload(
+        self, day: str, sessions: list[dict[str, Any]]
+    ) -> dict[str, object]:
+        """Build the session readings and their source day for publication."""
+        return {
+            EVSE_SESSION_HISTORY_DAY: day,
+            "energy_today_sessions": sessions,
+            "energy_today_sessions_kwh": self.sum_energy(sessions),
+        }
+
+    def reconcile_poll_results(
+        self,
+        rows: dict[str, dict[str, object]],
+        baseline: dict[str, dict[str, object]],
+    ) -> None:
+        """Keep a poll from overwriting history accepted while it was waiting."""
+        if not rows or self._publication_day is None or self._data_supplier is None:
+            return
+        published = self._data_supplier() or {}
+        reference = self._as_local_history_day(dt_util.now())
+        for serial, row in rows.items():
+            latest = published.get(serial, {})
+            row_day = row.get(EVSE_SESSION_HISTORY_DAY)
+            latest_day = latest.get(EVSE_SESSION_HISTORY_DAY)
+            if row_day is None and latest_day is None:
+                continue
+            day = self._publication_day(row, reference).date().isoformat()
+            before = baseline.get(serial, {})
+            newer_publication = latest_day == day and any(
+                latest.get(field) != before.get(field)
+                for field in EVSE_SESSION_HISTORY_PAYLOAD_FIELDS
+            )
+            if row_day == day and not newer_publication:
+                continue
+
+            entry = self._get_cache_entry((serial, day))
+            if entry is not None and entry.has_valid_cache:
+                row.update(self.history_payload(day, entry.sessions))
+            elif latest_day == day:
+                row.update(
+                    {
+                        field: latest[field]
+                        for field in EVSE_SESSION_HISTORY_PAYLOAD_FIELDS
+                        if field in latest
+                    }
+                )
+            elif row_day is not None:
+                for field in EVSE_SESSION_HISTORY_PAYLOAD_FIELDS:
+                    row.pop(field, None)
 
     def _session_read_scope(self, sn: str) -> _SerialReadScope:
         scope = self._serial_read_scopes.get(sn)
@@ -739,9 +811,11 @@ class SessionHistoryManager:
         try:
             return cast(datetime, dt_util.as_local(day_local))
         except Exception:
-            if day_local.tzinfo is None:
-                day_local = day_local.replace(tzinfo=dt_util.UTC)
-            return cast(datetime, dt_util.as_local(day_local))
+            if day_local.tzinfo is not None:
+                return day_local
+            return cast(
+                datetime, dt_util.as_local(day_local.replace(tzinfo=dt_util.UTC))
+            )
 
     async def _async_fetch_scoped_sessions(
         self,

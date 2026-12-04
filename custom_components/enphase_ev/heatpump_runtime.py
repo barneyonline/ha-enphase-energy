@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import inspect
 import logging
 import time
@@ -140,6 +141,10 @@ class HeatpumpRuntime:
         self.auth = RuntimeAuthServices(coordinator)
         self.inventory_state = coordinator.inventory_state
         self.heatpump_state = state if state is not None else coordinator.heatpump_state
+        self._runtime_refresh_lock = asyncio.Lock()
+        self._daily_refresh_lock = asyncio.Lock()
+        self._power_refresh_lock = asyncio.Lock()
+        self._preflight_refresh_lock = asyncio.Lock()
 
     @property
     def client(self) -> EnphaseEVClient:
@@ -396,6 +401,11 @@ class HeatpumpRuntime:
     async def _async_refresh_hems_support_preflight(
         self, *, force: bool = False
     ) -> None:
+        async with self._preflight_refresh_lock:
+            if self.coordinator.runtime_active:
+                await self._async_read_hems_support_preflight(force=force)
+
+    async def _async_read_hems_support_preflight(self, *, force: bool) -> None:
         if self.auth.skip_hems_polling_due_to_auth_circuit(
             endpoint="hems_support_preflight"
         ):
@@ -698,6 +708,11 @@ class HeatpumpRuntime:
     async def _async_refresh_heatpump_runtime_state(
         self, *, force: bool = False
     ) -> None:
+        async with self._runtime_refresh_lock:
+            if self.coordinator.runtime_active:
+                await self._async_read_heatpump_runtime_state(force=force)
+
+    async def _async_read_heatpump_runtime_state(self, *, force: bool) -> None:
         now = time.monotonic()
         if not self.has_type("heatpump"):
             if self.heatpump_entities_established():
@@ -1660,6 +1675,11 @@ class HeatpumpRuntime:
     async def _async_refresh_heatpump_daily_consumption(
         self, *, force: bool = False
     ) -> None:
+        async with self._daily_refresh_lock:
+            if self.coordinator.runtime_active:
+                await self._async_read_heatpump_daily_consumption(force=force)
+
+    async def _async_read_heatpump_daily_consumption(self, *, force: bool) -> None:
         now = time.monotonic()
         if not self.has_type("heatpump"):
             if self.heatpump_entities_established():
@@ -2015,6 +2035,11 @@ class HeatpumpRuntime:
         }
 
     async def _async_refresh_heatpump_power(self, *, force: bool = False) -> None:
+        async with self._power_refresh_lock:
+            if self.coordinator.runtime_active:
+                await self._async_read_heatpump_power(force=force)
+
+    async def _async_read_heatpump_power(self, *, force: bool) -> None:
         now = time.monotonic()
         if not self.has_type("heatpump"):
             if self.heatpump_entities_established():

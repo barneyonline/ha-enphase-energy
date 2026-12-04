@@ -14,6 +14,7 @@ pytest.importorskip("homeassistant")
 
 def _mk_coord_with(sn: str, payload: dict):
     from custom_components.enphase_ev.coordinator import EnphaseCoordinator
+    from custom_components.enphase_ev.evse_runtime import EvseRuntime
 
     coord = EnphaseCoordinator.__new__(EnphaseCoordinator)
     coord.data = {sn: payload}
@@ -21,6 +22,7 @@ def _mk_coord_with(sn: str, payload: dict):
     coord.last_set_amps = {}
     coord.site_id = "site"
     coord.last_update_success = True
+    coord.evse_runtime = EvseRuntime(coord)
     return coord
 
 

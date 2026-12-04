@@ -41,6 +41,8 @@ from tests.components.enphase_ev.random_ids import RANDOM_SERIAL, RANDOM_SITE_ID
 
 
 class DummyCoordinator(SimpleNamespace):
+    runtime_active = True
+
     def __init__(self, hass, client, entry, data):
         super().__init__()
         self.hass = hass
@@ -69,6 +71,11 @@ class DummyCoordinator(SimpleNamespace):
 
     def iter_serials(self):
         return [RANDOM_SERIAL]
+
+    def evse_control_status_available_for(self, serial: str) -> bool:
+        return getattr(self, "evse_status_available", True) is True and (
+            getattr(self, "cached_reload", False) is not True or serial in self.serials
+        )
 
     def async_add_listener(self, cb):
         self._listener = cb
@@ -564,6 +571,37 @@ async def test_async_refresh_preserves_auth_block_status_on_login_wall(hass) -> 
     coord._activate_auth_block_from_login_wall.assert_called_once_with(
         err
     )  # noqa: SLF001
+
+
+async def test_mixed_scheduler_failures_revoke_each_chargers_write_authority(hass):
+    from tests.components.enphase_ev.random_ids import RANDOM_SERIAL_ALT
+
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        data={"site_id": RANDOM_SITE_ID},
+        options={OPT_SCHEDULE_SYNC_ENABLED: True},
+    )
+    sync, client = await _setup_sync(hass, entry, {"slots": []})
+    coord = sync._coordinator
+    coord.cached_reload = True
+    serials = [RANDOM_SERIAL, RANDOM_SERIAL_ALT]
+    assert await sync.async_refresh(reason="startup", serials=serials) is None
+    assert all(sync.control_available(serial) for serial in serials)
+    auth_error = EnphaseLoginWallUnauthorized(
+        endpoint="/service/evse_scheduler/test/schedules",
+        request_label="GET scheduler schedules",
+        status=200,
+        content_type="application/json; charset=utf-8",
+    )
+    coord._activate_auth_block_from_login_wall = MagicMock(return_value=False)
+    client.get_schedules = AsyncMock(side_effect=[auth_error, {"slots": None}])
+    try:
+        await sync.async_refresh(reason="interval", serials=serials)
+        assert sync._last_status == "auth_failed"
+        assert not any(sync.control_available(serial) for serial in serials)
+        coord._activate_auth_block_from_login_wall.assert_called_once_with(auth_error)
+    finally:
+        await sync.async_stop()
 
 
 @pytest.mark.asyncio
@@ -1706,8 +1744,6 @@ async def test_schedule_sync_set_slot_enabled_uses_response_slots(hass) -> None:
     entry = MockConfigEntry(domain=DOMAIN, data={"site_id": RANDOM_SITE_ID}, options={})
     sync, client = await _setup_sync(hass, entry, payload)
     response_slots = [
-        "bad",
-        {"id": ""},
         _slot(slot_id, enabled=False),
         _slot(slot_id_two, enabled=True),
     ]
@@ -1789,8 +1825,6 @@ async def test_schedule_sync_set_slot_enabled_updates_from_dict_response(
     entry = MockConfigEntry(domain=DOMAIN, data={"site_id": RANDOM_SITE_ID}, options={})
     sync, client = await _setup_sync(hass, entry, payload)
     response_slots = [
-        "bad",
-        {"id": ""},
         _slot(slot_id, enabled=False),
         _slot(slot_id_two, enabled=True),
     ]
@@ -1825,8 +1859,6 @@ async def test_schedule_sync_set_slot_enabled_updates_from_list_response(
     client.patch_schedule_states = AsyncMock(
         return_value={
             "data": [
-                "bad",
-                {"id": ""},
                 _slot(slot_id, enabled=False),
             ]
         }
@@ -2210,8 +2242,10 @@ async def test_schedule_sync_stop_timeout_is_bounded(hass, monkeypatch, caplog) 
 
     monkeypatch.setattr(schedule_sync_mod.asyncio, "wait", _pending)
     with caplog.at_level("WARNING"):
-        await sync.async_stop()
+        assert not await sync.async_stop()
+    assert task in sync._refresh_tasks  # noqa: SLF001
     await asyncio.gather(task, return_exceptions=True)
+    assert task not in sync._refresh_tasks  # noqa: SLF001
 
     assert "Timed out waiting for 1 Enphase schedule task" in caplog.text
 
@@ -2392,10 +2426,10 @@ async def test_schedule_sync_handles_bad_response_and_slots(hass) -> None:
     await sync.async_start()
     hass.data.setdefault("enphase_ev_schedule_syncs", []).append(sync)
 
-    assert sync._slot_cache.get(RANDOM_SERIAL) == {}
+    assert RANDOM_SERIAL not in sync._slot_cache
     client.get_schedules = AsyncMock(return_value="bad")
     await sync.async_refresh(reason="bad")
-    assert sync._slot_cache.get(RANDOM_SERIAL) == {}
+    assert RANDOM_SERIAL not in sync._slot_cache
 
 
 @pytest.mark.asyncio
@@ -2453,7 +2487,7 @@ async def test_schedule_sync_sync_serial_and_replace_error_paths(hass) -> None:
     )
     await sync._sync_serial(RANDOM_SERIAL)
     assert sync._config_cache.get(RANDOM_SERIAL) is None
-    assert sync._slot_cache[RANDOM_SERIAL] == {}
+    assert RANDOM_SERIAL not in sync._slot_cache
 
     await sync.async_replace_slots(RANDOM_SERIAL, [_slot("slot"), "bad"])
     assert sync._last_status == "scheduler_unavailable"
@@ -2965,10 +2999,14 @@ async def test_old_scheduler_read_cannot_overwrite_accepted_mutation(
 
     client.get_schedules = AsyncMock(side_effect=old_read)
     sync._schedule_post_patch_refresh = MagicMock()
+    observe = MagicMock()
+    runtime = SimpleNamespace(read_tokens=lambda: {}, observe=observe)
+    sync._coordinator.control_updates = runtime
     read = asyncio.create_task(
         sync._sync_serial(RANDOM_SERIAL) if direct_read else sync.async_refresh()
     )
     await entered.wait()
+    sync._coordinator.control_updates = None
     endpoint = {
         "update": "patch_schedule",
         "create": "create_schedule",
@@ -2997,8 +3035,10 @@ async def test_old_scheduler_read_cannot_overwrite_accepted_mutation(
     expected = {
         key: dict(value) for key, value in sync._slot_cache[RANDOM_SERIAL].items()
     }
+    sync._coordinator.control_updates = runtime
     release.set()
     await read
+    observe.assert_not_called()
     assert sync._slot_cache[RANDOM_SERIAL] == expected
     assert sync._meta_cache[RANDOM_SERIAL] == "accepted"
 
@@ -3088,13 +3128,97 @@ async def test_scheduler_invalid_payload_retains_cache_and_valid_empty_clears_it
         entry,
         {"meta": {"serverTimeStamp": "initial"}, "slots": [_slot("slot-1")]},
     )
+    sync._coordinator.cached_reload = True
+    assert sync.control_available(RANDOM_SERIAL)
     client.get_schedules = AsyncMock(side_effect=InvalidPayloadError("invalid slots"))
     await sync.async_refresh()
     assert set(sync._slot_cache[RANDOM_SERIAL]) == {"slot-1"}
     assert sync._meta_cache[RANDOM_SERIAL] == "initial"
+    assert not sync.control_available(RANDOM_SERIAL)
+    assert not await sync.async_set_slot_enabled(RANDOM_SERIAL, "slot-1", False)
+    client.patch_schedule_states.assert_not_called()
+    client.get_schedules = AsyncMock(return_value={"slots": [_slot("other"), None]})
+    await sync.async_refresh()
+    assert set(sync._slot_cache[RANDOM_SERIAL]) == {"slot-1"}
     client.get_schedules = AsyncMock(return_value={"slots": []})
     await sync.async_refresh()
     assert sync._slot_cache[RANDOM_SERIAL] == {}
+    assert sync.control_available(RANDOM_SERIAL)
+    assert RANDOM_SERIAL not in sync._meta_cache
+
+
+async def test_cached_reload_schedule_writes_expire_without_another_read(
+    hass, monkeypatch
+):
+    entry = MockConfigEntry(domain=DOMAIN, data={"site_id": RANDOM_SITE_ID})
+    sync, client = await _setup_sync(hass, entry, {"slots": [_slot("slot-1")]})
+    sync._coordinator.cached_reload = True
+    expire_callbacks = []
+
+    def schedule(_hass, _delay, callback):
+        expire_callbacks.append(callback)
+        return lambda: None
+
+    monkeypatch.setattr(
+        "custom_components.enphase_ev.schedule_sync.async_call_later", schedule
+    )
+    await sync.async_refresh()
+    observations = []
+    remove = sync.async_add_listener(
+        lambda: observations.append(sync.control_available(RANDOM_SERIAL))
+    )
+    try:
+        deadline = sync._schedule_confirmed_until[RANDOM_SERIAL]
+        just_before = deadline - timedelta(seconds=1)
+        monkeypatch.setattr(dt_util, "utcnow", lambda: just_before)
+        expire_callbacks[-1](just_before)
+        assert sync.control_available(RANDOM_SERIAL)
+        assert observations == []
+        monkeypatch.setattr(dt_util, "utcnow", lambda: deadline)
+        expire_callbacks[-1](deadline)
+        assert observations == [False]
+        assert not await sync.async_set_slot_enabled(RANDOM_SERIAL, "slot-1", False)
+        client.patch_schedule_states.assert_not_called()
+        await sync.async_refresh()
+        assert observations == [False, True]
+    finally:
+        remove()
+
+
+@pytest.mark.parametrize("operation", ["toggle", "replace"])
+async def test_malformed_scheduler_write_response_keeps_acknowledged_slots(
+    hass, operation
+):
+    entry = MockConfigEntry(domain=DOMAIN, data={"site_id": RANDOM_SITE_ID})
+    sync, client = await _setup_sync(
+        hass,
+        entry,
+        {
+            "meta": {"serverTimeStamp": "initial"},
+            "config": {"isOffPeakEligible": False},
+            "slots": [_slot("first", enabled=True), _slot("second", enabled=True)],
+        },
+    )
+    sync._coordinator.cached_reload = True
+    sync._schedule_post_patch_refresh = MagicMock()
+    malformed = {
+        "meta": {"serverTimeStamp": "unconfirmed"},
+        "data": {
+            "config": {"isOffPeakEligible": True},
+            "slots": [_slot("first", enabled=False), None],
+        },
+    }
+    if operation == "toggle":
+        client.patch_schedule_states = AsyncMock(return_value=malformed)
+        assert await sync.async_set_slot_enabled(RANDOM_SERIAL, "first", False)
+        assert sync.get_slot(RANDOM_SERIAL, "first")["enabled"] is False
+    else:
+        client.patch_schedules = AsyncMock(return_value=malformed)
+        assert await sync.async_replace_slots(RANDOM_SERIAL, [_slot("first")])
+    assert set(sync._slot_cache[RANDOM_SERIAL]) == {"first", "second"}
+    assert sync._meta_cache[RANDOM_SERIAL] == "initial"
+    assert sync._config_cache[RANDOM_SERIAL] == {"isOffPeakEligible": False}
+    sync._schedule_post_patch_refresh.assert_called_once_with(RANDOM_SERIAL)
 
 
 @pytest.mark.parametrize(
@@ -3155,3 +3279,68 @@ async def test_schedule_mutation_helpers_reject_inactive_runtime_without_io(
     assert sync._slot_cache[RANDOM_SERIAL] == {"slot-1": _slot("slot-1")}
     assert sync._meta_cache[RANDOM_SERIAL] == "initial"
     assert sync._pending_patch_refresh_cancels == {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "slots", [None, [{"id": " "}], [{"id": True}], [{"id": "slot"}, {"id": "slot"}]]
+)
+async def test_cached_reload_schedule_write_waits_for_valid_slots(
+    hass, config_entry, slots
+):
+    sync, client = await _setup_sync(hass, config_entry, {"slots": slots})
+    sync._coordinator.cached_reload = True
+    client.create_schedule = AsyncMock(return_value={})
+    slot = {"startTime": "08:00", "endTime": "09:00", "days": [1]}
+
+    assert not sync.control_available(RANDOM_SERIAL)
+    assert not await sync.async_upsert_slot(RANDOM_SERIAL, slot)
+    client.create_schedule.assert_not_called()
+    client.get_schedules.return_value = {"slots": []}
+    await sync.async_refresh()
+    assert sync.control_available(RANDOM_SERIAL)
+    assert await sync.async_upsert_slot(RANDOM_SERIAL, slot)
+    client.create_schedule.assert_awaited_once()
+
+
+@pytest.mark.parametrize("phase", ["lock", "prepare", "prepare_cooldown"])
+async def test_schedule_write_rechecks_charger_status_after_waiting(
+    hass, config_entry, phase
+):
+    from homeassistant.exceptions import ServiceValidationError
+
+    sync, client = await _setup_sync(hass, config_entry, {"slots": [_slot("first")]})
+    sync._coordinator.cached_reload = True
+    sync._coordinator.evse_status_available = True
+    client.patch_schedules = AsyncMock()
+    client.patch_schedule_states = AsyncMock()
+    if phase == "lock":
+        lock = asyncio.Lock()
+        sync._mutation_locks[RANDOM_SERIAL] = lock
+        async with lock:
+            pending = asyncio.create_task(
+                sync.async_set_slot_enabled(RANDOM_SERIAL, "first", False)
+            )
+            await asyncio.sleep(0)
+            assert not pending.done()
+            sync._coordinator.evse_status_available = False
+        command = pending
+    else:
+
+        async def prepare(**kwargs):
+            assert kwargs["reason"] == "replace_prepare"
+            if phase == "prepare_cooldown":
+                sync._coordinator.scheduler_backoff_active = lambda: True
+            else:
+                sync._coordinator.evse_status_available = False
+
+        sync.async_refresh = AsyncMock(side_effect=prepare)
+        command = sync.async_replace_slots(RANDOM_SERIAL, [_slot("first")])
+
+    if phase == "prepare_cooldown":
+        assert not await command
+    else:
+        with pytest.raises(ServiceValidationError):
+            await command
+    client.patch_schedule_states.assert_not_called()
+    client.patch_schedules.assert_not_called()

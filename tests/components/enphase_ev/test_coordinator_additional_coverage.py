@@ -1718,7 +1718,7 @@ def test_snapshot_text_handles_bad_str(coordinator_factory):
 def test_charge_mode_resolution_parts_supports_legacy_string(coordinator_factory):
     coord = coordinator_factory(serials=[SERIAL_ONE])
 
-    assert coord._charge_mode_resolution_parts("SCHEDULED") == (  # noqa: SLF001
+    assert coord.charge_mode_resolution_parts("SCHEDULED") == (
         "SCHEDULED",
         None,
     )
@@ -1833,6 +1833,20 @@ def _make_minimal_history() -> SimpleNamespace:
     )
 
 
+def _stub_session_acquisition(coord, stub) -> None:
+    history = coord.session_history
+    history.cache_ttl = stub.cache_ttl
+    for name in (
+        "get_cache_view",
+        "async_enrich",
+        "schedule_enrichment",
+        "sum_energy",
+        "prune",
+    ):
+        if (method := getattr(stub, name, None)) is not None:
+            setattr(history, name, method)
+
+
 def _prepare_minimal_success_update(coord, sn: str) -> None:
     coord.client.status = AsyncMock(
         return_value={
@@ -1865,7 +1879,7 @@ def _prepare_minimal_success_update(coord, sn: str) -> None:
         merge_charger_payloads=MagicMock(),
         diagnostics=lambda: {},
     )
-    coord.session_history = _make_minimal_history()
+    _stub_session_acquisition(coord, _make_minimal_history())
     coord.energy._async_refresh_site_energy = AsyncMock()
     coord._sync_site_energy_issue = MagicMock()
     coord._sync_battery_profile_pending_issue = MagicMock()
@@ -1894,11 +1908,11 @@ async def test_async_update_data_merges_evse_timeseries(
     monkeypatch.setattr(coord_mod.dt_util, "now", lambda: day_local)
     original_merge = coord.evse_timeseries.merge_charger_payloads
 
-    def _merge(payloads, *, day_local):
+    def _merge(payloads, *, day_local, fresh_only):
         payloads[sn]["evse_daily_energy_kwh"] = 4.5
         payloads[sn]["evse_lifetime_energy_kwh"] = 120.0
         payloads[sn]["evse_timeseries_source"] = "evse_timeseries"
-        original_merge(payloads, day_local=day_local)
+        original_merge(payloads, day_local=day_local, fresh_only=fresh_only)
 
     coord.evse_timeseries.merge_charger_payloads = MagicMock(side_effect=_merge)
 
@@ -2328,6 +2342,9 @@ async def test_async_update_data_success_enriches_payload(
     coord.client.status = AsyncMock(return_value=status_payload)
     coord._async_resolve_charge_modes = AsyncMock(return_value={})
     coord.summary = SimpleNamespace(
+        publication_health=(True, False, True),
+        read_deadline=lambda: None,
+        observed_at=None,
         prepare_refresh=lambda **kwargs: True,
         async_fetch=AsyncMock(
             return_value=[
@@ -2375,7 +2392,7 @@ async def test_async_update_data_success_enriches_payload(
         def sum_energy(self, sessions):
             return 2.0
 
-    coord.session_history = _DummyHistory()
+    _stub_session_acquisition(coord, _DummyHistory())
 
     result = await coord._async_update_data()
     assert sn in result
@@ -2416,6 +2433,9 @@ async def test_async_update_data_normalizes_small_iq_evse_session_wh(
     )
     coord._async_resolve_charge_modes = AsyncMock(return_value={})
     coord.summary = SimpleNamespace(
+        publication_health=(True, False, True),
+        read_deadline=lambda: None,
+        observed_at=None,
         prepare_refresh=lambda **kwargs: True,
         async_fetch=AsyncMock(
             return_value=[
@@ -2441,7 +2461,7 @@ async def test_async_update_data_normalizes_small_iq_evse_session_wh(
         def sum_energy(self, sessions):
             return 0.0
 
-    coord.session_history = _DummyHistory()
+    _stub_session_acquisition(coord, _DummyHistory())
 
     result = await coord._async_update_data()
 
@@ -2499,7 +2519,7 @@ async def test_async_update_data_preserves_unparseable_session_energy(
         def sum_energy(self, sessions):
             return 0.0
 
-    coord.session_history = _DummyHistory()
+    _stub_session_acquisition(coord, _DummyHistory())
 
     result = await coord._async_update_data()
 
@@ -3063,7 +3083,7 @@ async def test_async_update_data_handles_numeric_ts(
         def sum_energy(self, *_args, **_kwargs):
             return 0.0
 
-    coord.session_history = _MiniHistory()
+    _stub_session_acquisition(coord, _MiniHistory())
     coord.summary = SimpleNamespace(
         prepare_refresh=lambda **kwargs: False,
         async_fetch=AsyncMock(return_value=[]),
@@ -3921,7 +3941,7 @@ async def test_async_update_data_preserves_known_amp_bounds_when_summary_omits_t
     assert result[SERIAL_ONE]["min_amp"] == 6
     assert result[SERIAL_ONE]["max_amp"] == 40
     assert result[SERIAL_ONE]["amp_granularity"] == 1
-    assert result[SERIAL_ONE]["max_current"] == "48"
+    assert result[SERIAL_ONE]["max_current"] == 48
 
 
 @pytest.mark.asyncio

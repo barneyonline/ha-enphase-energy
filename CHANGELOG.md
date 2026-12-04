@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+- Publish Enphase power, battery, and charger readings earlier during startup by moving history behind entity warmup.
+- Recreate known entities sooner on manual reload, showing recent read-only charger readings while controls wait for fresh status.
+- Report startup entity readiness and reload teardown timings in diagnostics.
+
 ## v5.7.2 - 2026-12-04
 
 ### 🚧 Breaking changes

@@ -5,12 +5,106 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
+import hmac
+import json
+import secrets
 from typing import TYPE_CHECKING, cast
 
+from .cloud_retry import ReadCooldown
+from .const import (
+    CONF_ACCESS_TOKEN,
+    CONF_COOKIE,
+    CONF_EAUTH,
+    CONF_EMAIL,
+    CONF_PASSWORD,
+    CONF_REMEMBER_PASSWORD,
+    CONF_SESSION_ID,
+    CONF_SITE_ID,
+    CONF_TOKEN_EXPIRES_AT,
+    EVSE_AMP_BOUND_FIELDS,
+    EVSE_AMP_SUMMARY_VALID_UNTIL,
+    EVSE_CHARGER_SETTINGS_PAYLOAD_FIELDS,
+    EVSE_LIVE_POWER,
+    EVSE_POWER_VALID_UNTIL,
+    EVSE_RESTORED_POWER_UNTIL,
+    EVSE_SUMMARY_READ_FIELDS,
+    EVSE_SESSION_HISTORY_PAYLOAD_FIELDS,
+    EVSE_TIMESERIES_PAYLOAD_FIELDS,
+)
 from .snapshot_helpers import freeze_snapshot_mapping
+from .summary import restore_summary_readings
 
 if TYPE_CHECKING:
+    from asyncio import Task
+    from typing import Any
+    from weakref import ReferenceType
+
     from .coordinator import EnphaseCoordinator
+
+_IDENTITY_FIELDS = (
+    CONF_SITE_ID,
+    CONF_ACCESS_TOKEN,
+    CONF_COOKIE,
+    CONF_EAUTH,
+    CONF_EMAIL,
+    CONF_PASSWORD,
+    CONF_REMEMBER_PASSWORD,
+    CONF_SESSION_ID,
+    CONF_TOKEN_EXPIRES_AT,
+)
+_HANDOFF_KEY = secrets.token_bytes(32)
+# Warmup reacquires control authority and optional readings without their own
+# reusable publication clocks.
+_UNCONFIRMED_CHARGER_FIELDS = {
+    *EVSE_SESSION_HISTORY_PAYLOAD_FIELDS,
+    *EVSE_TIMESERIES_PAYLOAD_FIELDS,
+    EVSE_LIVE_POWER,
+    EVSE_AMP_SUMMARY_VALID_UNTIL,
+    *(keys.live_value for keys in EVSE_SUMMARY_READ_FIELDS.values()),
+    *EVSE_CHARGER_SETTINGS_PAYLOAD_FIELDS,
+    "charge_mode",
+    "charge_mode_source",
+    "charge_mode_pref",
+    "charge_mode_pref_source",
+    "schedule_type",
+    *EVSE_AMP_BOUND_FIELDS,
+    "charging_level",
+    "charging_level_source",
+    "charging_amps_supported",
+    "charging_amps_supported_source",
+    "connection",
+    "ip_address",
+    "reporting_interval",
+    "is_connected",
+    "is_locally_connected",
+    "storm_guard_state",
+    "storm_evse_enabled",
+    *(
+        field
+        for flag in (
+            "charge_mode_supported",
+            "storm_guard_supported",
+            "auth_feature_supported",
+            "rfid_feature_supported",
+            "plug_and_charge_supported",
+        )
+        for field in (flag, f"{flag}_source")
+    ),
+}
+
+
+def reload_identity(data: Mapping[str, object]) -> bytes:
+    """Compare the same site and credentials across awaits without retaining them."""
+    fields = [data.get(key) for key in _IDENTITY_FIELDS]
+    return hmac.digest(_HANDOFF_KEY, json.dumps(fields).encode(), "sha256")
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class ReloadHandoff:
+    snapshot: ReloadSnapshot
+    identity: bytes
+    unload_s: float
+    owner: ReferenceType[Task[Any]]
 
 
 def _mutable_value(value: object) -> object:
@@ -26,6 +120,20 @@ def _mutable_value(value: object) -> object:
 
 
 @dataclass(frozen=True, slots=True)
+class ReloadCooldowns:
+    cloud_until: float | None = None
+    endpoints: tuple[tuple[str, ReadCooldown], ...] = ()
+    scheduler: ReadCooldown | None = None
+    auth_settings: ReadCooldown | None = None
+    summary: ReadCooldown | None = None
+    charger_status: ReadCooldown | None = None
+    session_history: ReadCooldown | None = None
+    site_energy: ReadCooldown | None = None
+    timeseries: tuple[tuple[str, ReadCooldown], ...] = ()
+    charger_config: tuple[tuple[str, float], ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
 class ReloadSnapshot:
     """Read-facing cache only; never retain sessions, managers, tasks, or locks."""
 
@@ -35,6 +143,8 @@ class ReloadSnapshot:
     configured_serials: frozenset[str]
     last_success_utc: datetime | None
     last_update_success: bool
+    charger_read_expires_utc: datetime | None = None
+    cooldowns: ReloadCooldowns = ReloadCooldowns()
 
     @classmethod
     def capture(cls, coordinator: EnphaseCoordinator) -> ReloadSnapshot:
@@ -45,6 +155,8 @@ class ReloadSnapshot:
             configured_serials=frozenset(coordinator._configured_serials),
             last_success_utc=coordinator.last_success_utc,
             last_update_success=coordinator.last_update_success,
+            charger_read_expires_utc=coordinator.reload_read_deadline,
+            cooldowns=coordinator.capture_reload_cooldowns(),
         )
 
     def apply(self, coordinator: EnphaseCoordinator) -> None:
@@ -73,11 +185,27 @@ class ReloadSnapshot:
         coordinator.always_update = coordinator.site_only or not coordinator.serials
         chargers = cast(dict[str, dict[str, object]], _mutable_value(self.chargers))
         chargers = {
-            serial: payload
+            serial: {
+                field: value
+                for field, value in payload.items()
+                if field not in _UNCONFIRMED_CHARGER_FIELDS
+            }
             for serial, payload in chargers.items()
             if serial in coordinator.serials
         }
+        for payload in chargers.values():
+            restore_summary_readings(payload)
+            if payload.get("derived_power_method") in (
+                "idle",
+                "lifetime_energy_window",
+            ):
+                payload.setdefault(
+                    EVSE_RESTORED_POWER_UNTIL,
+                    payload.get(EVSE_POWER_VALID_UNTIL),
+                )
         coordinator.last_success_utc = self.last_success_utc
-        coordinator._has_successful_refresh = True
-        coordinator.async_set_updated_data(chargers)
+        coordinator.begin_cached_reload(self.charger_read_expires_utc)
+        coordinator.restore_cached_evse_power(chargers)
+        coordinator.restore_reload_cooldowns(self.cooldowns)
         coordinator.last_update_success = self.last_update_success
+        coordinator.publish_enrichment(chargers)

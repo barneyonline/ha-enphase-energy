@@ -44,6 +44,10 @@ from .runtime_helpers import (
     inventory_type_device_info as _type_device_info,
 )
 from .runtime_data import EnphaseConfigEntry, get_runtime_data
+from .serial_entity_metadata import (
+    CHARGER_SCHEDULE_DAY_SWITCH_SUFFIXES,
+    CHARGER_SWITCH_UNIQUE_SUFFIXES,
+)
 from .service_validation import raise_translated_service_validation
 from .state_models import AIGridControl
 
@@ -474,11 +478,15 @@ async def async_setup_entry(
                 if not sn:
                     continue
                 data = data_source.get(sn) or {}
-                if data.get("app_auth_supported") is True:
+                app_supported = data.get("app_auth_supported")
+                if app_supported is True or (
+                    app_supported is None
+                    and getattr(coord, "cached_reload", False) is True
+                ):
                     retain_app_auth.add(sn)
                 if sn in known_app_auth:
                     continue
-                if data.get("app_auth_supported") is True:
+                if app_supported is True:
                     entities.append(AppAuthenticationSwitch(coord, sn))
                     known_app_auth.add(sn)
         if evse_schedule_editor_active(coord, entry):
@@ -534,26 +542,9 @@ async def async_setup_entry(
             domain="switch",
             active_unique_ids=active_unique_ids,
             is_managed=lambda unique_id: (
-                unique_id.endswith(
-                    (
-                        "_charging_switch",
-                        "_storm_guard_evse_charge",
-                        "_green_battery",
-                        "_app_authentication",
-                    )
-                )
+                unique_id.endswith(CHARGER_SWITCH_UNIQUE_SUFFIXES)
                 or (
-                    unique_id.endswith(
-                        (
-                            "_schedule_edit_mon",
-                            "_schedule_edit_tue",
-                            "_schedule_edit_wed",
-                            "_schedule_edit_thu",
-                            "_schedule_edit_fri",
-                            "_schedule_edit_sat",
-                            "_schedule_edit_sun",
-                        )
-                    )
+                    unique_id.endswith(CHARGER_SCHEDULE_DAY_SWITCH_SUFFIXES)
                     and not unique_id.startswith(f"{DOMAIN}_site_")
                 )
             ),
@@ -1021,6 +1012,7 @@ _GRID_SWITCHES = {
 
 
 class ChargingSwitch(EnphaseBaseEntity, RestoreEntity, SwitchEntity):  # type: ignore[misc]
+    _requires_fresh_charger_status = True
     _attr_has_entity_name = True
     _attr_translation_key = "charging"
     # Main feature of the device; let entity name equal device name
@@ -1108,6 +1100,7 @@ class ChargingSwitch(EnphaseBaseEntity, RestoreEntity, SwitchEntity):  # type: i
 
 
 class GreenBatterySwitch(EnphaseBaseEntity, SwitchEntity):  # type: ignore[misc]
+    _requires_fresh_charger_status = True
     _attr_has_entity_name = True
     _attr_translation_key = "green_battery"
 
@@ -1117,18 +1110,9 @@ class GreenBatterySwitch(EnphaseBaseEntity, SwitchEntity):  # type: ignore[misc]
 
     @property
     def available(self) -> bool:
-        if not super().available:
-            return False
-        if (
-            self._coord.battery_ev_preferences_discovered
-            or self._coord.battery_ai_optimisation_active
-        ):
-            return self._coord.battery_ev_preferences_available
-        if not self._coord.scheduler_available:
-            return False
-        if self.data.get("green_battery_supported") is not True:
-            return False
-        return self.data.get("green_battery_enabled") is not None
+        return super().available and self._coord.evse_green_battery_control_available(
+            self._sn
+        )
 
     @property
     def is_on(self) -> bool:
@@ -1167,6 +1151,7 @@ class GreenBatterySwitch(EnphaseBaseEntity, SwitchEntity):  # type: ignore[misc]
 
 
 class AppAuthenticationSwitch(EnphaseBaseEntity, SwitchEntity):  # type: ignore[misc]
+    _requires_fresh_charger_status = True
     _attr_has_entity_name = True
     _attr_translation_key = "app_authentication"
 
@@ -1178,7 +1163,7 @@ class AppAuthenticationSwitch(EnphaseBaseEntity, SwitchEntity):  # type: ignore[
     def available(self) -> bool:
         if not super().available:
             return False
-        if not self._coord.auth_settings_available:
+        if not self._coord.evse_app_auth_control_available(self._sn):
             return False
         return self.data.get("app_auth_supported") is True
 
@@ -1228,6 +1213,7 @@ class AppAuthenticationSwitch(EnphaseBaseEntity, SwitchEntity):  # type: ignore[
 
 
 class StormGuardEvseSwitch(EnphaseBaseEntity, SwitchEntity):  # type: ignore[misc]
+    _requires_fresh_charger_status = True
     _attr_has_entity_name = True
     _attr_translation_key = "storm_guard_evse_charge"
 
@@ -1243,9 +1229,14 @@ class StormGuardEvseSwitch(EnphaseBaseEntity, SwitchEntity):  # type: ignore[mis
             return False
         if not _storm_guard_visible(self._coord):
             return False
-        if self.data.get("storm_guard_state") is None:
-            return False
-        return self.data.get("storm_evse_enabled") is not None
+        state = self._coord.storm_guard_state
+        enabled = self._coord.storm_evse_enabled
+        if not self._coord.cached_reload:
+            if state is None:
+                state = self.data.get("storm_guard_state")
+            if enabled is None:
+                enabled = self.data.get("storm_evse_enabled")
+        return state is not None and enabled is not None
 
     @property
     def is_on(self) -> bool:
@@ -1255,13 +1246,13 @@ class StormGuardEvseSwitch(EnphaseBaseEntity, SwitchEntity):  # type: ignore[mis
         return bool(current_control_value(self._coord, "storm_evse", "enabled", value))
 
     async def async_turn_on(self, **kwargs: Any) -> None:
-        await self._coord.async_set_storm_evse_enabled(True)
+        await self._coord.async_set_storm_evse_enabled(True, serial=self._sn)
         _write_state_if_available(self)
         self._coord.kick_fast(FAST_TOGGLE_POLL_HOLD_S)
         await self._coord.async_request_refresh()
 
     async def async_turn_off(self, **kwargs: Any) -> None:
-        await self._coord.async_set_storm_evse_enabled(False)
+        await self._coord.async_set_storm_evse_enabled(False, serial=self._sn)
         _write_state_if_available(self)
         self._coord.kick_fast(FAST_TOGGLE_POLL_HOLD_S)
         await self._coord.async_request_refresh()
