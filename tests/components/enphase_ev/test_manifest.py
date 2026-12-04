@@ -27,7 +27,7 @@ def test_manifest_keys_present():
         data.get("iot_class") == "cloud_polling"
     ), "iot_class should be 'cloud_polling'"
     assert data.get("quality_scale") == "platinum", "quality_scale should be 'platinum'"
-    assert data.get("after_dependencies") == ["logbook", "recorder"]
+    assert data.get("after_dependencies") == ["http", "logbook", "recorder"]
     assert data.get("categories") == ["energy.solar_batteries", "energy.ev_charging"]
 
 

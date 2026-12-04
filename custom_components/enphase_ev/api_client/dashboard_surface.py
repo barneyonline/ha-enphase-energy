@@ -6,6 +6,8 @@ import asyncio
 import uuid
 from builtins import ExceptionGroup
 from collections.abc import Callable
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import date, datetime, timezone
 from functools import partial
 from typing import TYPE_CHECKING, Any, cast
@@ -13,6 +15,7 @@ from typing import TYPE_CHECKING, Any, cast
 import aiohttp
 from yarl import URL
 
+from ..api_models import LiveStatusFrame, LiveStatusObservation
 from ..const import (
     BASE_URL,
 )
@@ -51,6 +54,33 @@ from .common import (
     is_session_history_unavailable_error,
     is_site_energy_unavailable_error,
 )
+
+_LIVE_STATUS_MAX_SESSION_S = 60
+LIVE_POWER_MAX_SESSION_S = 15 * 60
+_LIVE_POWER_SAMPLE_TIMEOUT_S = 15
+
+
+class SiteLiveStatusSessions:
+    """Let the optional capture yield to an ordinary grid readback."""
+
+    def __init__(self) -> None:
+        self.trial: asyncio.Task[Any] | None = None
+        self.readbacks = 0
+
+    @asynccontextmanager
+    async def readback(self, *, live_debug: bool) -> AsyncIterator[None]:
+        if live_debug:
+            yield
+            return
+        self.readbacks += 1
+        try:
+            if (trial := self.trial) is not None:
+                if not trial.cancelling():
+                    trial.cancel()
+                await asyncio.wait((trial,))
+            yield
+        finally:
+            self.readbacks -= 1
 
 
 async def _system_dashboard_get(
@@ -292,27 +322,123 @@ async def site_livestream_payload(
 ) -> dict[str, object] | None:
     """Read and decode one MQTT payload from the signed site live stream."""
 
-    authorizer = await self.site_livestream_authorizer(
-        serial_num,
-        live_debug=live_debug,
-        allow_reauth=allow_reauth,
-    )
-    if not isinstance(authorizer, dict):
-        return None
-    topic_key = "live_debug_topic" if live_debug else "live_stream_topic"
-    topic = self._coerce_text(authorizer.get(topic_key))
-    endpoint = self._coerce_text(authorizer.get("aws_iot_endpoint"))
-    username = self._site_livestream_mqtt_username(authorizer)
-    if topic is None or endpoint is None or username is None:
-        return None
-    payload = await self._read_mqtt_websocket_payload(
-        endpoint,
-        topic,
-        username,
-        timeout_s=timeout_s,
-    )
+    async with self._live_status_sessions.readback(live_debug=live_debug):
+        authorizer = await self.site_livestream_authorizer(
+            serial_num,
+            live_debug=live_debug,
+            allow_reauth=allow_reauth,
+        )
+        topic_key = "live_debug_topic" if live_debug else "live_stream_topic"
+        parameters = _site_livestream_mqtt_parameters(self, authorizer, topic_key)
+        if parameters is None:
+            return None
+        payload = await self._read_mqtt_websocket_payload(
+            *parameters, timeout_s=timeout_s
+        )
     decoded = self._decode_site_livestream_payload(payload)
     return decoded if isinstance(decoded, dict) else None
+
+
+def _site_livestream_mqtt_parameters(
+    client: EnphaseEVClient, authorizer: object, topic_key: str
+) -> tuple[str, str, str] | None:
+    if not isinstance(authorizer, dict):
+        return None
+    topic = client._coerce_text(authorizer.get(topic_key))
+    endpoint = client._coerce_text(authorizer.get("aws_iot_endpoint"))
+    username = client._site_livestream_mqtt_username(authorizer)
+    if topic is None or endpoint is None or username is None:
+        return None
+    return endpoint, topic, username
+
+
+async def capture_live_status(
+    self: EnphaseEVClient,
+    serial_num: str,
+    receive: Callable[[LiveStatusObservation], None],
+    stream_ended: Callable[[], None],
+    *,
+    set_deadline: Callable[[float], None] | None = None,
+    first_frame_only: bool = False,
+) -> None:
+    """Read complete Live Status frames in one bounded, optional session."""
+    sessions = self._live_status_sessions
+    if sessions.readbacks or sessions.trial is not None:
+        return
+    sessions.trial = asyncio.current_task()
+    loop = asyncio.get_running_loop()
+    max_session_s = (
+        _LIVE_STATUS_MAX_SESSION_S if set_deadline is None else LIVE_POWER_MAX_SESSION_S
+    )
+    if first_frame_only:
+        max_session_s = _LIVE_POWER_SAMPLE_TIMEOUT_S
+    deadline = loop.time() + max_session_s
+    limit = asyncio.timeout_at(deadline)
+    try:
+        async with limit:
+            authorizer = await self.site_livestream_authorizer(
+                serial_num, allow_reauth=False
+            )
+            if authorizer is None:
+                return
+            try:
+                parameters = _site_livestream_mqtt_parameters(
+                    self, authorizer, "live_stream_topic"
+                )
+                if parameters is None:
+                    return
+                _, topic, username = parameters
+                if not topic.startswith("v1/live-stream/") or any(
+                    char in topic for char in "+#\0"
+                ):
+                    return
+                # Validate MQTT's encoded string lengths before opening a socket.
+                self._mqtt_string(topic)
+                self._mqtt_string(username)
+            except (OverflowError, UnicodeError):
+                return
+            now = loop.time()
+            duration = authorizer.get("live_stream_duration")
+            if (
+                isinstance(duration, (int, float))
+                and not isinstance(duration, bool)
+                and 0 < duration < float("inf")
+            ):
+                deadline = min(deadline, now + duration)
+            elif set_deadline is not None:
+                deadline = min(deadline, now + _LIVE_STATUS_MAX_SESSION_S)
+            limit.reschedule(deadline)
+            if set_deadline is not None:
+                set_deadline(deadline)
+            await self._read_live_status_frames(
+                *parameters,
+                connect_deadline=min(deadline, now + 10),
+                receive=receive,
+                stream_ended=stream_ended,
+                first_frame_only=first_frame_only,
+            )
+    except TimeoutError:
+        if not limit.expired():
+            raise
+    finally:
+        sessions.trial = None
+
+
+async def read_live_power_sample(
+    self: EnphaseEVClient, serial_num: str
+) -> LiveStatusFrame | None:
+    """Close the MQTT subscription once it delivers one complete frame."""
+    sample: LiveStatusFrame | None = None
+
+    def receive(observation: LiveStatusObservation) -> None:
+        nonlocal sample
+        if isinstance(observation, LiveStatusFrame):
+            sample = observation
+
+    await capture_live_status(
+        self, serial_num, receive, lambda: None, first_frame_only=True
+    )
+    return sample
 
 
 async def evse_timeseries_daily_energy(

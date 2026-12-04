@@ -110,6 +110,35 @@ and expose the actual window in `last_window_seconds`. Changing the option reloa
 the integration and starts a new calculation history. Other power sensors and
 energy counters are unchanged.
 
+### Live Power
+
+On a metered IQ Gateway site with a battery, turn on the **Live Power** switch
+to stream one shared reading to Production Power, Consumption Power, Grid Power,
+Battery Power, and Battery Overall Charge. The switch turns itself off after
+up to 15 minutes or when the stream becomes unavailable.
+
+Turn on **Enable MQTT Readings** under **Configure → Polling** to update the
+five sensors from one MQTT frame at the active polling interval between live
+sessions. MQTT follows the configured fast or slow interval as the integration
+switches between them. This option is off by default. MQTT readings are
+instantaneous. The cloud power calculation and its averaging setting apply when
+the sensors fall back to polling. Energy totals, control inputs, and grid
+operations continue to use their existing data sources.
+
+When a shared MQTT frame contains a usable relay state, **Grid Mode** updates
+with the same frame. If a scheduled sample has no usable relay, the integration
+uses the dedicated reading. During an on-demand Live Power session, routine
+relay requests wait until the session ends because they use the same stream.
+A dedicated relay read still takes priority when needed to confirm a grid
+change.
+
+To add the bundled **Enphase Live Power** dashboard card, register
+`/enphase_energy/live-power-card.js` as a **JavaScript module** under
+**Settings → Dashboards → Resources**. Then edit your dashboard, choose
+**Add card → Enphase Live Power**, and select the site's **Live Power** switch.
+The card follows the five existing sensors and shows their current source.
+[Live Power behavior and diagnostics](docs/api/live_status_trial.md)
+
 
 <p align="center">
   <picture>

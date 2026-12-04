@@ -58,6 +58,9 @@ class CurrentPowerHost(Protocol):
     @property
     def site_id(self) -> str: ...
 
+    @property
+    def mqtt_power_readings_available(self) -> bool: ...
+
     def endpoint_family_should_run(self, family: str) -> bool: ...
 
     def note_endpoint_family_success(self, family: str) -> None: ...
@@ -219,8 +222,11 @@ class CurrentPowerRuntime:
 
         fetcher = getattr(self.coordinator.client, "latest_power", None)
         if callable(fetcher):
-            if not self.coordinator.endpoint_family_should_run(
-                CURRENT_POWER_ENDPOINT_FAMILY
+            if (
+                self.coordinator.mqtt_power_readings_available
+                or not self.coordinator.endpoint_family_should_run(
+                    CURRENT_POWER_ENDPOINT_FAMILY
+                )
             ):
                 return False
             cache_until = self._cache_until_mono
@@ -242,6 +248,8 @@ class CurrentPowerRuntime:
         fetcher = getattr(coord.client, "latest_power", None)
         if not callable(fetcher):
             self.clear()
+            return
+        if coord.mqtt_power_readings_available:
             return
         now = time.monotonic()
         cache_until = self._cache_until_mono

@@ -1,12 +1,19 @@
 from __future__ import annotations
 
+import asyncio
+from datetime import timedelta
 from types import SimpleNamespace
 import time
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
+from homeassistant.util import dt as dt_util
 import pytest
+from pytest_homeassistant.common import MockConfigEntry
 
+from custom_components.enphase_ev.api_models import LiveStatusFrame
 from custom_components.enphase_ev.const import GRID_OUTAGE_CONTEXT_CACHE_TTL
+from custom_components.enphase_ev.live_status import LIVE_STATUS_FIELDS
+from custom_components.enphase_ev.runtime_data import EnphaseRuntimeData
 
 
 def test_grid_control_supported_is_unknown_before_first_payload(
@@ -389,6 +396,60 @@ async def test_refresh_grid_mode_status_wraps_non_dict_payload(
 
     assert coord._grid_mode_status_payload == {"value": None}  # noqa: SLF001
     assert coord.grid_mode_status_supported is False
+
+
+@pytest.mark.parametrize("relay", [None, "OPER_RELAY_OPEN"])
+async def test_grid_mode_waits_for_shared_sample_before_dedicated_read(
+    hass, coordinator_factory, relay
+) -> None:
+    coord = coordinator_factory()
+    runtime = EnphaseRuntimeData(coord)
+    entry = MockConfigEntry(domain="enphase_ev")
+    entry.runtime_data = runtime
+    coord.config_entry = entry
+    live_status = runtime.live_status
+    for field in LIVE_STATUS_FIELDS:
+        live_status.subscribe(field, Mock(), lambda: None)
+    battery = coord.battery_runtime
+    envoy_serial = battery.grid_envoy_serial()
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def sample(serial):
+        assert serial == envoy_serial
+        started.set()
+        await release.wait()
+        return LiveStatusFrame(100, 120, 20, 0, 75, dt_util.utcnow(), grid_relay=relay)
+
+    dedicated = coord.client.site_livestream_payload = AsyncMock(
+        return_value={"meters": {"gridRelay": "OPER_RELAY_CLOSED"}}
+    )
+    live_status.start_sampling(
+        hass, lambda: envoy_serial, sample, interval=timedelta(minutes=5)
+    )
+    try:
+        await started.wait()
+        assert not battery.grid_mode_requires_fresh_readback
+        assert battery.grid_mode_status_refresh_due()
+        refresh = hass.async_create_task(battery.async_refresh_grid_mode_status())
+        await asyncio.sleep(0)
+        assert not refresh.done()
+        dedicated.assert_not_awaited()
+        release.set()
+
+        assert await refresh is (relay is None)
+        assert battery.grid_mode_requires_fresh_readback is (relay is not None)
+        await live_status.async_stop_sampling()
+        assert battery.grid_mode_requires_fresh_readback is (relay is not None)
+        if relay is None:
+            dedicated.assert_awaited_once_with(envoy_serial)
+            assert coord.grid_mode == "on_grid"
+        else:
+            dedicated.assert_not_awaited()
+            assert await battery.async_refresh_grid_mode_status(force=True)
+            assert not battery.grid_mode_requires_fresh_readback
+    finally:
+        await live_status.async_stop_sampling()
 
 
 @pytest.mark.asyncio
