@@ -1914,7 +1914,7 @@ async def test_site_only_clears_issues_and_counters(
     coord._dns_failures = 6
     coord._last_error = "any error"
     coord.backoff_ends_utc = object()
-    coord._backoff_until = 123.0
+    coord._backoff_until = time.monotonic() - 1.0
     cancelled = {"called": False}
     coord._backoff_cancel = lambda: cancelled.__setitem__("called", True)
 
