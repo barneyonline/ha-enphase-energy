@@ -33,6 +33,7 @@ from .entity import (
 from .coordinator import EnphaseCoordinator
 from .entity import EnphaseBaseEntity
 from .entity_cleanup import prune_managed_entities
+from .evse_runtime import resolve_charge_mode_solar_choices
 from .evse_schedule_editor import (
     EvseScheduleEditorEntity,
     NEW_SCHEDULE_OPTION as EVSE_NEW_SCHEDULE_OPTION,
@@ -85,33 +86,17 @@ def _smart_charging_context(coord: EnphaseCoordinator, sn: str | None = None) ->
     return False
 
 
-def _explicit_charge_mode(
-    coord: EnphaseCoordinator, sn: str, *, include_cache: bool = True
-) -> str | None:
+def _explicit_charge_mode(coord: EnphaseCoordinator, sn: str) -> str | None:
     try:
         data = (coord.data or {}).get(sn, {})
     except Exception:
         data = {}
+    normalizer = getattr(coord, "_normalize_charge_mode_preference", None)
     for key in ("charge_mode_pref", "charge_mode"):
-        if not include_cache:
-            source = data.get(f"{key}_source") if isinstance(data, dict) else None
-            if source not in {None, "scheduler_endpoint", "explicit_status"}:
-                continue
-            if (
-                key == "charge_mode"
-                and source == "explicit_status"
-                and data.get("charge_mode_explicit_solar") is not True
-            ):
-                # Numeric effective mode 1 means solar operation; it does not
-                # distinguish the Green and Smart scheduler preferences.
-                continue
-        normalizer = getattr(coord, "_normalize_charge_mode_preference", None)
         raw = data.get(key) if isinstance(data, dict) else None
         value = normalizer(raw) if callable(normalizer) else raw
         if value is not None:
             return str(value)
-    if not include_cache:
-        return None
     cached = getattr(coord, "_cached_charge_mode_preference", None)
     value = cached(sn) if callable(cached) else None
     return str(value) if value is not None else None
@@ -730,30 +715,20 @@ class ChargeModeSelect(EnphaseBaseEntity, SelectEntity):  # type: ignore[misc]
         self._solar_mode_is_hint = False
 
     def _solar_modes(self) -> tuple[str, ...]:
-        advertised = getattr(self._coord.client, "charge_mode_solar_modes", None)
-        modes = advertised(self._sn) if callable(advertised) else None
-        explicit = _explicit_charge_mode(self._coord, self._sn, include_cache=False)
-        explicit_solar = explicit in {"SMART_CHARGING", "GREEN_CHARGING"}
+        data = (self._coord.data or {}).get(self._sn)
+        choices = resolve_charge_mode_solar_choices(
+            self._coord.client, self._sn, data if isinstance(data, dict) else {}
+        )
+        modes = choices.effective
         if (
-            isinstance(modes, tuple)
-            and modes
-            and explicit_solar
-            and explicit not in modes
+            choices.replaces_advertised
+            and not self._coord.client.invalidate_charge_mode_solar_modes(
+                self._sn, observed_at=choices.observed_at
+            )
         ):
-            # Readback confirmation can publish old coordinator data before the
-            # poll commits. Only a newer observation may replace these choices.
-            data = (self._coord.data or {}).get(self._sn) or {}
-            observed_at = data.get("fetched_at_utc")
-            if self._coord.client.invalidate_charge_mode_solar_modes(
-                self._sn,
-                observed_at=observed_at if isinstance(observed_at, str) else None,
-            ):
-                modes = None
-        if isinstance(modes, tuple):
+            modes = choices.advertised
+        if modes is not None:
             self._solar_mode_keys = modes
-            self._solar_mode_is_hint = False
-        elif explicit_solar:
-            self._solar_mode_keys = (cast(str, explicit),)
             self._solar_mode_is_hint = False
         elif self._solar_mode_keys is None or self._solar_mode_is_hint:
             cached_mode = getattr(self._coord, "_cached_charge_mode_preference", None)

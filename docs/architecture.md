@@ -83,6 +83,7 @@ poll's topology batch publishes. After a degraded cold start, the first
 authoritative charger status publishes before optional poll work. Accepted
 Summary readings for retained chargers stay available while enrichment resumes.
 Battery status and completed discovery can publish during an overlapping poll.
+Warmup republishes charger history only when its entity-facing state changes.
 
 Config-entry update handling distinguishes live-applicable options from topology
 changes. Polling, timeout, history, voltage, scheduler, pricing, and notification
@@ -328,7 +329,11 @@ the shared login and discards its late result before any auth state or Repairs
 update. A waiting manual reauthentication call returns failure without setting
 a retry cooldown when retirement cancels its login. Startup enrichment
 merges its changes into current charger data after awaits, preserving intervening
-commands, polls, and removals.
+commands, polls, and removals. Warmup compares each stage result with the last
+snapshot delivered to entity listeners before notifying them. Its working charger copies share
+nested values and replace fields. Unchanged charger snapshots reuse their
+immutable history, even when another field changes. Readiness and entity-visible
+freshness transitions still publish when charger values stay the same.
 
 Cloud request metrics are scoped to logical operations. Core refresh, startup
 warmup, session-history enrichment, and schedule sync use separate scopes, so
@@ -522,6 +527,8 @@ Runtime managers keep endpoint-family behavior out of the main coordinator:
   malformed entries in an otherwise valid response retain their prior choices.
   Scheduler choices retain their acquisition time: an older normalized snapshot
   published during command confirmation cannot invalidate a newer response.
+  Coordinator equality compares the effective choices with the same authority
+  rule used by Charge Mode, so newer evidence can publish a choice change.
   Choice values participate in semantic snapshot equality, so a scheduler-only
   visibility change updates the registered select even if its mode is unchanged.
   If choice metadata is unavailable, the select retains the solar mode observed
@@ -1243,6 +1250,11 @@ also restore a numeric balance when their units and every required contributing
 source clock are valid. Missing, future, expired, malformed or extreme restored
 readings remain unavailable. Display restoration does not authorize a new delta
 calculation from the restored watts or bypass bucket-baseline validation.
+
+Directional battery energy and power use one scan of each daily report to
+normalize buckets and reconcile charge and discharge pairs. Each keeps its own
+coverage and continuity checks. Energy retains its Recorder rounding rules and
+power retains its independent recovery checkpoint.
 
 ### Power Sensor Restart Continuity
 
