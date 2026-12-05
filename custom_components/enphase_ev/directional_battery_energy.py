@@ -1462,13 +1462,13 @@ class DirectionalBatteryEnergy:
         energy = (
             energy
             and self._loaded
-            and self._same_history_source(previous_energy, source, reported_at)
+            and self._history_accepts_report(previous_energy, source, reported_at)
         )
         power = (
             power
             and self._power_loaded
             and self._history_readable
-            and self._same_history_source(previous_power, source, reported_at)
+            and self._history_accepts_report(previous_power, source, reported_at)
             and (
                 previous_power is not None
                 or self._saved_history is None
@@ -1477,13 +1477,10 @@ class DirectionalBatteryEnergy:
         )
         if not energy and not power:
             return empty, empty
-        try:
-            expected_size = (reported_at.astimezone(zone).date() - start).days + 1
-        except OverflowError:
-            return empty, empty
         report = self._parse_daily_report(
             payload,
-            expected_size,
+            start,
+            reported_at,
             energy=energy,
             power=power,
             previous_energy=previous_energy if energy else None,
@@ -1494,17 +1491,17 @@ class DirectionalBatteryEnergy:
         energy_observation = empty
         if energy:
             energy_observation = self._apply_report(
-                report, start, zone_name, reported_at, previous_energy, for_power=False
+                report, source, reported_at, previous_energy, for_power=False
             )
         power_observation = empty
         if power and not report.has_boolean:
             power_observation = self._apply_report(
-                report, start, zone_name, reported_at, previous_power, for_power=True
+                report, source, reported_at, previous_power, for_power=True
             )
         return energy_observation, power_observation
 
     @staticmethod
-    def _same_history_source(
+    def _history_accepts_report(
         previous: _BatteryHistory | None,
         source: DirectionalBatterySource,
         reported_at: datetime,
@@ -1516,15 +1513,14 @@ class DirectionalBatteryEnergy:
     def _apply_report(
         self,
         report: _DailyBatteryReport,
-        start: date,
-        zone_name: str,
+        source: DirectionalBatterySource,
         reported_at: datetime,
         previous: _BatteryHistory | None,
         *,
         for_power: bool,
     ) -> DirectionalBatteryObservation:
         history = self._history_from_report(
-            report, start, zone_name, reported_at, previous, for_power=for_power
+            report, source, reported_at, previous, for_power=for_power
         )
         if history is None:
             return DirectionalBatteryObservation({})
@@ -1710,18 +1706,20 @@ class DirectionalBatteryEnergy:
             or self._zone_name != zone
         ):
             return False
-        result = self._evaluate(payload, start, reported_at, None, for_power=True)
-        if result is None:
-            return False
-        history, _ = result
+        report = self._parse_daily_report(
+            payload, start, reported_at, energy=False, power=True, previous_energy=None
+        )
         if (
-            history.size != recovery.bucket_count
-            or history.size != checkpoint.closed_signature_size
-            or _closed_signature(history.closed_buckets, history.size)
+            report is None
+            or report.has_boolean
+            or not any(report.totals.values())
+            or report.size != recovery.bucket_count
+            or report.size != checkpoint.closed_signature_size
+            or _closed_signature(report.closed_buckets, report.size)
             != checkpoint.closed_signature
         ):
             return False
-        return history.latest_power_wh == {
+        return report.latest_wh == {
             field: value
             for pair in recovery.pairs.values()
             for field, value in pair.wh.items()
@@ -1788,12 +1786,19 @@ class DirectionalBatteryEnergy:
     def _parse_daily_report(
         self,
         payload: dict[str, object],
-        expected_size: int,
+        start: date,
+        reported_at: datetime,
         *,
         energy: bool,
         power: bool,
         previous_energy: _BatteryHistory | None,
     ) -> _DailyBatteryReport | None:
+        zone = self._zone
+        assert zone is not None
+        try:
+            expected_size = (reported_at.astimezone(zone).date() - start).days + 1
+        except OverflowError:
+            return None
         series: dict[str, list[object]] = {}
         size = 0
         for field in _FIELDS:
@@ -1938,13 +1943,13 @@ class DirectionalBatteryEnergy:
     def _history_from_report(
         self,
         report: _DailyBatteryReport,
-        start: date,
-        zone_name: str,
+        source: DirectionalBatterySource,
         reported_at: datetime,
         previous: _BatteryHistory | None,
         *,
         for_power: bool,
     ) -> _BatteryHistory | None:
+        start, zone_name = source
         size = report.size
         totals = report.totals
         if previous is None and not any(totals.values()):
@@ -2016,7 +2021,7 @@ class DirectionalBatteryEnergy:
             if (
                 reference_signature is None
                 and checkpoint is not None
-                and checkpoint.recovery.source == (start, zone_name)
+                and checkpoint.recovery.source == source
             ):
                 reference_signature = checkpoint.closed_signature
                 reference_size = checkpoint.closed_signature_size

@@ -1735,20 +1735,28 @@ class EnphaseEVClient(MqttStreamSurface):
         """Return solar choices advertised by the last scheduler response."""
         return self._charge_mode_solar_modes.get(sn)
 
+    def charge_mode_observation_can_replace_solar_modes(
+        self, sn: str, *, observed_at: str | None
+    ) -> bool:
+        """Return whether a charger observation can supersede scheduler choices."""
+        updated_at = self._charge_mode_solar_modes_updated_at.get(sn)
+        if updated_at is None:
+            return True
+        if observed_at is None:
+            return False
+        try:
+            return datetime.fromisoformat(observed_at) > updated_at
+        except (TypeError, ValueError):
+            return False
+
     def invalidate_charge_mode_solar_modes(
         self, sn: str, *, observed_at: str | None = None
     ) -> bool:
         """Discard choices contradicted by a newer charger preference."""
-        updated_at = self._charge_mode_solar_modes_updated_at.get(sn)
-        if updated_at is not None:
-            if observed_at is None:
-                return False
-            try:
-                observation = datetime.fromisoformat(observed_at)
-                if observation <= updated_at:
-                    return False
-            except (TypeError, ValueError):
-                return False
+        if not self.charge_mode_observation_can_replace_solar_modes(
+            sn, observed_at=observed_at
+        ):
+            return False
         self._charge_mode_solar_modes.pop(sn, None)
         self._charge_mode_solar_modes_updated_at.pop(sn, None)
         return True

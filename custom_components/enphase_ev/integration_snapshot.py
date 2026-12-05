@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Mapping, cast
+from types import MappingProxyType
+from typing import TYPE_CHECKING, Mapping
 
 from .auth_refresh_state import AuthRefreshSnapshot
 from .const import (
@@ -15,12 +16,17 @@ from .const import (
 )
 from .ev_battery_preferences import EVBatteryPreferenceSnapshot
 from .evse_state import EvseControlSnapshot
+from .evse_status_health import EvseStatusObservation
 from .feature_snapshot import FeatureSnapshot
 from .current_power_runtime import CurrentPowerSample
 from .evse_feature_flags_runtime import EvseFeatureFlagsSnapshot
-from .snapshot_helpers import freeze_snapshot_mapping
-from .state_models import AIOptimisationSettings
+from .snapshot_helpers import freeze_snapshot_value, matches_frozen_snapshot
+from .state_models import AIOptimisationSettings, EndpointFamilyHealth
 from .vpp_runtime import VppSnapshot
+
+if TYPE_CHECKING:
+    from .heatpump_runtime import HeatpumpEntityFreshness
+
 
 type ChargerPayload = Mapping[str, object]
 type ChargerPayloads = Mapping[str, ChargerPayload]
@@ -35,23 +41,113 @@ _ACQUISITION_FIELDS = {
 }
 
 
+def _freeze_charger_payload(
+    payload: ChargerPayload, previous: ChargerPayload | None
+) -> ChargerPayload:
+    """Detach changed fields and keep previously frozen values that still match."""
+    frozen = {}
+    for key, value in payload.items():
+        if key in _ACQUISITION_FIELDS:
+            continue
+        if (
+            previous is not None
+            and key in previous
+            and matches_frozen_snapshot(value, previous[key])
+        ):
+            frozen[key] = previous[key]
+        else:
+            frozen[key] = freeze_snapshot_value(value)
+    if (
+        previous is not None
+        and len(frozen) == len(previous)
+        and all(
+            key in previous and value is previous[key] for key, value in frozen.items()
+        )
+    ):
+        return previous
+    return MappingProxyType(frozen)
+
+
 def freeze_charger_data(
     data: Mapping[str, Mapping[str, object]],
+    *,
+    previous: ChargerPayloads | None = None,
 ) -> ChargerPayloads:
-    """Freeze semantic charger data once, excluding acquisition-only metadata."""
+    """Detach semantic charger data, reusing unchanged portions of the last snapshot."""
+    cached = previous or {}
+    chargers = {
+        str(serial): _freeze_charger_payload(payload, cached.get(str(serial)))
+        for serial, payload in data.items()
+    }
+    if (
+        previous is not None
+        and len(chargers) == len(previous)
+        and all(payload is previous.get(serial) for serial, payload in chargers.items())
+    ):
+        return previous
+    return MappingProxyType(chargers)
 
-    return cast(
-        ChargerPayloads,
-        freeze_snapshot_mapping(
-            {
-                str(serial): {
-                    key: value
-                    for key, value in payload.items()
-                    if key not in _ACQUISITION_FIELDS
-                }
-                for serial, payload in data.items()
-            }
-        ),
+
+def _endpoint_family_publication_flags(
+    state: EndpointFamilyHealth,
+) -> tuple[object, ...]:
+    return (
+        state.consecutive_failures,
+        state.last_status,
+        state.cooldown_active,
+        state.support_state,
+        state.degraded,
+        state.partial_success,
+        state.using_cached_data,
+        state.cache_stale,
+    )
+
+
+_DEFAULT_ENDPOINT_PUBLICATION_FLAGS = _endpoint_family_publication_flags(
+    EndpointFamilyHealth()
+)
+
+
+def freeze_endpoint_health(
+    families: tuple[tuple[str, EndpointFamilyHealth], ...],
+) -> tuple[tuple[str, tuple[object, ...]], ...]:
+    """Capture visible health flags without distinguishing untouched family entries."""
+    return tuple(
+        (family, flags)
+        for family, state in families
+        if (flags := _endpoint_family_publication_flags(state))
+        != _DEFAULT_ENDPOINT_PUBLICATION_FLAGS
+    )
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CloudDiagnosticObservation:
+    """Cloud diagnostics shown by entities during enrichment."""
+
+    last_success_utc: datetime | None = None
+    last_failure_utc: datetime | None = None
+    latency_ms: int | None = None
+    backoff_ends_utc: datetime | None = None
+    evse_status: EvseStatusObservation = field(default_factory=EvseStatusObservation)
+    endpoint_failures: tuple[tuple[str, str | None, datetime | None], ...] = ()
+    failure_description: str | None = None
+    failure_response: str | None = None
+    failure_source: str | None = None
+    failure_endpoint: str | None = None
+    payload_failure_kind: str | None = None
+    payload_using_stale: bool = False
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class EnrichmentState:
+    """Entity-visible observations kept out of routine poll equality."""
+
+    tariff_billing_utc: datetime | None = None
+    tariff_rates_utc: datetime | None = None
+    system_events_utc: datetime | None = None
+    heatpump: HeatpumpEntityFreshness | None = None
+    cloud_diagnostics: CloudDiagnosticObservation = field(
+        default_factory=CloudDiagnosticObservation
     )
 
 
@@ -86,8 +182,18 @@ class IntegrationSnapshot:
     runtime_revisions: tuple[tuple[str, int], ...] = ()
     # Stage publication preserves these freshness transitions independently of
     # the regular coordinator's poll equality.
-    enrichment_freshness: tuple[datetime | None, ...] = field(default=(), compare=False)
+    enrichment_state: EnrichmentState = field(
+        default_factory=EnrichmentState, compare=False
+    )
     revision: int = field(default=0, compare=False)
+
+    def matches_enrichment(self, other: IntegrationSnapshot) -> bool:
+        """Compare the fields a warmup dispatch can change for listeners."""
+        return (
+            self == other
+            and self.current_power == other.current_power
+            and self.enrichment_state == other.enrichment_state
+        )
 
 
 class CoordinatorData(dict[str, dict[str, object]]):

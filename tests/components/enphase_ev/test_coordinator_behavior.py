@@ -5299,9 +5299,9 @@ async def test_startup_warmup_publishes_manager_only_state(
     coord = coordinator_factory(
         data={} if family == "vpp" else {RANDOM_SERIAL: {"status": "NORMAL"}}
     )
-    coord.config_entry = SimpleNamespace(
-        options={OPT_VPP_EVENTS_ENABLED: True}, pref_disable_polling=True
-    )
+    entry = MockConfigEntry(domain=DOMAIN, options={OPT_VPP_EVENTS_ENABLED: True})
+    entry.add_to_hass(coord.hass)
+    coord.config_entry = entry
     coord.energy.site_energy = None
     coord._current_power_consumption_w = None  # noqa: SLF001
     for attr in (

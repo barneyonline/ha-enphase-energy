@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from copy import deepcopy
 from datetime import UTC, datetime, timedelta
 from time import monotonic
@@ -14,13 +15,26 @@ from homeassistant.config_entries import ConfigEntryState
 from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.entity_component import EntityComponent
+from homeassistant.helpers.update_coordinator import UpdateFailed
 from homeassistant.util import dt as dt_util
 
 from custom_components.enphase_ev import api
 from custom_components.enphase_ev.auth_refresh_state import AuthRefreshState
-from custom_components.enphase_ev.const import DOMAIN
+from custom_components.enphase_ev.binary_sensor import (
+    SiteActiveSystemEventsBinarySensor,
+)
+from custom_components.enphase_ev.const import (
+    AUTH_APP_SETTING,
+    DOMAIN,
+    EVSE_SESSION_HISTORY_DAY,
+    GREEN_BATTERY_SETTING,
+)
 from custom_components.enphase_ev.refresh_plan import RefreshPlan, WARMUP_HISTORY_STAGE
 from custom_components.enphase_ev.refresh_runner import merge_warmup_enrichment
+from custom_components.enphase_ev.sensor import (
+    EnphaseCloudLatencySensor,
+    EnphaseSiteServiceStatusSensor,
+)
 from custom_components.enphase_ev.state_models import EndpointFamilyHealth
 
 from .conftest import confirm_cached_reload_chargers
@@ -1308,7 +1322,20 @@ async def test_reload_quiesces_a_runtime_without_an_energy_manager(coordinator_f
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("change", ["none", "tariff", "event_history", "current_power"])
+@pytest.mark.parametrize(
+    "change",
+    [
+        "none",
+        "tariff",
+        "event_history",
+        "current_power",
+        "_hems_devices_last_success_utc",
+        "_heatpump_runtime_state_last_success_utc",
+        "_heatpump_daily_consumption_last_success_utc",
+        "_heatpump_daily_split_last_success_utc",
+        "_heatpump_power_last_success_utc",
+    ],
+)
 async def test_warmup_dispatches_only_observable_stage_changes(
     coordinator_factory, monkeypatch, change
 ):
@@ -1318,16 +1345,21 @@ async def test_warmup_dispatches_only_observable_stage_changes(
 
     coord = coordinator_factory(data={})
     sessions = SessionHistory([{"energy_kwh": 1.5}])
-    data = {"EVSE": {"energy_today_sessions": sessions}} if change == "none" else {}
-    coord.publish_enrichment(data)
+    data = (
+        {"EVSE": {"energy_today_sessions": sessions}}
+        if change == "none" or change.startswith("_")
+        else {}
+    )
+    coord.publish_enrichment(data, only_when_changed=True)
     first_publication = coord.data
     listener = Mock()
-    monkeypatch.setattr(coord, "async_update_listeners", listener)
+    remove_listener = coord.async_add_listener(listener)
     monkeypatch.setattr(coord.refresh_runner, "async_start_startup_power", AsyncMock())
     monkeypatch.setattr(coord.discovery_snapshot, "schedule_save", Mock())
 
     async def run_stage(_timings, *, plan):
-        if plan.stages[0].stage_key != "state":
+        stage = "heatpump" if change.startswith("_heatpump") else "state"
+        if plan.stages[0].stage_key != stage:
             return
         now = datetime(2026, 12, 5, tzinfo=UTC)
         if change == "tariff":
@@ -1336,19 +1368,470 @@ async def test_warmup_dispatches_only_observable_stage_changes(
             coord.system_events_runtime._history_last_success_utc = now
         elif change == "current_power":
             coord._current_power_consumption_w = 123.0
+        elif change.startswith("_"):
+            setattr(coord.heatpump_state, change, now)
 
     monkeypatch.setattr(
         coord.refresh_runner, "async_run_refresh_plan", AsyncMock(side_effect=run_stage)
     )
-    await coord.refresh_runner.async_startup_warmup_runner()
+    try:
+        await coord.refresh_runner.async_startup_warmup_runner()
+    finally:
+        remove_listener()
 
     if change == "none":
         listener.assert_not_called()
         assert coord.data is first_publication
     else:
         listener.assert_called_once_with()
-        assert coord.data == {}
+        assert coord.data == data
+    assert coord.integration_snapshot.chargers is first_publication.snapshot.chargers
     coord.discovery_snapshot.schedule_save.assert_called_once()
+
+
+def test_enrichment_updates_raw_acquisition_time_without_dispatch(coordinator_factory):
+    coord = coordinator_factory(serials=["EVSE"])
+    coord.async_set_updated_data({"EVSE": {"fetched_at_utc": "old"}})
+    listener = Mock()
+    remove_listener = coord.async_add_listener(listener)
+    try:
+        coord.publish_enrichment(
+            {"EVSE": {"fetched_at_utc": "new"}}, only_when_changed=True
+        )
+    finally:
+        remove_listener()
+
+    assert coord.data["EVSE"]["fetched_at_utc"] == "new"
+    listener.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_silent_core_poll_does_not_consume_warmup_freshness(
+    coordinator_factory, monkeypatch
+):
+    coord = coordinator_factory(serials=["EVSE"])
+    data = {"EVSE": {"charging": False}}
+    coord.tariff_last_refresh_utc = datetime(2026, 12, 5, tzinfo=UTC)
+    coord.async_set_updated_data(data)
+    listener = Mock()
+    remove_listener = coord.async_add_listener(listener)
+    monkeypatch.setattr(coord, "_async_update_data_impl", AsyncMock(return_value=data))
+    refreshed_at = coord.tariff_last_refresh_utc + timedelta(minutes=1)
+    try:
+        # The warmup read advances a displayed timestamp while the rest of its
+        # stage is still running. An equal core poll installs it silently.
+        coord.tariff_last_refresh_utc = refreshed_at
+        await coord.async_refresh()
+        listener.assert_not_called()
+
+        coord.publish_enrichment(data, only_when_changed=True)
+        listener.assert_called_once_with()
+
+        coord.publish_enrichment(data, only_when_changed=True)
+        listener.assert_called_once_with()
+    finally:
+        remove_listener()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    (
+        "always_update",
+        "initially_healthy",
+        "distinct_core_result",
+        "latency_ms",
+        "expected_calls",
+    ),
+    [
+        (False, True, False, None, 1),
+        (False, True, False, 125, 2),
+        (False, True, True, None, 2),
+        (False, False, False, None, 2),
+        (True, True, False, None, 2),
+    ],
+)
+async def test_in_flight_core_poll_after_warmup_publication(
+    coordinator_factory,
+    monkeypatch,
+    always_update,
+    initially_healthy,
+    distinct_core_result,
+    latency_ms,
+    expected_calls,
+):
+    coord = coordinator_factory(serials=["EVSE"])
+    coord.always_update = always_update
+    data = {"EVSE": {"charging": False}}
+    coord.async_set_updated_data(data)
+    if not initially_healthy:
+        coord.async_set_update_error(UpdateFailed("earlier poll failed"))
+    polling = asyncio.Event()
+    finish_poll = asyncio.Event()
+
+    async def run_core(_context):
+        polling.set()
+        await finish_poll.wait()
+        coord.latency_ms = latency_ms
+        return {"EVSE": {"charging": distinct_core_result}}
+
+    monkeypatch.setattr(coord, "_async_update_data_impl", run_core)
+    sensor = EnphaseCloudLatencySensor(coord)
+    observations = []
+    remove_listener = coord.async_add_listener(
+        lambda: observations.append(sensor.native_value)
+    )
+    refresh = asyncio.create_task(coord.async_refresh())
+    try:
+        await polling.wait()
+        coord.note_scheduler_unavailable()
+        coord.publish_enrichment(data, only_when_changed=True)
+        assert observations == [None]
+
+        finish_poll.set()
+        await refresh
+        assert coord.last_update_success
+        assert coord.data["EVSE"]["charging"] is distinct_core_result
+        assert len(observations) == expected_calls
+        assert observations[-1] == latency_ms
+
+        coord.async_set_updated_data(dict(coord.data))
+        assert len(observations) == expected_calls + 1
+    finally:
+        finish_poll.set()
+        await refresh
+        remove_listener()
+
+
+@pytest.mark.asyncio
+async def test_in_flight_core_poll_publishes_late_charger_status_success(
+    coordinator_factory, monkeypatch
+):
+    coord = coordinator_factory(serials=["EVSE"])
+    data = {"EVSE": {"charging": False}}
+    observed_at = datetime(2026, 12, 5, tzinfo=UTC)
+    monkeypatch.setattr(dt_util, "utcnow", lambda: observed_at)
+    await coord.evse_status_health.async_success()
+    coord.async_set_updated_data(data)
+    polling = asyncio.Event()
+    finish_poll = asyncio.Event()
+
+    async def run_core(_context):
+        # Core-wide timestamps are available while optional work is still running.
+        coord.last_success_utc = observed_at
+        polling.set()
+        await finish_poll.wait()
+        await coord.evse_status_health.async_success()
+        return data
+
+    monkeypatch.setattr(coord, "_async_update_data_impl", run_core)
+    sensor = EnphaseSiteServiceStatusSensor(coord)
+    observations = []
+    remove_listener = coord.async_add_listener(
+        lambda: observations.append(
+            sensor.extra_state_attributes["charger_status_last_success_utc"]
+        )
+    )
+    refresh = asyncio.create_task(coord.async_refresh())
+    try:
+        await polling.wait()
+        original_status_success = observed_at.isoformat()
+        observed_at += timedelta(seconds=1)
+        coord.note_scheduler_unavailable()
+        coord.publish_enrichment(data, only_when_changed=True)
+        assert observations == [original_status_success]
+
+        finish_poll.set()
+        await refresh
+        assert observations == [original_status_success, observed_at.isoformat()]
+    finally:
+        finish_poll.set()
+        await refresh
+        remove_listener()
+
+
+@pytest.mark.asyncio
+async def test_failed_core_poll_dispatches_live_warmup_observations_only_once(
+    coordinator_factory, monkeypatch
+):
+    coord = coordinator_factory(serials=["EVSE"])
+    data = {"EVSE": {"charging": False}}
+    coord.async_set_updated_data(data)
+    event_sensor = SiteActiveSystemEventsBinarySensor(coord)
+    observations = []
+    remove_listener = coord.async_add_listener(
+        lambda: observations.append(
+            event_sensor.extra_state_attributes["last_success_utc"]
+        )
+    )
+    failure = AsyncMock(side_effect=UpdateFailed("charger poll failed"))
+    monkeypatch.setattr(coord, "_async_update_data_impl", failure)
+    refreshed_at = datetime(2026, 12, 5, tzinfo=UTC)
+
+    try:
+        # An events read succeeds before the rest of its warmup stage finishes.
+        coord.system_events_runtime._last_success_utc = refreshed_at
+        await coord.async_refresh()
+        assert coord.last_update_success is False
+        assert event_sensor.available
+        assert observations == [refreshed_at.isoformat()]
+
+        coord.publish_enrichment(data, only_when_changed=True)
+        assert observations == [refreshed_at.isoformat()]
+        assert coord.last_update_success is False
+    finally:
+        remove_listener()
+
+
+@pytest.mark.asyncio
+async def test_noop_enrichment_replaces_silently_advanced_freshness(
+    coordinator_factory, monkeypatch
+):
+    coord = coordinator_factory(serials=["EVSE"])
+    data = {"EVSE": {"charging": False}}
+    original = datetime(2026, 12, 5, tzinfo=UTC)
+    coord.tariff_last_refresh_utc = original
+    coord.async_set_updated_data(data)
+    listener = Mock()
+    remove_listener = coord.async_add_listener(listener)
+    monkeypatch.setattr(coord, "_async_update_data_impl", AsyncMock(return_value=data))
+
+    try:
+        coord.tariff_last_refresh_utc = original + timedelta(minutes=1)
+        await coord.async_refresh()
+        observed = coord.data.snapshot.enrichment_state
+        listener.assert_not_called()
+
+        coord.tariff_last_refresh_utc = original
+        coord.publish_enrichment(data, only_when_changed=True)
+        listener.assert_not_called()
+        assert coord.data.snapshot.enrichment_state != observed
+        assert (
+            coord.data.snapshot.enrichment_state
+            == coord.integration_snapshot.enrichment_state
+        )
+    finally:
+        remove_listener()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("family", ["scheduler", "auth_settings"])
+async def test_warmup_notifies_after_control_family_recovers_with_unchanged_settings(
+    coordinator_factory, monkeypatch, family
+):
+    coord = coordinator_factory(serials=["EVSE"])
+    serial = "EVSE"
+    data = {serial: {}}
+    runtime = coord.evse_runtime
+    if family == "scheduler":
+        method = "green_charging_settings"
+        payload = [{"chargerSettingName": GREEN_BATTERY_SETTING, "enabled": False}]
+        read = runtime.async_get_green_battery_setting
+        fail = coord.note_scheduler_unavailable
+        cache = runtime.state._green_battery_cache
+    else:
+        method = "charger_auth_settings"
+        payload = [{"key": AUTH_APP_SETTING, "value": False}]
+        read = runtime.async_get_auth_settings
+        fail = coord.note_auth_settings_unavailable
+        cache = runtime.state._auth_settings_cache
+    source = AsyncMock(return_value=payload)
+    monkeypatch.setattr(coord.client, method, source)
+    first = await read(serial)
+    fail("temporarily unavailable")
+    setattr(coord, f"_{family}_backoff_until", 0)
+    cache[serial] = (*cache[serial][:-1], -1e9)
+    coord.publish_enrichment(data, only_when_changed=True)
+    assert getattr(coord, f"{family}_available") is False
+    listener = Mock()
+    remove_listener = coord.async_add_listener(listener)
+
+    try:
+        assert await read(serial) == first
+        assert source.await_count == 2
+        coord.publish_enrichment(data, only_when_changed=True)
+        assert getattr(coord, f"{family}_available") is True
+        listener.assert_called_once_with()
+    finally:
+        remove_listener()
+
+
+@pytest.mark.asyncio
+async def test_new_scheduler_failure_diagnostics_notify_with_same_reason(
+    coordinator_factory, monkeypatch
+):
+    coord = coordinator_factory(serials=["EVSE"])
+    data = {"EVSE": {"charging": False}}
+    now = datetime(2026, 12, 5, tzinfo=UTC)
+    monkeypatch.setattr(dt_util, "utcnow", lambda: now)
+    source = AsyncMock(side_effect=api.SchedulerUnavailable("scheduler unavailable"))
+    monkeypatch.setattr(coord.client, "green_charging_settings", source)
+
+    await coord.evse_runtime.async_get_green_battery_setting("EVSE")
+    coord.publish_enrichment(data, only_when_changed=True)
+    sensor = EnphaseSiteServiceStatusSensor(coord)
+    observations = []
+    remove_listener = coord.async_add_listener(
+        lambda: observations.append(sensor.extra_state_attributes["last_failure_utc"])
+    )
+    try:
+        now += timedelta(minutes=2)
+        coord._scheduler_backoff_until = 0
+        await coord.evse_runtime.async_get_green_battery_setting("EVSE")
+        coord.publish_enrichment(data, only_when_changed=True)
+        assert source.await_count == 2
+        assert observations == [now.isoformat()]
+    finally:
+        remove_listener()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("family", "visible"),
+    [("inverter_parameter_telemetry", True), ("activation_grid_profile", False)],
+)
+async def test_warmup_compares_visible_partial_read_failures(
+    coordinator_factory, monkeypatch, family, visible
+):
+    coord = coordinator_factory(serials=["EVSE"])
+    data = {"EVSE": {"charging": False}}
+    now = datetime(2026, 12, 5, tzinfo=UTC)
+    monkeypatch.setattr(dt_util, "utcnow", lambda: now)
+    health = coord._endpoint_family_state(family)
+
+    def record_partial_read(reason):
+        coord.note_endpoint_family_success(family, success_ttl_s=300)
+        health.partial_success = True
+        health.degraded = False
+        health.last_error = reason
+
+    record_partial_read("First failed parameter")
+    coord.publish_enrichment(data, only_when_changed=True)
+    sensor = EnphaseSiteServiceStatusSensor(coord)
+    listener = Mock()
+    monkeypatch.setattr(sensor, "async_write_ha_state", listener)
+    remove_listener = coord.async_add_listener(sensor._handle_coordinator_update)
+    try:
+        now += timedelta(minutes=10)
+        record_partial_read("Second failed parameter")
+        coord.publish_enrichment(data, only_when_changed=True)
+        details = sensor.extra_state_attributes["endpoint_failure_details"]
+        if visible:
+            assert details[family] == {
+                "reason": "Second failed parameter",
+                "retry_utc": (now + timedelta(seconds=300)).isoformat(),
+            }
+            listener.assert_called_once_with()
+        else:
+            assert family not in details
+            listener.assert_not_called()
+    finally:
+        remove_listener()
+
+
+def test_warmup_ignores_new_default_endpoint_health(coordinator_factory):
+    coord = coordinator_factory(serials=["EVSE"])
+    data = {"EVSE": {"charging": False}}
+    coord.async_set_updated_data(data)
+    listener = Mock()
+    remove_listener = coord.async_add_listener(listener)
+    try:
+        # Platform setup can inspect these endpoints before their first read.
+        coord._endpoint_family_state("system_events")
+        coord._endpoint_family_state("system_event_history")
+        coord.publish_enrichment(data, only_when_changed=True)
+        listener.assert_not_called()
+    finally:
+        remove_listener()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("family", ["session_history", "evse_timeseries", "hems_auth"])
+async def test_warmup_updates_service_status_when_cached_charger_data_is_unchanged(
+    coordinator_factory, monkeypatch, family
+):
+    coord = coordinator_factory(serials=["EVSE"])
+    serial = "EVSE"
+    day_key = dt_util.as_local(dt_util.now()).date().isoformat()
+    expired = time.monotonic() - 7200
+    sensor = EnphaseSiteServiceStatusSensor(coord)
+    monkeypatch.setattr(sensor, "async_write_ha_state", Mock())
+    if family == "session_history":
+        sessions = [{"session_id": "fixture", "energy_kwh": 1.25}]
+        coord.session_history._cache[(serial, day_key)] = (expired, sessions)
+        data = {
+            serial: {
+                "energy_today_sessions": sessions,
+                "energy_today_sessions_kwh": 1.25,
+                EVSE_SESSION_HISTORY_DAY: day_key,
+            }
+        }
+        monkeypatch.setattr(
+            coord.client,
+            "session_history_filter_criteria",
+            AsyncMock(side_effect=api.SessionHistoryUnavailable("fixture outage")),
+        )
+    elif family == "evse_timeseries":
+        cached = {serial: {"energy_kwh": 1.25}}
+        timeseries = coord.evse_timeseries
+        timeseries._daily_cache[day_key] = (expired, cached)
+        timeseries._lifetime_cache = (expired, cached)
+        data = {
+            serial: {
+                "evse_daily_energy_kwh": 1.25,
+                "evse_lifetime_energy_kwh": 1.25,
+                "evse_timeseries_source": "evse_timeseries",
+            }
+        }
+        for endpoint in ("daily", "lifetime"):
+            monkeypatch.setattr(
+                coord.client,
+                f"evse_timeseries_{endpoint}_energy",
+                AsyncMock(side_effect=api.EVSETimeseriesUnavailable("fixture outage")),
+            )
+    else:
+        data = {serial: {}}
+    remove_listener = coord.async_add_listener(sensor._handle_coordinator_update)
+
+    try:
+        coord.publish_enrichment(data, only_when_changed=True)
+        assert family not in sensor.extra_state_attributes["degraded_services"]
+        if family == "session_history":
+            await coord.refresh_runner.async_refresh_session_state_for_warmup()
+        elif family == "evse_timeseries":
+            await coord.refresh_runner.async_refresh_evse_timeseries_for_warmup()
+        else:
+            coord._hems_auth_backoff_until = time.monotonic() + 60
+            coord.publish_enrichment(data, only_when_changed=True)
+
+        assert coord.data == data
+        assert family in sensor.extra_state_attributes["degraded_services"]
+    finally:
+        remove_listener()
+
+
+def test_snapshot_comparison_does_not_clear_or_persist_expired_hems_backoff(
+    coordinator_factory, monkeypatch
+):
+    coord = coordinator_factory(serials=["EVSE"])
+    data = {"EVSE": {"charging": False}}
+    coord.async_set_updated_data(data)
+    expired = time.monotonic() - 1
+    coord._hems_auth_backoff_until = expired
+    persist = Mock()
+    monkeypatch.setattr(coord, "_persist_hems_auth_circuit_state", persist)
+    listener = Mock()
+    remove_listener = coord.async_add_listener(listener)
+    try:
+        coord.publish_enrichment(data, only_when_changed=True)
+        assert coord._hems_auth_backoff_until == expired
+        persist.assert_not_called()
+        listener.assert_not_called()
+
+        assert coord._hems_auth_backoff_remaining_s() is None
+        assert coord._hems_auth_backoff_until is None
+        persist.assert_called_once_with()
+    finally:
+        remove_listener()
 
 
 def test_observation_timestamp_excluded_but_command_auth_health_changes_publish(

@@ -611,6 +611,11 @@ class SystemEventsRuntime:
         return self._events
 
     @property
+    def last_success_utc(self) -> datetime | None:
+        """Return the source freshness shown by the active-events entity."""
+        return self._last_success_utc
+
+    @property
     def available(self) -> bool:
         """Return whether at least one valid response has been received."""
 
@@ -1324,7 +1329,6 @@ class SystemEventsRuntime:
         device_types.update(
             event.device_type for event in self._events if event.high_impact
         )
-        health = self.coordinator._endpoint_family_state(SYSTEM_EVENTS_ENDPOINT_FAMILY)
         return {
             "available": self.available,
             "active_count": self.active_count,
@@ -1336,7 +1340,10 @@ class SystemEventsRuntime:
                 self._last_success_utc.isoformat() if self._last_success_utc else None
             ),
             "using_cached_data": bool(
-                self.available and health.consecutive_failures > 0
+                self.available
+                and self.coordinator.endpoint_family_has_failures(
+                    SYSTEM_EVENTS_ENDPOINT_FAMILY
+                )
             ),
             "truncated": self._snapshot_truncated,
             "repairs_enabled": self.repairs_enabled,

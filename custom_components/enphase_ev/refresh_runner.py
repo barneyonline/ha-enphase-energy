@@ -410,7 +410,7 @@ class RefreshRunner:
                     enriched,
                     removed_serials=previous_serials - enriched.keys(),
                 )
-                coordinator.publish_enrichment(enriched)
+                coordinator.publish_enrichment(enriched, only_when_changed=True)
         finally:
             ready = self._warmup_chargers_ready
             if ready is not None and not coordinator.reload_core_refresh_pending:
@@ -721,7 +721,9 @@ class RefreshRunner:
             and coordinator.data is not None
             and coordinator.current_power_snapshot.w is not None
         ):
-            coordinator.publish_enrichment(dict(coordinator.data))
+            coordinator.publish_enrichment(
+                dict(coordinator.data), only_when_changed=True
+            )
 
     async def async_refresh_battery_status_for_warmup(self) -> None:
         coordinator = self._coordinator
@@ -732,7 +734,9 @@ class RefreshRunner:
             refreshed or coordinator.battery_runtime.has_observed_status
         ) and coordinator.data is not None:
             coordinator.inventory_runtime.publish_pending_topology()
-            coordinator.publish_enrichment(dict(coordinator.data))
+            coordinator.publish_enrichment(
+                dict(coordinator.data), only_when_changed=True
+            )
 
     async def async_refresh_warmup_topology(
         self, refresh: Callable[[], Awaitable[object]]
@@ -798,7 +802,7 @@ class RefreshRunner:
                 coordinator.evse_timeseries.merge_charger_payloads(
                     target, day_local=current_day
                 )
-                coordinator.publish_enrichment(target)
+                coordinator.publish_enrichment(target, only_when_changed=True)
             if not rollover:
                 return
             read_day = current_day
@@ -829,6 +833,7 @@ class RefreshRunner:
                 )
         if received:
             coordinator.diagnostics.sync_session_history_issue()
+        self._publish_warmup_site_state()
 
     async def async_refresh_secondary_evse_state_for_warmup(
         self, new_serials: tuple[str, ...] = ()

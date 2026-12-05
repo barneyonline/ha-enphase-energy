@@ -68,6 +68,15 @@ _ENTRY_REPAIR_ISSUE_IDS = _DEGRADED_SERVICE_REPAIR_ISSUE_IDS | {
 }
 
 
+def is_visible_endpoint_failure(family: str, error: object) -> bool:
+    """Identify endpoint failure details shown by Service Status."""
+    return (
+        family not in _NON_DEGRADING_OPTIONAL_ENDPOINT_FAMILIES
+        and isinstance(error, str)
+        and bool(error)
+    )
+
+
 class CoordinatorDiagnostics:
     """Diagnostics, payload health, and repair-issue helpers for the coordinator."""
 
@@ -1170,10 +1179,8 @@ class CoordinatorDiagnostics:
                 "retry_utc": state.get("next_retry_utc"),
             }
             for family, state in endpoint_family_health.items()
-            if family not in _NON_DEGRADING_OPTIONAL_ENDPOINT_FAMILIES
-            and isinstance(state, dict)
-            and isinstance(state.get("last_error"), str)
-            and bool(state.get("last_error"))
+            if isinstance(state, dict)
+            and is_visible_endpoint_failure(family, state.get("last_error"))
         }
 
         degraded_services = [

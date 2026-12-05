@@ -8,6 +8,7 @@ from collections.abc import Callable
 import random
 import re
 import time
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, TypeVar, cast
 
@@ -87,6 +88,16 @@ async def async_load_status_history(
     }
 
 
+@dataclass(frozen=True, slots=True)
+class EvseStatusObservation:
+    """Current charger-status diagnostics exposed to entities."""
+
+    available: bool = True
+    last_success_utc: str | None = None
+    next_retry_utc: datetime | None = None
+    http_status: int | None = None
+
+
 class EvseStatusHealth:
     """Own only charger-status cooldown; sibling refreshes remain independent."""
 
@@ -109,21 +120,30 @@ class EvseStatusHealth:
             and time.monotonic() < self._next_retry_mono
         )
 
-    def diagnostics(self) -> dict[str, object]:
-        return {
-            "endpoint": "charger_status",
-            "available": self.available,
-            "last_success_utc": self.last_success_utc,
-            "next_retry_utc": (
-                self.next_retry_utc.isoformat()
-                if self.cooldown_active and self.next_retry_utc
-                else None
-            ),
-            "http_status": (
-                self._failures[-1]["http_status"]
+    @property
+    def observation(self) -> EvseStatusObservation:
+        """Capture the current status without copying persisted incidents."""
+        return EvseStatusObservation(
+            available=self.available,
+            last_success_utc=self.last_success_utc,
+            next_retry_utc=self.next_retry_utc if self.cooldown_active else None,
+            http_status=(
+                cast(int, self._failures[-1]["http_status"])
                 if self._failures and not self.available
                 else None
             ),
+        )
+
+    def diagnostics(self) -> dict[str, object]:
+        status = self.observation
+        return {
+            "endpoint": "charger_status",
+            "available": status.available,
+            "last_success_utc": status.last_success_utc,
+            "next_retry_utc": (
+                status.next_retry_utc.isoformat() if status.next_retry_utc else None
+            ),
+            "http_status": status.http_status,
             "failures": [dict(record) for record in self._failures],
         }
 

@@ -14,10 +14,12 @@ from custom_components.enphase_ev.tariff import (
 )
 from custom_components.enphase_ev.system_events import StandingAlarm
 from custom_components.enphase_ev.feature_snapshot import (
-    _matches_frozen,
     capture_feature_snapshot,
 )
-from custom_components.enphase_ev.snapshot_helpers import freeze_snapshot_mapping
+from custom_components.enphase_ev.snapshot_helpers import (
+    freeze_snapshot_mapping,
+    matches_frozen_snapshot,
+)
 from custom_components.enphase_ev.state_models import (
     BatteryState,
     BatteryControlCapability,
@@ -169,7 +171,7 @@ async def test_manager_only_changes_notify_coordinator_listeners(
     ],
 )
 def test_comparison_preserves_container_content(value, frozen, matches):
-    assert _matches_frozen(value, frozen) is matches
+    assert matches_frozen_snapshot(value, frozen) is matches
 
 
 def test_site_snapshots_detach_mutable_dataclasses_and_nested_tariff_seasons():

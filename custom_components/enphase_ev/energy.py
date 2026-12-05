@@ -673,18 +673,6 @@ class EnergyManager:
         state.pending_count = 0
         return last, None
 
-    def _directional_battery_totals(
-        self,
-        payload: dict[str, object],
-        source: datetime | None,
-        *,
-        for_power: bool = False,
-    ) -> dict[str, tuple[float, int]]:
-        energy, power = self._directional_battery_observations(
-            payload, source, energy=not for_power, power=for_power
-        )
-        return power.totals if for_power else energy.totals
-
     def _directional_battery_observations(
         self,
         payload: dict[str, object],
@@ -1432,24 +1420,26 @@ class EnergyManager:
             if self._directional_battery_energy_enabled:
                 directional_energy_blocked = not self._directional_energy_active()
                 self._directional_energy_waiting = directional_energy_blocked
-            energy_observation, observation = self._directional_battery_observations(
-                payload,
-                directional_source,
-                energy=self._directional_battery_energy_enabled
-                and not directional_energy_blocked,
-                power=power is not None
-                and (
-                    power.source_clock_is_current(directional_source)
-                    or self._directional_battery.pending_power_revision_at
-                    == directional_source
-                ),
+            energy_observation, power_observation = (
+                self._directional_battery_observations(
+                    payload,
+                    directional_source,
+                    energy=self._directional_battery_energy_enabled
+                    and not directional_energy_blocked,
+                    power=power is not None
+                    and (
+                        power.source_clock_is_current(directional_source)
+                        or self._directional_battery.pending_power_revision_at
+                        == directional_source
+                    ),
+                )
             )
             directional_totals = energy_observation.totals
             recovery = None
             if power is not None:
-                power_totals = observation.totals
+                power_totals = power_observation.totals
                 publish_power = (
-                    bool(power_totals) or observation.closed_revision is not None
+                    bool(power_totals) or power_observation.closed_revision is not None
                 )
                 if power_totals:
                     power.observe(
@@ -1471,7 +1461,7 @@ class EnergyManager:
                     power.reject_report(
                         directional_source,
                         self._directional_battery.power_startup_for_rejected_report(),
-                        closed_revision=observation.closed_revision,
+                        closed_revision=power_observation.closed_revision,
                     )
                 recovery = power.recovery_checkpoint(directional_source)
             if directional_totals or recovery is not None:

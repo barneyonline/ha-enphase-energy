@@ -49,7 +49,7 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, Upda
 from homeassistant.util import dt as dt_util
 
 from .cloud_retry import ReadCooldown, retry_after_delay
-from .evse_status_health import EvseStatusHealth
+from .evse_status_health import EvseStatusHealth, EvseStatusObservation
 
 from .api import (
     AuthTokens,
@@ -158,7 +158,7 @@ from .const import (
     DEFAULT_SESSION_HISTORY_INTERVAL_MIN,
 )
 from .battery_runtime import BatteryRuntime
-from .coordinator_diagnostics import CoordinatorDiagnostics
+from .coordinator_diagnostics import CoordinatorDiagnostics, is_visible_endpoint_failure
 from .current_power_runtime import CurrentPowerRuntime, CurrentPowerSample
 from .directional_battery_energy import (
     directional_battery_entities_loaded,
@@ -190,6 +190,7 @@ from .evse_runtime import (
     EvseRuntime,
     apply_evse_settings_payload,
     evse_power_is_actively_charging,
+    resolve_charge_mode_solar_choices,
 )
 from .evse_power import (
     EVSE_ACTIVE_POWER_STATUSES,
@@ -208,9 +209,12 @@ from .heatpump_runtime import HeatpumpRuntime
 from .inventory_runtime import CoordinatorTopologySnapshot, InventoryRuntime
 from .inventory_view import InventoryView
 from .integration_snapshot import (
+    CloudDiagnosticObservation,
     CoordinatorData,
+    EnrichmentState,
     IntegrationSnapshot,
     freeze_charger_data,
+    freeze_endpoint_health,
 )
 from .labels import (
     battery_grid_mode_label,
@@ -629,7 +633,7 @@ class EnphaseCoordinator(
 
     @property
     def integration_snapshot(self) -> IntegrationSnapshot | None:
-        """Return the last immutable aggregate state published to listeners."""
+        """Return the latest captured aggregate observation."""
 
         return self._integration_snapshot
 
@@ -883,6 +887,8 @@ class EnphaseCoordinator(
     ) -> None:
         self.hass = hass
         self._integration_snapshot: IntegrationSnapshot | None = None
+        self._last_listener_snapshot: IntegrationSnapshot | None = None
+        self._already_dispatched_core_result: CoordinatorData | None = None
         self._publication_revision = 0
         self._runtime_publication_revisions: dict[str, int] = {}
         self.config_entry = config_entry
@@ -1365,17 +1371,24 @@ class EnphaseCoordinator(
                 )
             family_success[family] = success
 
-        # Scheduler choices are semantic entity state even when the enabled
-        # mode and charger telemetry are unchanged. Acquisition times are not.
-        charger_data = data
-        solar_choices = getattr(self.client, "charge_mode_solar_modes", None)
-        if callable(solar_choices):
-            charger_data = {
-                serial: {**payload, "charge_mode_solar_modes": solar_choices(serial)}
-                for serial, payload in data.items()
+        # Compare the choices shown to entities. A newer observation can
+        # replace contradictory scheduler choices without changing the mode.
+        charger_data = {
+            serial: {
+                **payload,
+                "charge_mode_solar_modes": resolve_charge_mode_solar_choices(
+                    self.client, serial, payload
+                ).effective,
             }
+            for serial, payload in data.items()
+        }
+        endpoint_health = tuple(sorted(self._endpoint_family_health.items()))
+        evse_status_health = self.__dict__.get("_evse_status_health")
+        previous = self._integration_snapshot
         candidate = IntegrationSnapshot(
-            chargers=freeze_charger_data(charger_data),
+            chargers=freeze_charger_data(
+                charger_data, previous=previous.chargers if previous else None
+            ),
             evse_feature_flags=feature_flags,
             current_power=current_power,
             vpp=self.vpp_runtime.snapshot,
@@ -1400,11 +1413,7 @@ class EnphaseCoordinator(
                 self.battery_state,
                 self.heatpump_state,
                 self.inventory_state,
-                (
-                    self._integration_snapshot.features
-                    if self._integration_snapshot
-                    else None
-                ),
+                previous.features if previous else None,
                 site_energy={
                     "flows": self.energy.site_energy,
                     "metadata": self.energy.site_energy_meta,
@@ -1431,6 +1440,11 @@ class EnphaseCoordinator(
             health=(
                 self.evse_status_available,
                 self.evse_control_status_available,
+                self.scheduler_available,
+                self.auth_settings_available,
+                getattr(self.session_history, "service_available", None),
+                getattr(self.evse_timeseries, "service_available", None),
+                self._hems_auth_backoff_remaining_s(clear_expired=False) is not None,
                 (
                     (
                         summary.publication_health,
@@ -1442,36 +1456,43 @@ class EnphaseCoordinator(
                 self.cloud_next_retry_utc,
                 getattr(self, "_last_error", None),
                 getattr(self, "last_failure_status", None),
-                tuple(
-                    (
-                        family,
-                        state.consecutive_failures,
-                        state.last_status,
-                        state.cooldown_active,
-                        state.support_state,
-                        state.degraded,
-                        state.partial_success,
-                        state.using_cached_data,
-                        state.cache_stale,
-                    )
-                    for family, state in sorted(
-                        getattr(self, "_endpoint_family_health", {}).items()
-                    )
-                ),
+                freeze_endpoint_health(endpoint_health),
             ),
             runtime_revisions=tuple(
                 sorted(self._runtime_publication_revisions.items())
             ),
             locked_ai_reserve_edit_range=self.battery_runtime.locked_ai_reserve_edit_range(),
             battery_configuration_profile=self.battery_configuration_profile,
-            enrichment_freshness=(
-                getattr(self, "tariff_last_refresh_utc", None),
-                getattr(self, "tariff_rates_last_refresh_utc", None),
-                self.system_events_runtime._last_success_utc,
+            enrichment_state=EnrichmentState(
+                tariff_billing_utc=getattr(self, "tariff_last_refresh_utc", None),
+                tariff_rates_utc=getattr(self, "tariff_rates_last_refresh_utc", None),
+                system_events_utc=self.system_events_runtime.last_success_utc,
+                heatpump=self.heatpump_runtime.entity_freshness,
+                cloud_diagnostics=CloudDiagnosticObservation(
+                    last_success_utc=self.last_success_utc,
+                    last_failure_utc=self.last_failure_utc,
+                    latency_ms=self.latency_ms,
+                    backoff_ends_utc=self.backoff_ends_utc,
+                    evse_status=(
+                        evse_status_health.observation
+                        if isinstance(evse_status_health, EvseStatusHealth)
+                        else EvseStatusObservation()
+                    ),
+                    endpoint_failures=tuple(
+                        (family, state.last_error, state.next_retry_utc)
+                        for family, state in endpoint_health
+                        if is_visible_endpoint_failure(family, state.last_error)
+                    ),
+                    failure_description=self.last_failure_description,
+                    failure_response=self.last_failure_response,
+                    failure_source=self.last_failure_source,
+                    failure_endpoint=self.last_failure_endpoint,
+                    payload_failure_kind=self.payload_failure_kind,
+                    payload_using_stale=self.payload_using_stale,
+                ),
             ),
             revision=self._publication_revision,
         )
-        previous = self._integration_snapshot
         if previous is None or candidate != previous:
             self._publication_revision += 1
             candidate = replace(candidate, revision=self._publication_revision)
@@ -1486,20 +1507,55 @@ class EnphaseCoordinator(
         snapshot = self._build_integration_snapshot(data)
         super().async_set_updated_data(CoordinatorData(data, snapshot))
 
+    @callback  # type: ignore[untyped-decorator]
+    def async_update_listeners(self) -> None:
+        """Record the observed snapshot before notifying the entry's listeners."""
+        current = self.data
+        dispatched = self._already_dispatched_core_result
+        self._already_dispatched_core_result = None
+        snapshot = None
+        if isinstance(current, CoordinatorData):
+            if current is dispatched:
+                return
+            # A failed core poll keeps the preceding payload. Listeners still
+            # read live managers, including warmup work completed during the poll.
+            snapshot = (
+                current.snapshot
+                if self.last_update_success
+                else self._build_integration_snapshot(current)
+            )
+        self._dispatch_snapshot(snapshot)
+
+    def _dispatch_snapshot(self, snapshot: IntegrationSnapshot | None) -> None:
+        self._last_listener_snapshot = snapshot
+        super().async_update_listeners()
+
     def publish_enrichment(
         self, data: dict[str, dict[str, object]], *, only_when_changed: bool = False
     ) -> None:
-        """Publish a snapshot while preserving core poll health and scheduling."""
+        """Publish enrichment while preserving core poll health and scheduling."""
 
         if not self.runtime_active:
             return
-        previous = self._integration_snapshot
+        previous = self._last_listener_snapshot
         snapshot = self._build_integration_snapshot(data)
-        self.data = CoordinatorData(data, snapshot)
+        dispatch = (
+            not only_when_changed
+            or previous is None
+            or not previous.matches_enrichment(snapshot)
+        )
+        current = self.data
+        if (
+            dispatch
+            or not isinstance(current, CoordinatorData)
+            or not dict.__eq__(current, data)
+            or not current.snapshot.matches_enrichment(snapshot)
+        ):
+            self.data = CoordinatorData(data, snapshot)
         if self.cached_reload:
             self.evse_runtime.schedule_reload_read_expiry(data)
-        if not only_when_changed or snapshot != previous:
-            self.async_update_listeners()
+        if dispatch:
+            self._dispatch_snapshot(snapshot)
 
     def publish_auth_refresh_update(self) -> None:
         """Publish auth counters independently of core telemetry."""
@@ -2013,6 +2069,11 @@ class EnphaseCoordinator(
 
         state = self._endpoint_family_health.get(family)
         return state.last_success_utc if state is not None else None
+
+    def endpoint_family_has_failures(self, family: str) -> bool:
+        """Read the current failure streak without creating health state."""
+        state = self._endpoint_family_health.get(family)
+        return state is not None and state.consecutive_failures > 0
 
     def _endpoint_family_state(self, family: str) -> EndpointFamilyHealth:
         state = self._endpoint_family_health.get(family)
@@ -4331,12 +4392,29 @@ class EnphaseCoordinator(
     async def _async_update_data(self) -> dict[str, dict[str, object]]:
         if not self.runtime_active:
             raise asyncio.CancelledError
+        previous_data = self.data
+        previous_dispatch = self._last_listener_snapshot
+        was_available = self.last_update_success
         async with self._refresh_lock:
             if not self.runtime_active:
                 raise asyncio.CancelledError
             data = await self._async_update_data_locked()
             if not self.runtime_active:
                 raise asyncio.CancelledError
+            dispatched = self._last_listener_snapshot
+            # Home Assistant compares against data from before the await. If
+            # warmup already sent this result, skip that one repeated dispatch.
+            if (
+                isinstance(data, CoordinatorData)
+                and not self.always_update
+                and was_available
+                and self.last_update_success
+                and dispatched is not None
+                and dispatched is not previous_dispatch
+                and dispatched.matches_enrichment(data.snapshot)
+                and previous_data != data
+            ):
+                self._already_dispatched_core_result = data
             return data
 
     async def _async_update_data_locked(self) -> dict[str, dict[str, object]]:
@@ -6295,15 +6373,18 @@ class EnphaseCoordinator(
         )
         return True
 
-    def _hems_auth_backoff_remaining_s(self) -> int | None:
-        """Return remaining optional HEMS auth backoff seconds."""
+    def _hems_auth_backoff_remaining_s(
+        self, *, clear_expired: bool = True
+    ) -> int | None:
+        """Return remaining HEMS auth backoff seconds and optionally clear expiry."""
 
         backoff_until = getattr(self, "_hems_auth_backoff_until", None)
         if not isinstance(backoff_until, (int, float)):
             return None
         remaining = float(backoff_until) - time.monotonic()
         if remaining <= 0:
-            self._clear_hems_auth_circuit(persist=True, reset_failure_count=False)
+            if clear_expired:
+                self._clear_hems_auth_circuit(persist=True, reset_failure_count=False)
             return None
         return max(1, int(remaining + 0.999))
 
