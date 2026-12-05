@@ -4,18 +4,30 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
-- Publish Enphase power, battery, and charger readings earlier during startup by moving history behind entity warmup.
-- Recreate known entities sooner on manual reload, showing recent read-only charger readings while controls wait for fresh status.
-- Report startup entity readiness and reload teardown timings in diagnostics.
+## v5.7.3 - 2026-12-05
 
-### 🔧 Improvements
+### 🚧 Breaking changes
 
-- Skip redundant entity updates and full charger history copies during startup warmup.
-- Validate the daily battery history once when directional energy and power both use the same report.
+- None
+
+### ✨ New features
+
+- None
 
 ### 🐛 Bug fixes
 
-- Restore the last fresh directional IQ Battery power readings after Home Assistant restarts, so the Energy Dashboard can calculate battery power while waiting for the next verified sample.
+- Restore recent verified directional IQ Battery power readings after Home Assistant restarts, so the Energy Dashboard can use them while waiting for the next sample. Restored readings retain their original freshness deadline. (#1047)
+
+### 🔧 Improvements
+
+- Show Enphase power, battery, and charger readings earlier at startup by loading history after entity warmup. (#1046)
+- Recreate known entities sooner on manual reload. Recent charger readings can appear while controls wait for fresh status. (#1046)
+- Skip redundant entity updates and full charger history copies during startup warmup. (#1048)
+- Reuse one parsed daily battery report for directional energy and power. (#1048)
+
+### 🔄 Other changes
+
+- Include startup entity readiness and reload teardown timings in diagnostics. (#1046)
 
 ## v5.7.2 - 2026-12-04
 
