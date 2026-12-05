@@ -33,6 +33,19 @@ def test_solar_modes_can_be_invalidated_before_timestamped_readback():
     assert client.charge_mode_solar_modes("SN") is None
 
 
+async def test_solar_modes_invalidation_requires_newer_charger_observation():
+    client = _make_client()
+    client._json = AsyncMock(return_value={"data": {"modes": {"greenCharging": {}}}})
+    await client.charge_mode("SN")
+    acquired = client._charge_mode_solar_modes_updated_at["SN"]
+
+    assert not client.invalidate_charge_mode_solar_modes(
+        "SN", observed_at=acquired.isoformat()
+    )
+    assert client.charge_mode_solar_modes("SN") == ("GREEN_CHARGING",)
+    assert client._charge_mode_solar_modes_updated_at["SN"] == acquired
+
+
 @pytest.mark.parametrize(
     "payload", [{"other": 1}, {"data": {}}, {"data": {"sessionId": "sid"}}]
 )

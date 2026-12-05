@@ -63,6 +63,32 @@ def test_snapshot_recursively_freezes_nested_charger_data() -> None:
     assert freeze_snapshot_value({1, 2}) == frozenset({1, 2})
 
 
+def test_charger_snapshot_reuses_unchanged_fields_and_detaches_mutation() -> None:
+    sessions = [{"energy_kwh": 1.25}]
+    initial = {
+        "EVSE-1": {"charging": False, "sessions": sessions, "fetched_at_utc": "old"},
+        "EVSE-2": {"charging": False, "legacy": 1},
+    }
+    first = freeze_charger_data(initial)
+    initial["EVSE-1"]["fetched_at_utc"] = "new"
+    assert freeze_charger_data(initial, previous=first) is first
+
+    initial["EVSE-1"]["charging"] = True
+    initial["EVSE-2"]["status"] = "idle"
+    del initial["EVSE-2"]["legacy"]
+    updated = freeze_charger_data(initial, previous=first)
+    assert updated["EVSE-1"]["sessions"] is first["EVSE-1"]["sessions"]
+    assert updated["EVSE-1"]["charging"] is True
+    assert updated["EVSE-2"] == {"charging": False, "status": "idle"}
+
+    sessions[0]["energy_kwh"] = 2.5
+    del initial["EVSE-2"]
+    changed = freeze_charger_data(initial, previous=updated)
+    assert changed["EVSE-1"]["sessions"] == ({"energy_kwh": 2.5},)
+    assert updated["EVSE-1"]["sessions"] == ({"energy_kwh": 1.25},)
+    assert list(changed) == ["EVSE-1"]
+
+
 def test_coordinator_data_preserves_dict_api_and_uses_aggregate_equality() -> None:
     first = CoordinatorData({"EVSE-1": {"charging": False}}, _snapshot())
     runtime_changed = CoordinatorData(

@@ -47,14 +47,21 @@ from custom_components.enphase_ev.sensor import (
 from .device_info_helpers import device_info_fields
 
 
+def _directional_battery_totals(manager, payload, source, *, for_power=False):
+    energy, power = manager._directional_battery_observations(
+        payload, source, energy=not for_power, power=for_power
+    )
+    return power.totals if for_power else energy.totals
+
+
 def _assemble_directional_site_energy(manager, payload, *, for_power=False):
     source = manager._parse_site_energy_timestamp(
         payload.get("last_report_date"), require_time=True
     )
     return manager._aggregate_site_energy(
         payload,
-        directional_totals=manager._directional_battery_totals(
-            payload, source, for_power=for_power
+        directional_totals=_directional_battery_totals(
+            manager, payload, source, for_power=for_power
         ),
     )
 
@@ -366,8 +373,8 @@ def test_directional_battery_reconciles_across_bucket_rollover(
         current = manager._parse_site_energy_timestamp(
             next_payload["last_report_date"], require_time=True
         )
-        assert manager._directional_battery_totals(
-            next_payload, current, for_power=True
+        assert _directional_battery_totals(
+            manager, next_payload, current, for_power=True
         )
 
 
@@ -561,17 +568,17 @@ def test_directional_power_rejects_redistribution_between_closed_buckets(
         payload["last_report_date"], require_time=True
     )
     assert source is not None
-    assert manager._directional_battery_totals(payload, source, for_power=True)
-    assert manager._directional_battery_totals(payload, source)
+    assert _directional_battery_totals(manager, payload, source, for_power=True)
+    assert _directional_battery_totals(manager, payload, source)
 
     changed = {**payload, "grid_battery": [110, 190, 350], "charge": [110, 190, 350]}
     later = source + timedelta(minutes=5)
-    assert not manager._directional_battery_totals(changed, later, for_power=True)
-    assert not manager._directional_battery_totals(changed, later, for_power=True)
-    assert manager._directional_battery_totals(
-        changed, later + timedelta(minutes=5), for_power=True
+    assert not _directional_battery_totals(manager, changed, later, for_power=True)
+    assert not _directional_battery_totals(manager, changed, later, for_power=True)
+    assert _directional_battery_totals(
+        manager, changed, later + timedelta(minutes=5), for_power=True
     )
-    assert manager._directional_battery_totals(changed, later)
+    assert _directional_battery_totals(manager, changed, later)
 
 
 @pytest.mark.parametrize("closed_bucket", [False, True])
@@ -583,8 +590,8 @@ def test_directional_power_rejects_closed_or_same_clock_revision(
         directional_battery_payload["last_report_date"], require_time=True
     )
     assert source is not None
-    assert manager._directional_battery_totals(
-        directional_battery_payload, source, for_power=True
+    assert _directional_battery_totals(
+        manager, directional_battery_payload, source, for_power=True
     )
     if closed_bucket:
         revision = {
@@ -597,11 +604,14 @@ def test_directional_power_rejects_closed_or_same_clock_revision(
             "grid_battery": [None, 2750, 102],
             "solar_battery": [None, 750, 420],
         }
-    assert not manager._directional_battery_totals(
-        {**directional_battery_payload, **revision}, source, for_power=True
+    assert not _directional_battery_totals(
+        manager, {**directional_battery_payload, **revision}, source, for_power=True
     )
-    assert manager._directional_battery_totals(
-        directional_battery_payload, source + timedelta(minutes=5), for_power=True
+    assert _directional_battery_totals(
+        manager,
+        directional_battery_payload,
+        source + timedelta(minutes=5),
+        for_power=True,
     )
 
 
@@ -1308,6 +1318,61 @@ async def test_directional_battery_storage_refuses_invalid_history(
     await restored.async_load()
     assert caplog.messages.count("Invalid directional battery energy history") == 1
     assert not restored.totals(directional_battery_payload, start, reported_at)
+
+
+async def test_directional_energy_and_power_share_daily_bucket_validation(
+    directional_battery_payload, monkeypatch
+) -> None:
+    now = datetime.fromtimestamp(1_700_000_001, timezone.utc)
+    monkeypatch.setattr(energy_mod.dt_util, "utcnow", lambda: now)
+    client = SimpleNamespace(
+        lifetime_energy=AsyncMock(return_value=directional_battery_payload)
+    )
+    manager = EnergyManager(
+        client_provider=lambda: client,
+        site_id="site",
+        logger=logging.getLogger(__name__),
+        directional_battery_power_enabled=True,
+    )
+    bucket_coercions = Mock(wraps=manager._coerce_lifetime_bucket)
+    monkeypatch.setattr(
+        manager._directional_battery, "_coerce_bucket", bucket_coercions
+    )
+
+    await manager._async_refresh_site_energy(force=True)
+    assert manager.site_energy["battery_energy_from_grid"].value_kwh == 2.952
+    # The report interval is validated once before scanning the buckets.
+    assert bucket_coercions.call_count == 1 + 3 * 6 + 4
+
+    now += timedelta(minutes=5)
+    directional_battery_payload.update(
+        last_report_date=now.timestamp(),
+        grid_battery=[None, 2750, 252],
+        charge=[None, 3510, 572],
+    )
+    bucket_coercions.reset_mock()
+    await manager._async_refresh_site_energy(force=True)
+
+    assert bucket_coercions.call_count == 1 + 3 * 6 + 4
+    assert manager.site_energy["battery_energy_from_grid"].value_kwh == 3.002
+    assert manager.directional_battery_power.interval.watts["grid_battery"] == 600
+
+
+@pytest.mark.parametrize("energy_enabled", [False, True])
+def test_shared_directional_report_preserves_power_boolean_rejection(
+    coordinator_factory, directional_battery_payload, energy_enabled
+) -> None:
+    manager = coordinator_factory().energy
+    # The power policy rejects raw booleans even when the energy validator is
+    # supplied one directly, before API normalization.
+    directional_battery_payload["battery_grid"] = [None, 0, False]
+    source = datetime.fromtimestamp(1_700_000_001, timezone.utc)
+    energy, power = manager._directional_battery_observations(
+        directional_battery_payload, source, energy=energy_enabled, power=True
+    )
+    assert bool(energy.totals) is energy_enabled
+    assert not power.totals
+    assert power.closed_revision is None
 
 
 @pytest.mark.parametrize("fault", ["invalid", "load_failure", "write_failure"])

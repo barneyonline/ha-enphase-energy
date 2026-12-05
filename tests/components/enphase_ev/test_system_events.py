@@ -432,6 +432,7 @@ def _runtime_coordinator(
         _endpoint_family_wait_active=lambda family: False,
         _endpoint_family_can_use_stale=lambda family: True,
         _endpoint_family_state=lambda family: health,
+        endpoint_family_has_failures=lambda family: health.consecutive_failures > 0,
         _note_endpoint_family_failure=record_failure,
         note_endpoint_family_failure=record_failure,
         _note_endpoint_family_success=record_success,

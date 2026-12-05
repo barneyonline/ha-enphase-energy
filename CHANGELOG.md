@@ -8,6 +8,11 @@ All notable changes to this project will be documented in this file.
 - Recreate known entities sooner on manual reload, showing recent read-only charger readings while controls wait for fresh status.
 - Report startup entity readiness and reload teardown timings in diagnostics.
 
+### 🔧 Improvements
+
+- Skip redundant entity updates and full charger history copies during startup warmup.
+- Validate the daily battery history once when directional energy and power both use the same report.
+
 ### 🐛 Bug fixes
 
 - Restore the last fresh directional IQ Battery power readings after Home Assistant restarts, so the Energy Dashboard can calculate battery power while waiting for the next verified sample.

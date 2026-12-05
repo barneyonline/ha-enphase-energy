@@ -79,6 +79,7 @@ from .summary import (
 )
 
 if TYPE_CHECKING:
+    from .api import EnphaseEVClient
     from .coordinator import EnphaseCoordinator
 
 
@@ -168,6 +169,59 @@ def apply_evse_settings_payload(
             payload["default_charge_level"] = config[DEFAULT_CHARGE_LEVEL_SETTING]
         else:
             payload.pop("default_charge_level", None)
+
+
+def _observed_charge_mode_preference(data: Mapping[str, object]) -> str | None:
+    """Return the explicit charger preference eligible to replace scheduler choices."""
+    for key in ("charge_mode_pref", "charge_mode"):
+        source = data.get(f"{key}_source")
+        if source not in {None, "scheduler_endpoint", "explicit_status"}:
+            continue
+        if (
+            key == "charge_mode"
+            and source == "explicit_status"
+            and data.get("charge_mode_explicit_solar") is not True
+        ):
+            # Numeric effective mode 1 cannot distinguish Green from Smart.
+            continue
+        value = EvseRuntime.normalize_charge_mode_preference(data.get(key))
+        if value is not None:
+            return value
+    return None
+
+
+@dataclass(frozen=True, slots=True)
+class ChargeModeSolarChoices:
+    advertised: tuple[str, ...] | None
+    effective: tuple[str, ...] | None
+    replaces_advertised: bool = False
+    observed_at: str | None = None
+
+
+def resolve_charge_mode_solar_choices(
+    client: EnphaseEVClient, sn: str, data: Mapping[str, object]
+) -> ChargeModeSolarChoices:
+    """Determine visible scheduler choices without altering the cache."""
+    advertised = getattr(client, "charge_mode_solar_modes", None)
+    modes = advertised(sn) if callable(advertised) else None
+    modes = modes if isinstance(modes, tuple) else None
+    explicit = _observed_charge_mode_preference(data)
+    if explicit not in ("SMART_CHARGING", "GREEN_CHARGING"):
+        return ChargeModeSolarChoices(modes, modes)
+    if modes is None:
+        return ChargeModeSolarChoices(None, (explicit,))
+    if modes and explicit not in modes:
+        # A confirmation can publish old charger data before the poll commits.
+        # Only a newer observation may supersede existing scheduler choices.
+        observed_at = data.get("fetched_at_utc")
+        observed_at = observed_at if isinstance(observed_at, str) else None
+        if client.charge_mode_observation_can_replace_solar_modes(
+            sn, observed_at=observed_at
+        ):
+            return ChargeModeSolarChoices(
+                modes, (explicit,), replaces_advertised=True, observed_at=observed_at
+            )
+    return ChargeModeSolarChoices(modes, modes)
 
 
 @dataclass(slots=True)

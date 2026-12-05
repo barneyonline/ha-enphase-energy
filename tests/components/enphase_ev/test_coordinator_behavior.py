@@ -1914,7 +1914,7 @@ async def test_site_only_clears_issues_and_counters(
     coord._dns_failures = 6
     coord._last_error = "any error"
     coord.backoff_ends_utc = object()
-    coord._backoff_until = 123.0
+    coord._backoff_until = time.monotonic() - 1.0
     cancelled = {"called": False}
     coord._backoff_cancel = lambda: cancelled.__setitem__("called", True)
 
@@ -5299,9 +5299,9 @@ async def test_startup_warmup_publishes_manager_only_state(
     coord = coordinator_factory(
         data={} if family == "vpp" else {RANDOM_SERIAL: {"status": "NORMAL"}}
     )
-    coord.config_entry = SimpleNamespace(
-        options={OPT_VPP_EVENTS_ENABLED: True}, pref_disable_polling=True
-    )
+    entry = MockConfigEntry(domain=DOMAIN, options={OPT_VPP_EVENTS_ENABLED: True})
+    entry.add_to_hass(coord.hass)
+    coord.config_entry = entry
     coord.energy.site_energy = None
     coord._current_power_consumption_w = None  # noqa: SLF001
     for attr in (

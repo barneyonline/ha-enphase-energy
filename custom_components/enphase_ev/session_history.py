@@ -26,6 +26,7 @@ from .api_client.errors import EnlightenReadSuperseded
 from .cloud_retry import ReadCooldown, retry_after_delay
 from .const import EVSE_SESSION_HISTORY_DAY, EVSE_SESSION_HISTORY_PAYLOAD_FIELDS
 from .log_redaction import redact_identifier, redact_text
+from .runtime_helpers import current_local_time
 from .request_metrics import request_metrics_scope
 from .session_history_pages import SessionHistoryPages, parse_session_timestamp
 
@@ -611,7 +612,7 @@ class SessionHistoryManager:
         requested_day = self._as_local_history_day(day_local).date()
         day_key = requested_day.isoformat()
         if select_day is not None:
-            current_day = self._as_local_history_day(dt_util.now())
+            current_day = current_local_time()
         for sn, sessions in updates.items():
             existing = current.get(sn)
             if select_day is not None and (

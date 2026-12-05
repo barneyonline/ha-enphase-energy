@@ -12,7 +12,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field, fields, is_dataclass
 from types import MappingProxyType
 
-from .snapshot_helpers import freeze_snapshot_value
+from .snapshot_helpers import freeze_snapshot_value, matches_frozen_snapshot
 from .state_models import BatteryState, HeatpumpState, InventoryState
 
 
@@ -27,36 +27,6 @@ def _semantic_fields(
 _BATTERY_FIELDS = _semantic_fields(BatteryState)
 _HEATPUMP_FIELDS = _semantic_fields(HeatpumpState)
 _INVENTORY_FIELDS = _semantic_fields(InventoryState)
-
-
-def _matches_frozen(value: object, frozen: object) -> bool:
-    """Compare mutable source content with its detached normalized snapshot."""
-
-    if is_dataclass(value) and not isinstance(value, type):
-        names = tuple(item.name for item in fields(value))
-        return (
-            isinstance(frozen, Mapping)
-            and frozen.keys() == set(names)
-            and all(
-                _matches_frozen(getattr(value, name), frozen[name]) for name in names
-            )
-        )
-    if isinstance(value, Mapping):
-        return (
-            isinstance(frozen, Mapping)
-            and value.keys() == frozen.keys()
-            and all(_matches_frozen(item, frozen[key]) for key, item in value.items())
-        )
-    if isinstance(value, (list, tuple)):
-        return (
-            isinstance(frozen, tuple)
-            and len(value) == len(frozen)
-            and all(
-                _matches_frozen(item, old)
-                for item, old in zip(value, frozen, strict=True)
-            )
-        )
-    return bool(value == frozen)
 
 
 def _publication_value(value: object) -> object:
@@ -84,7 +54,7 @@ def _capture_values(
     values: Mapping[str, object] | None, previous: Mapping[str, object]
 ) -> Mapping[str, object]:
     values = values or {}
-    if _matches_frozen(values, previous):
+    if matches_frozen_snapshot(values, previous):
         return previous
     return MappingProxyType(
         {key: _publication_value(value) for key, value in values.items()}
@@ -97,7 +67,7 @@ def _capture(
     previous: Mapping[str, object],
 ) -> Mapping[str, object]:
     current = {name: getattr(state, name) for name in names}
-    if _matches_frozen(current, previous):
+    if matches_frozen_snapshot(current, previous):
         return previous
     return MappingProxyType(
         {key: _publication_value(value) for key, value in current.items()}

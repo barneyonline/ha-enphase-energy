@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-from copy import deepcopy
 from collections.abc import Awaitable
 import logging
 import time
@@ -73,6 +72,13 @@ class _RefreshCallCancelled(Exception):
     """Signal a child refresh cancellation that should cancel sibling tasks."""
 
 
+def _copy_charger_fields(
+    data: dict[str, dict[str, object]],
+) -> dict[str, dict[str, object]]:
+    # Warmup replaces charger fields. The stored values remain read-only.
+    return {serial: dict(payload) for serial, payload in data.items()}
+
+
 def merge_warmup_enrichment(
     baseline: dict[str, dict[str, object]],
     enriched: dict[str, dict[str, object]],
@@ -82,7 +88,7 @@ def merge_warmup_enrichment(
 ) -> dict[str, dict[str, object]]:
     """Apply only warmup changes whose source fields have not changed meanwhile."""
 
-    result = {serial: dict(payload) for serial, payload in current.items()}
+    result = _copy_charger_fields(current)
     missing = object()
     for serial, payload in enriched.items():
         original = baseline.get(serial)
@@ -398,13 +404,13 @@ class RefreshRunner:
             if summary and coordinator.runtime_active:
                 # Summary owns these optional fields. Derive power from the
                 # charger state accepted while the summary request was in flight.
-                enriched = deepcopy(dict(coordinator.data or {}))
+                enriched = _copy_charger_fields(coordinator.data or {})
                 coordinator.apply_warmup_evse_summary(
                     summary,
                     enriched,
                     removed_serials=previous_serials - enriched.keys(),
                 )
-                coordinator.publish_enrichment(enriched)
+                coordinator.publish_enrichment(enriched, only_when_changed=True)
         finally:
             ready = self._warmup_chargers_ready
             if ready is not None and not coordinator.reload_core_refresh_pending:
@@ -715,7 +721,9 @@ class RefreshRunner:
             and coordinator.data is not None
             and coordinator.current_power_snapshot.w is not None
         ):
-            coordinator.publish_enrichment(dict(coordinator.data))
+            coordinator.publish_enrichment(
+                dict(coordinator.data), only_when_changed=True
+            )
 
     async def async_refresh_battery_status_for_warmup(self) -> None:
         coordinator = self._coordinator
@@ -726,7 +734,9 @@ class RefreshRunner:
             refreshed or coordinator.battery_runtime.has_observed_status
         ) and coordinator.data is not None:
             coordinator.inventory_runtime.publish_pending_topology()
-            coordinator.publish_enrichment(dict(coordinator.data))
+            coordinator.publish_enrichment(
+                dict(coordinator.data), only_when_changed=True
+            )
 
     async def async_refresh_warmup_topology(
         self, refresh: Callable[[], Awaitable[object]]
@@ -792,14 +802,14 @@ class RefreshRunner:
                 coordinator.evse_timeseries.merge_charger_payloads(
                     target, day_local=current_day
                 )
-                coordinator.publish_enrichment(target)
+                coordinator.publish_enrichment(target, only_when_changed=True)
             if not rollover:
                 return
             read_day = current_day
 
     async def async_refresh_session_state_for_warmup(self) -> None:
         coordinator = self._coordinator
-        baseline = deepcopy(dict(coordinator.data or {}))
+        baseline = _copy_charger_fields(coordinator.data or {})
         if not baseline:
             return
         day_ref = _warmup_local_time()
@@ -823,6 +833,7 @@ class RefreshRunner:
                 )
         if received:
             coordinator.diagnostics.sync_session_history_issue()
+        self._publish_warmup_site_state()
 
     async def async_refresh_secondary_evse_state_for_warmup(
         self, new_serials: tuple[str, ...] = ()
@@ -893,7 +904,7 @@ class RefreshRunner:
             previous = (coordinator.data or {}).get(serial)
             if previous is None:
                 return
-            baseline = deepcopy(previous)
+            baseline = dict(previous)
             reading = (await read()).get(serial)
             self._raise_if_retired()
             if reading is not None:

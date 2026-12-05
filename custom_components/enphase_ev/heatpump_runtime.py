@@ -7,6 +7,7 @@ import inspect
 import logging
 import time
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 from datetime import datetime, time as dt_time, timedelta
 from datetime import timezone as _tz
 from typing import TYPE_CHECKING, cast
@@ -85,6 +86,17 @@ _SITE_TODAY_HEATPUMP_TOTAL_KEYS = (
 
 def _heatpump_status_is_inactive(value: object) -> bool:
     return heatpump_status_bucket(value) in _HEATPUMP_INACTIVE_STATUS_BUCKETS
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class HeatpumpEntityFreshness:
+    """Acquisition clocks read by the heat pump entities."""
+
+    inventory_utc: datetime | None
+    runtime_utc: datetime | None
+    daily_utc: datetime | None
+    daily_split_utc: datetime | None
+    power_utc: datetime | None
 
 
 class HeatpumpRuntime:
@@ -2475,6 +2487,17 @@ class HeatpumpRuntime:
     @property
     def heatpump_runtime_state_using_stale(self) -> bool:
         return bool(getattr(self, "_heatpump_runtime_state_using_stale", False))
+
+    @property
+    def entity_freshness(self) -> HeatpumpEntityFreshness:
+        """Return acquisition clocks exposed as heat pump entity attributes."""
+        return HeatpumpEntityFreshness(
+            inventory_utc=self.heatpump_state._hems_devices_last_success_utc,
+            runtime_utc=self.heatpump_runtime_state_last_success_utc,
+            daily_utc=self.heatpump_daily_consumption_last_success_utc,
+            daily_split_utc=self.heatpump_daily_split_last_success_utc,
+            power_utc=self.heatpump_power_last_success_utc,
+        )
 
     @property
     def heatpump_runtime_state_last_success_utc(self) -> datetime | None:

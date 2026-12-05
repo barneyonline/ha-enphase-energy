@@ -729,6 +729,51 @@ async def test_unproven_observation_cannot_replace_new_scheduler_choices(
 
 
 @pytest.mark.asyncio
+async def test_fresh_charger_observation_publishes_replacement_scheduler_choice(
+    coordinator_factory, monkeypatch
+):
+    from custom_components.enphase_ev.select import ChargeModeSelect
+
+    coord = coordinator_factory()
+    coord.client._json = AsyncMock(
+        return_value={"data": {"modes": {"greenCharging": {}}}}
+    )
+    await coord.client.charge_mode(RANDOM_SERIAL)
+    acquired = coord.client._charge_mode_solar_modes_updated_at[RANDOM_SERIAL]
+    old_data = {
+        RANDOM_SERIAL: {
+            "charge_mode_pref": "SMART_CHARGING",
+            "charge_mode_pref_source": "scheduler_endpoint",
+            "fetched_at_utc": (acquired - timedelta(seconds=1)).isoformat(),
+        }
+    }
+    new_data = {
+        RANDOM_SERIAL: {
+            **old_data[RANDOM_SERIAL],
+            "fetched_at_utc": (acquired + timedelta(seconds=1)).isoformat(),
+        }
+    }
+    coord.async_set_updated_data(old_data)
+    select = ChargeModeSelect(coord, RANDOM_SERIAL)
+    assert select.options == ["Manual", "Scheduled", "Green"]
+    publications = []
+    remove_listener = coord.async_add_listener(
+        lambda: publications.append(select.options)
+    )
+    monkeypatch.setattr(
+        coord, "_async_update_data_impl", AsyncMock(return_value=new_data)
+    )
+    try:
+        await coord.async_refresh()
+        assert publications == [["Manual", "Scheduled", "Smart"]]
+
+        coord.publish_enrichment(new_data, only_when_changed=True)
+        assert publications == [["Manual", "Scheduled", "Smart"]]
+    finally:
+        remove_listener()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "old_mode,new_mode,new_key,label",
     [
