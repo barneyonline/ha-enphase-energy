@@ -23,6 +23,7 @@ from ..log_redaction import (
     redact_identifier,
     redact_text,
 )
+from ..scalar_helpers import coerce_binary_bool
 from .errors import (
     AuthSettingsUnavailable,
     ChargerConfigUnavailable,
@@ -73,6 +74,10 @@ async def status(self: EnphaseEVClient) -> JsonDict:
             out = []
             for c in chargers:
                 conn = (c.get("connectors") or [{}])[0]
+                plugged = coerce_binary_bool(c.get("pluggedIn"))
+                connector_plugged = coerce_binary_bool(conn.get("pluggedIn"))
+                if plugged is not True and connector_plugged is not None:
+                    plugged = connector_plugged
                 raw_session = c.get("session_d")
                 sess = dict(raw_session) if isinstance(raw_session, dict) else {}
                 connectors = c.get("connectors")
@@ -122,6 +127,9 @@ async def status(self: EnphaseEVClient) -> JsonDict:
                         "connected": c.get("connected"),
                         "pluggedIn": bool(c.get("pluggedIn") or conn.get("pluggedIn")),
                         "charging": c.get("charging"),
+                        "status_plugged": plugged,
+                        "status_charging": coerce_binary_bool(c.get("charging")),
+                        "status_reported_at": c.get("lst_rpt_at"),
                         "faulted": bool(c.get("faulted")),
                         "commissioned": c.get("commissioned"),
                         "mode": c.get("mode"),
@@ -554,20 +562,42 @@ async def stop_charging(
 
 
 async def trigger_message(
-    self: EnphaseEVClient, sn: str, requested_message: str
+    self: EnphaseEVClient, sn: str, requested_message: str, *, allow_reauth: bool = True
 ) -> JsonDict:
     url = f"{BASE_URL}/service/evse_controller/{self._site}/ev_charger/{sn}/trigger_message"
     payload = {"requestedMessage": validate_ocpp_trigger_message(requested_message)}
     headers = partial(self._control_request_headers, self._today_json_headers)
-    return cast(JsonDict, await self._json("POST", url, json=payload, headers=headers))
+    return cast(
+        JsonDict,
+        await self._json(
+            "POST",
+            url,
+            json=payload,
+            headers=headers,
+            allow_reauth=allow_reauth,
+            retry_after_from_headers=not allow_reauth,
+        ),
+    )
 
 
-async def start_live_stream(self: EnphaseEVClient) -> JsonDict:
+async def start_live_stream(
+    self: EnphaseEVClient, *, allow_reauth: bool = True
+) -> JsonDict:
     url = (
         f"{BASE_URL}/service/evse_controller/{self._site}/ev_chargers/start_live_stream"
     )
     headers = partial(self._control_request_headers, self._today_headers)
-    return cast(JsonDict, await self._json("GET", url, headers=headers))
+    return cast(
+        JsonDict,
+        await self._json(
+            "GET",
+            url,
+            headers=headers,
+            allow_reauth=allow_reauth,
+            sensitive_response=True,
+            retry_after_from_headers=not allow_reauth,
+        ),
+    )
 
 
 async def stop_live_stream(self: EnphaseEVClient) -> JsonDict:

@@ -10,10 +10,12 @@ from homeassistant.util import dt as dt_util
 import pytest
 from pytest_homeassistant.common import MockConfigEntry
 
-from custom_components.enphase_ev.api_models import LiveStatusFrame
+from custom_components.enphase_ev.api_models import LiveChargerPower, LiveStatusFrame
 from custom_components.enphase_ev.const import GRID_OUTAGE_CONTEXT_CACHE_TTL
 from custom_components.enphase_ev.live_status import LIVE_STATUS_FIELDS
 from custom_components.enphase_ev.runtime_data import EnphaseRuntimeData
+
+from .random_ids import RANDOM_SERIAL
 
 
 def test_grid_control_supported_is_unknown_before_first_payload(
@@ -415,7 +417,7 @@ async def test_grid_mode_waits_for_shared_sample_before_dedicated_read(
     started = asyncio.Event()
     release = asyncio.Event()
 
-    async def sample(serial):
+    async def sample(serial, _publish):
         assert serial == envoy_serial
         started.set()
         await release.wait()
@@ -448,6 +450,111 @@ async def test_grid_mode_waits_for_shared_sample_before_dedicated_read(
             dedicated.assert_not_awaited()
             assert await battery.async_refresh_grid_mode_status(force=True)
             assert not battery.grid_mode_requires_fresh_readback
+    finally:
+        await live_status.async_stop_sampling()
+
+
+@pytest.mark.parametrize("readback", ["routine", "forced", "control"])
+async def test_grid_readback_yields_to_charger_only_when_routine(
+    hass, coordinator_factory, readback
+) -> None:
+    coord = coordinator_factory(data={RANDOM_SERIAL: {"actual_charging": True}})
+    runtime = EnphaseRuntimeData(coord)
+    entry = MockConfigEntry(domain="enphase_ev")
+    entry.runtime_data = runtime
+    coord.config_entry = entry
+    live_status = runtime.live_status
+    for field in LIVE_STATUS_FIELDS:
+        live_status.subscribe(field, Mock(), lambda: None)
+    charger_write = Mock()
+    live_status.subscribe_charger(RANDOM_SERIAL, charger_write)
+
+    client = coord.client
+    battery = coord.battery_runtime
+    envoy_serial = battery.grid_envoy_serial()
+    assert envoy_serial is not None
+    client.site_livestream_authorizer = AsyncMock(
+        return_value={
+            "aws_authorizer": "authorizer",
+            "aws_token_key": "token_key",
+            "aws_token_value": "token_value",
+            "aws_digest": "digest",
+            "aws_iot_endpoint": "mqtt.example.test",
+            "live_stream_topic": "v1/live-stream/example",
+        }
+    )
+    client.start_live_stream = AsyncMock(
+        return_value={
+            "data": {
+                "liveStreamTopicList": [f"v1/evse/prod/live-stream/{RANDOM_SERIAL}"]
+            }
+        }
+    )
+    site = LiveStatusFrame(100, 120, 20, 0, 75, dt_util.utcnow())
+    charger = LiveChargerPower(RANDOM_SERIAL, 7075, dt_util.utcnow())
+    site_received = asyncio.Event()
+    release_charger = asyncio.Event()
+    stream_closed = asyncio.Event()
+
+    async def combined_stream(*_args, receive, chargers, **_kwargs):
+        try:
+            receive(site)
+            site_received.set()
+            await release_charger.wait()
+            chargers.receive(charger)
+        finally:
+            stream_closed.set()
+
+    async def dedicated_read(*_args, **_kwargs):
+        assert stream_closed.is_set()
+        if readback == "routine":
+            assert live_status.charger_reading(RANDOM_SERIAL) == (
+                "mqtt_sample",
+                charger,
+            )
+        return b'{"meters":{"gridRelay":"OPER_RELAY_CLOSED"}}'
+
+    client._read_live_status_frames = AsyncMock(side_effect=combined_stream)
+    dedicated = client._read_mqtt_websocket_payload = AsyncMock(
+        side_effect=dedicated_read
+    )
+    live_status.start_sampling(
+        hass,
+        lambda: envoy_serial,
+        runtime.read_live_power_sample,
+        interval=timedelta(minutes=5),
+    )
+    try:
+        await asyncio.wait_for(site_received.wait(), 1)
+        assert live_status.snapshot is site
+        capture = client._live_status_sessions.trial
+        assert capture is not None
+        if readback == "control":
+            control = coord.control_updates
+            command = control.begin(
+                "grid_mode", None, {"mode": "on_grid"}, {"mode": "off_grid"}
+            )
+            control.finish(("grid_mode", None), command)
+
+        refresh = hass.async_create_task(
+            battery.async_refresh_grid_mode_status(force=readback == "forced")
+        )
+        if readback == "routine":
+            await asyncio.sleep(0)
+            assert not capture.cancelling()
+            dedicated.assert_not_awaited()
+            release_charger.set()
+
+        assert await asyncio.wait_for(refresh, 1)
+        dedicated.assert_awaited_once()
+        assert coord.grid_mode == "on_grid"
+        assert capture.cancelled() is (readback != "routine")
+        if readback == "routine":
+            charger_write.assert_called_once()
+        else:
+            charger_write.assert_not_called()
+        if readback == "control":
+            assert command.status == "confirmed"
     finally:
         await live_status.async_stop_sampling()
 

@@ -1637,13 +1637,19 @@ class EvseRuntime:
 
         async def _runner() -> None:
             if force:
-                try:
-                    await coord.client.stop_live_stream()
-                except Exception as err:  # noqa: BLE001
-                    _LOGGER.debug(
-                        "Live stream stop failed: %s",
-                        redact_text(err, site_ids=(coord.site_id,)),
-                    )
+                # Command confirmation can release its own state while a
+                # combined MQTT read still needs the shared fast-stream window.
+                if (
+                    getattr(coord.client, "charger_monitoring_active", False)
+                    is not True
+                ):
+                    try:
+                        await coord.client.stop_live_stream()
+                    except Exception as err:  # noqa: BLE001
+                        _LOGGER.debug(
+                            "Live stream stop failed: %s",
+                            redact_text(err, site_ids=(coord.site_id,)),
+                        )
                 self.clear_streaming_state()
             else:
                 await coord.async_stop_streaming()

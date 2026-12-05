@@ -1673,6 +1673,101 @@ async def test_activation_device_status_surfaces_error_before_body(
             release.set()
 
 
+@pytest.mark.parametrize("stage", ["start", "meter_values"])
+async def test_optional_charger_stream_honors_retry_after_before_error_body(
+    stage, monkeypatch, loopback_sockets
+):
+    from aiohttp import web
+    from aiohttp.test_utils import TestServer
+
+    from custom_components.enphase_ev.api_client import dashboard_surface, evse_surface
+
+    from .random_ids import RANDOM_SERIAL, RANDOM_SITE_ID
+
+    activation_path = (
+        f"/service/evse_controller/{RANDOM_SITE_ID}/ev_chargers/start_live_stream"
+    )
+    meter_path = (
+        f"/service/evse_controller/{RANDOM_SITE_ID}/ev_charger/{RANDOM_SERIAL}"
+        "/trigger_message"
+    )
+    throttled_path = activation_path if stage == "start" else meter_path
+    release_body = asyncio.Event()
+    calls = []
+
+    async def reply(request):
+        calls.append(request.path)
+        if request.path != throttled_path:
+            return web.json_response(
+                {
+                    "data": {
+                        "liveStreamTopicList": [
+                            f"v1/evse/prod/live-stream/{RANDOM_SERIAL}"
+                        ],
+                        "liveStreamDuration": 900,
+                    }
+                }
+            )
+        response = web.StreamResponse(status=429, headers={"Retry-After": "600"})
+        await response.prepare(request)
+        await release_body.wait()
+        return response
+
+    app = web.Application()
+    app.router.add_get(activation_path, reply)
+    app.router.add_post(meter_path, reply)
+    async with TestServer(app) as server, aiohttp.ClientSession() as session:
+        monkeypatch.setattr(
+            evse_surface, "BASE_URL", str(server.make_url("/")).rstrip("/")
+        )
+        client = api.EnphaseEVClient(
+            session, RANDOM_SITE_ID, "saved", None, cookie_header_session=session
+        )
+
+        async def subscribe():
+            return await dashboard_surface._live_charger_subscription(
+                client, (RANDOM_SERIAL,), frozenset({RANDOM_SERIAL}), Mock()
+            )
+
+        try:
+            async with asyncio.timeout(2):
+                subscription = await subscribe()
+                if stage == "start":
+                    assert subscription is None
+                    assert calls == [activation_path]
+                else:
+                    assert subscription is not None
+                    await subscription.request_readings({RANDOM_SERIAL})
+                    assert calls == [activation_path, meter_path]
+                assert await subscribe() is None
+                assert calls.count(throttled_path) == 1
+        finally:
+            release_body.set()
+
+
+@pytest.mark.parametrize(
+    ("allow_reauth", "header"), [(True, "600"), (False, "invalid")]
+)
+async def test_evse_trigger_preserves_error_body_without_optional_retry_delay(
+    allow_reauth, header
+):
+    from .random_ids import RANDOM_SERIAL, RANDOM_SITE_ID
+
+    response = FakeResponse(
+        status=429,
+        headers={"Retry-After": header},
+        text_body='{"error":{"status":"MESSAGE_NOT_SUPPORTED"}}',
+    )
+    client = api.EnphaseEVClient(FakeSession([response]), RANDOM_SITE_ID, "saved", None)
+
+    with pytest.raises(aiohttp.ClientResponseError) as error:
+        await client.trigger_message(
+            RANDOM_SERIAL, "MeterValues", allow_reauth=allow_reauth
+        )
+
+    assert error.value.enphase_error_status == "MESSAGE_NOT_SUPPORTED"
+
+
 @pytest.mark.asyncio
 async def test_activation_bootstrap_clears_stale_labels_before_fresh_request() -> None:
     client = api.EnphaseEVClient(FakeSession([]), "123", "stored-eauth", "session=test")

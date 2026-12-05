@@ -3,19 +3,23 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import dataclass, field
+from functools import partial
 from typing import TYPE_CHECKING, Any
 
 from homeassistant.config_entries import ConfigEntry, ConfigEntryState
 
 from .const import DOMAIN
 from .live_status import LiveStatusRuntime
+from .runtime_helpers import coerce_optional_text
 
 if TYPE_CHECKING:  # pragma: no cover
     from homeassistant.core import HomeAssistant
 
     from .activity import ActivityPublisher
+    from .api_models import LivePowerReading, LivePowerSample, LiveStatusFrame
     from .battery_schedule_editor import BatteryScheduleEditorManager
     from .coordinator import EnphaseCoordinator
     from .evse_schedule_editor import EvseScheduleEditorManager
@@ -87,10 +91,67 @@ class EnphaseRuntimeData:
 
     def start_live_power(self, hass: HomeAssistant) -> bool:
         """Start the entry's stream for the selected gateway."""
-        serial = self.coordinator.inventory_view.primary_gateway_serial()
+        coordinator = self.coordinator
+        serial = coordinator.inventory_view.primary_gateway_serial()
+        stream = coordinator.client.stream_live_power
+        if chargers := self.live_status.charger_serials:
+            stream = partial(
+                stream,
+                charger_serials=chargers,
+                meter_requests=self._live_charger_meter_requests(chargers),
+                receive_charger=self.live_status.receive_live_charger,
+            )
         return serial is not None and self.live_status.start_live_power(
-            hass, self.coordinator.client.stream_live_power, serial
+            hass, stream, serial
         )
+
+    def _live_charger_meter_requests(self, serials: tuple[str, ...]) -> frozenset[str]:
+        """Request MeterValues on the regional path used by the homeowner app."""
+        coordinator = self.coordinator
+        country = (
+            coerce_optional_text(coordinator.battery_country_code)
+            or coerce_optional_text(
+                coordinator.inventory_state.cloud_metadata.get("country")
+            )
+            or ""
+        ).upper()
+        if coordinator.battery_is_emea is not True and country not in {
+            "AU",
+            "AUS",
+            "AUSTRALIA",
+            "NZ",
+            "NZL",
+            "NEW ZEALAND",
+        }:
+            return frozenset()
+        data = coordinator.data or {}
+        return frozenset(
+            serial
+            for serial in serials
+            if (charger := data.get(serial))
+            and charger.get("mqtt_plugged", charger.get("plugged")) is True
+        )
+
+    async def read_live_power_sample(
+        self, gateway: str, publish: Callable[[LivePowerReading], None]
+    ) -> LiveStatusFrame | LivePowerSample | None:
+        """Read charger topics at the same cadence while an EV is charging."""
+        coordinator = self.coordinator
+        data = coordinator.data or {}
+        active = tuple(
+            serial
+            for serial in self.live_status.charger_serials
+            if (charger := data.get(serial))
+            and charger.get("mqtt_charging", charger.get("actual_charging")) is True
+        )
+        if active:
+            return await coordinator.client.read_live_power_with_chargers(
+                gateway,
+                active,
+                meter_requests=self._live_charger_meter_requests(active),
+                publish=publish,
+            )
+        return await coordinator.client.read_live_power_sample(gateway)
 
     def sync_live_status_gateway(self) -> None:
         """Refresh the source identity for live and scheduled readings."""

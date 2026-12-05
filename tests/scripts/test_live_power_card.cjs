@@ -189,6 +189,47 @@ test("only renders complete frames as the source changes", async () => {
   assert.deepEqual(displayedValues(card), ["1", "2", "3", "4", "5"]);
 });
 
+test("charger power updates independently of the shared site frame", async () => {
+  const card = createCard();
+  card.setConfig({ entity: "switch.site" });
+  const live = siteStates("site", [10, 20, -30, -40, 50], "live_status", true);
+  const charger = "sensor.iq_ev_charger_power";
+  const grid = "sensor.site_grid_mode";
+  live["switch.site"].attributes.context_entities = { charger_power: [charger], grid_mode: grid };
+  live[grid] = reading("site", "grid_mode", "On Grid", "live_status");
+  const chargePower = (state, received) => ({
+    entity_id: charger,
+    state,
+    attributes: {
+      friendly_name: "IQ EV Charger Power",
+      sampled_at_utc: received,
+      unit_of_measurement: "W",
+    },
+  });
+  const hass = makeHass({ ...live, [charger]: chargePower("7080.29", "2026-12-04T00:00:10Z") });
+  await render(card, hass);
+  assert.deepEqual(displayedValues(card), ["10", "20", "-30", "-40", "50"]);
+  assert.equal(card.details.hidden, false);
+  assert.equal(card.details.children[0].children[1].textContent, "On Grid");
+  assert.equal(card.details.children[1].children[0].textContent, "IQ EV Charger Power");
+  assert.equal(card.details.children[1].children[1].textContent, "7080.29");
+
+  const nextStamp = "2026-12-04T00:00:20Z";
+  const mixed = {
+    ...live,
+    "sensor.site_solar_w": reading("site", "solar_w", 11, "live_status", nextStamp),
+    [grid]: reading("site", "grid_mode", "Off Grid", "live_status", nextStamp),
+  };
+  card.hass = { ...hass, states: { ...mixed, [charger]: chargePower("7057.18", nextStamp) } };
+  assert.deepEqual(displayedValues(card), ["10", "20", "-30", "-40", "50"]);
+  assert.equal(card.sampleTime.dateTime, stamp);
+  assert.equal(card.details.children[0].children[1].textContent, "On Grid");
+  assert.equal(card.details.children[1].children[1].textContent, "7057.18");
+  card.hass = { ...hass, states: { ...mixed, [charger]: chargePower("unavailable", nextStamp) } };
+  assert.equal(card.details.children.length, 1);
+  assert.equal(card.details.children[0].children[1].textContent, "On Grid");
+});
+
 test("changing the selected site clears the previous site's readings while awaiting a frame", async () => {
   const card = createCard();
   card.setConfig({ entity: "switch.first" });

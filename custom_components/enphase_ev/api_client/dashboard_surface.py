@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import re
 import uuid
 from builtins import ExceptionGroup
 from collections.abc import Callable
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from datetime import date, datetime, timezone
 from functools import partial
 from typing import TYPE_CHECKING, Any, cast
@@ -15,7 +17,14 @@ from typing import TYPE_CHECKING, Any, cast
 import aiohttp
 from yarl import URL
 
-from ..api_models import LiveStatusFrame, LiveStatusObservation
+from ..api_models import (
+    LiveChargerPower,
+    LivePowerReading,
+    LivePowerSample,
+    LiveStatusFrame,
+    LiveStatusObservation,
+)
+from ..cloud_retry import retry_after_delay
 from ..const import (
     BASE_URL,
 )
@@ -24,6 +33,7 @@ from ..log_redaction import (
     redact_text,
 )
 from . import site_surface as api_site_surface
+from .mqtt import ChargerMqttSubscription
 from .protocols import SessionHistoryClient
 from .errors import (
     EnphaseLoginWallUnauthorized,
@@ -58,6 +68,11 @@ from .common import (
 _LIVE_STATUS_MAX_SESSION_S = 60
 LIVE_POWER_MAX_SESSION_S = 15 * 60
 _LIVE_POWER_SAMPLE_TIMEOUT_S = 15
+_CHARGER_START_TIMEOUT_S = 3
+_CHARGER_LEASE_MAX_S = 15 * 60
+_COMBINED_SITE_START_TIMEOUT_S = 5
+_SITE_FALLBACK_BUDGET_S = 5
+_EVSE_TOPIC = re.compile(r"v1/evse/[a-z0-9_-]{1,32}/live-stream/([A-Za-z0-9_-]{1,64})")
 
 
 class SiteLiveStatusSessions:
@@ -66,6 +81,15 @@ class SiteLiveStatusSessions:
     def __init__(self) -> None:
         self.trial: asyncio.Task[Any] | None = None
         self.readbacks = 0
+        self.charger_retry_at = 0.0
+        self.charger_topic_lease: tuple[float, dict[str, str]] = (0.0, {})
+        self.charger_lease_generation = 0
+        self.charger_monitoring_until = 0.0
+
+    def invalidate_charger_lease(self) -> None:
+        """Forget topics after an explicit stop of the shared EVSE stream."""
+        self.charger_topic_lease = (0.0, {})
+        self.charger_lease_generation += 1
 
     @asynccontextmanager
     async def readback(self, *, live_debug: bool) -> AsyncIterator[None]:
@@ -352,6 +376,83 @@ def _site_livestream_mqtt_parameters(
     return endpoint, topic, username
 
 
+async def _live_charger_subscription(
+    client: EnphaseEVClient,
+    serials: tuple[str, ...],
+    meter_requests: frozenset[str],
+    receive: Callable[[LiveChargerPower], None],
+    *,
+    requested_until: float | None = None,
+) -> ChargerMqttSubscription | None:
+    loop = asyncio.get_running_loop()
+    sessions = client._live_status_sessions
+    now = loop.time()
+    if now < sessions.charger_retry_at:
+        return None
+
+    def defer_retry(error: Exception) -> bool:
+        if (delay := retry_after_delay(error)) is None:
+            return False
+        sessions.charger_retry_at = max(sessions.charger_retry_at, loop.time() + delay)
+        return True
+
+    expires_at, leased_topics = sessions.charger_topic_lease
+    if now >= expires_at or (
+        requested_until is not None and expires_at < requested_until
+    ):
+        generation = sessions.charger_lease_generation
+        try:
+            async with asyncio.timeout(_CHARGER_START_TIMEOUT_S):
+                response = await client.start_live_stream(allow_reauth=False)
+        except (aiohttp.ClientError, OSError, Unauthorized, ValueError) as err:
+            defer_retry(err)
+            return None
+        if generation != sessions.charger_lease_generation:
+            return None
+        data = response.get("data") if isinstance(response, dict) else None
+        if not isinstance(data, dict):
+            return None
+        raw_topics = data.get("liveStreamTopicList")
+        if not isinstance(raw_topics, list):
+            return None
+        leased_topics = {
+            raw: matched[1]
+            for raw in raw_topics
+            if isinstance(raw, str) and (matched := _EVSE_TOPIC.fullmatch(raw))
+        }
+        duration = data.get("liveStreamDuration")
+        if (
+            isinstance(duration, (int, float))
+            and not isinstance(duration, bool)
+            and 0 < duration <= _CHARGER_LEASE_MAX_S
+        ):
+            sessions.charger_topic_lease = (now + duration, leased_topics)
+    eligible = set(serials)
+    topics = {
+        topic: serial for topic, serial in leased_topics.items() if serial in eligible
+    }
+    if not topics:
+        return None
+
+    async def request_meter_values(accepted: set[str]) -> None:
+        try:
+            async with asyncio.timeout(_CHARGER_START_TIMEOUT_S):
+                for serial in sorted(accepted & meter_requests):
+                    try:
+                        await client.trigger_message(
+                            serial, "MeterValues", allow_reauth=False
+                        )
+                    except aiohttp.ClientResponseError as err:
+                        if defer_retry(err) or err.status not in {400, 404, 409, 422}:
+                            return
+        except (aiohttp.ClientError, OSError, Unauthorized, ValueError) as err:
+            defer_retry(err)
+
+    return ChargerMqttSubscription(
+        topics, receive, request_meter_values if meter_requests else None
+    )
+
+
 async def capture_live_status(
     self: EnphaseEVClient,
     serial_num: str,
@@ -360,6 +461,9 @@ async def capture_live_status(
     *,
     set_deadline: Callable[[float], None] | None = None,
     first_frame_only: bool = False,
+    charger_serials: tuple[str, ...] = (),
+    meter_requests: frozenset[str] = frozenset(),
+    receive_charger: Callable[[LiveChargerPower], None] | None = None,
 ) -> None:
     """Read complete Live Status frames in one bounded, optional session."""
     sessions = self._live_status_sessions
@@ -410,9 +514,84 @@ async def capture_live_status(
             limit.reschedule(deadline)
             if set_deadline is not None:
                 set_deadline(deadline)
+            if (
+                charger_serials
+                and receive_charger is not None
+                and loop.time() + _CHARGER_START_TIMEOUT_S + _SITE_FALLBACK_BUDGET_S
+                < deadline
+            ):
+                sessions.charger_monitoring_until = (
+                    loop.time() + _CHARGER_START_TIMEOUT_S
+                )
+                try:
+                    chargers = await _live_charger_subscription(
+                        self,
+                        charger_serials,
+                        meter_requests,
+                        receive_charger,
+                        requested_until=deadline if set_deadline is not None else None,
+                    )
+                finally:
+                    sessions.charger_monitoring_until = 0.0
+                if chargers is not None:
+                    assert isinstance(authorizer, dict)
+                    combined_username = self._site_livestream_mqtt_username(
+                        authorizer,
+                        charger_count=len(charger_serials),
+                    )
+                    assert combined_username is not None
+                    received_site = False
+
+                    def combined_receive(observation: LiveStatusObservation) -> None:
+                        nonlocal received_site
+                        received_site |= isinstance(observation, LiveStatusFrame)
+                        receive(observation)
+
+                    def combined_ended() -> None:
+                        if received_site:
+                            stream_ended()
+
+                    def set_charger_monitoring(active: bool) -> None:
+                        sessions.charger_monitoring_until = deadline if active else 0.0
+
+                    try:
+                        first_site_deadline = min(
+                            deadline - _SITE_FALLBACK_BUDGET_S,
+                            loop.time() + _COMBINED_SITE_START_TIMEOUT_S,
+                        )
+                        sessions.charger_monitoring_until = first_site_deadline
+                        await self._read_live_status_frames(
+                            parameters[0],
+                            topic,
+                            combined_username,
+                            connect_deadline=min(
+                                first_site_deadline,
+                                loop.time() + _CHARGER_START_TIMEOUT_S,
+                            ),
+                            first_site_deadline=first_site_deadline,
+                            receive=combined_receive,
+                            stream_ended=combined_ended,
+                            first_frame_only=first_frame_only,
+                            chargers=replace(
+                                chargers, set_window_needed=set_charger_monitoring
+                            ),
+                        )
+                    except (
+                        aiohttp.ClientError,
+                        TimeoutError,
+                        OSError,
+                        OverflowError,
+                    ) as err:
+                        if received_site or retry_after_delay(err) is not None:
+                            raise
+                    else:
+                        if received_site:
+                            return
+                    finally:
+                        sessions.charger_monitoring_until = 0.0
             await self._read_live_status_frames(
                 *parameters,
-                connect_deadline=min(deadline, now + 10),
+                connect_deadline=min(deadline, loop.time() + 10),
                 receive=receive,
                 stream_ended=stream_ended,
                 first_frame_only=first_frame_only,
@@ -428,17 +607,54 @@ async def read_live_power_sample(
     self: EnphaseEVClient, serial_num: str
 ) -> LiveStatusFrame | None:
     """Close the MQTT subscription once it delivers one complete frame."""
+    return (
+        await read_live_power_with_chargers(
+            self, serial_num, (), meter_requests=frozenset()
+        )
+    ).site
+
+
+async def read_live_power_with_chargers(
+    self: EnphaseEVClient,
+    serial_num: str,
+    charger_serials: tuple[str, ...],
+    *,
+    meter_requests: frozenset[str],
+    publish: Callable[[LivePowerReading], None] | None = None,
+) -> LivePowerSample:
+    """Keep receiving until the available site and charger topics have spoken."""
     sample: LiveStatusFrame | None = None
+    chargers: dict[str, LiveChargerPower] = {}
 
     def receive(observation: LiveStatusObservation) -> None:
         nonlocal sample
-        if isinstance(observation, LiveStatusFrame):
+        if sample is None and isinstance(observation, LiveStatusFrame):
             sample = observation
+            if publish is not None:
+                publish(observation)
 
-    await capture_live_status(
-        self, serial_num, receive, lambda: None, first_frame_only=True
-    )
-    return sample
+    def receive_charger(observation: LiveChargerPower) -> None:
+        if observation.serial in chargers:
+            return
+        chargers[observation.serial] = observation
+        if publish is not None:
+            publish(observation)
+
+    try:
+        await capture_live_status(
+            self,
+            serial_num,
+            receive,
+            lambda: None,
+            first_frame_only=True,
+            charger_serials=charger_serials,
+            meter_requests=meter_requests,
+            receive_charger=receive_charger,
+        )
+    except (aiohttp.ClientError, OSError, ValueError) as err:
+        if (sample is None and not chargers) or retry_after_delay(err) is not None:
+            raise
+    return LivePowerSample(sample, tuple(chargers.values()))
 
 
 async def evse_timeseries_daily_energy(

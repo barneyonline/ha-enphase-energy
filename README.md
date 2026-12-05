@@ -125,6 +125,12 @@ instantaneous. The cloud power calculation and its averaging setting apply when
 the sensors fall back to polling. Energy totals, control inputs, and grid
 operations continue to use their existing data sources.
 
+On supported IQ EV Chargers, the existing **Power** sensor also uses measured
+charging watts during Live Power and when scheduled MQTT samples an active
+charger. The charger sends its own readings, so its timestamp can differ from
+the five site sensors. The sensor uses its energy-based estimate when fresh
+charger readings are unavailable.
+
 When a shared MQTT frame contains a usable relay state, **Grid Mode** updates
 with the same frame. If a scheduled sample has no usable relay, the integration
 uses the dedicated reading. During an on-demand Live Power session, routine

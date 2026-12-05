@@ -111,3 +111,23 @@ class LiveStatusFrameRejection:
 
 
 type LiveStatusObservation = LiveStatusFrame | LiveStatusFrameRejection
+
+
+@dataclass(frozen=True, slots=True)
+class LiveChargerPower:
+    """One charger charging-power publication, independent of the site frame."""
+
+    serial: str
+    watts: float
+    received_at: datetime
+
+
+type LivePowerReading = LiveStatusFrame | LiveChargerPower
+
+
+@dataclass(frozen=True, slots=True)
+class LivePowerSample:
+    """The site and charger measurements collected during one scheduled read."""
+
+    site: LiveStatusFrame | None
+    chargers: tuple[LiveChargerPower, ...]
