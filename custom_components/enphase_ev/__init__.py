@@ -786,7 +786,7 @@ async def _async_setup_entry_impl(
         live_status.start_sampling(
             hass,
             coord.inventory_view.primary_gateway_serial,
-            coord.client.read_live_power_sample,
+            entry.runtime_data.read_live_power_sample,
             interval=coord.update_interval,
         )
     _record_phase("platform_forward_s", platform_started)

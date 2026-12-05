@@ -10,12 +10,15 @@ import asyncio
 import json
 import uuid
 from contextlib import AsyncExitStack, asynccontextmanager
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from itertools import batched
 from typing import (
     Any,
     AsyncIterator,
     Awaitable,
     Callable,
+    Coroutine,
     Iterable,
     cast,
 )
@@ -24,6 +27,7 @@ from urllib.parse import urlencode
 import aiohttp
 
 from ..api_models import (
+    LiveChargerPower,
     LiveStatusFrame,
     LiveStatusFrameRejection,
     LiveStatusObservation,
@@ -42,6 +46,10 @@ _LIVE_STATUS_GRID_RELAY_ENUM = {
 }
 _LIVE_STATUS_MAX_PACKET = 64 * 1024
 _LIVE_STATUS_KEEPALIVE_S = 15
+# AWS IoT Core limits each SUBSCRIBE packet to eight topic filters.
+_MQTT_MAX_SUBSCRIPTIONS = 8
+# Leave measurement headroom above the IQ EV Charger 2's 22.1 kW rating.
+_MAX_LIVE_CHARGER_POWER_W = 25_000
 _MQTT_TERMINAL_MESSAGES = {
     aiohttp.WSMsgType.CLOSED,
     aiohttp.WSMsgType.CLOSE,
@@ -50,11 +58,82 @@ _MQTT_TERMINAL_MESSAGES = {
 
 
 def _unique_mqtt_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
-    """Reject ambiguous JSON objects on the command response stream."""
+    """Reject ambiguous JSON objects from MQTT."""
     payload = dict(pairs)
     if len(payload) != len(pairs):
         raise ValueError("Duplicate MQTT response field")
     return payload
+
+
+@dataclass(frozen=True, slots=True)
+class ChargerMqttSubscription:
+    """Optional EVSE publications carried on the Live Status socket."""
+
+    topics: dict[str, str]
+    receive: Callable[[LiveChargerPower], None]
+    request_readings: Callable[[set[str]], Coroutine[Any, Any, None]] | None
+    set_window_needed: Callable[[bool], None] | None = None
+
+
+def _decode_live_charger_power(serial: str, body: bytes) -> LiveChargerPower | None:
+    try:
+        data = json.loads(body, object_pairs_hook=_unique_mqtt_object)
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(data, dict) or str(data.get("sn")) != serial:
+        return None
+    watts = data.get("power_W")
+    if (
+        not isinstance(watts, (int, float))
+        or isinstance(watts, bool)
+        or not 0 <= watts <= _MAX_LIVE_CHARGER_POWER_W
+    ):
+        return None
+    return LiveChargerPower(serial, float(watts), datetime.now(timezone.utc))
+
+
+async def _stop_live_meter_request(task: asyncio.Task[None]) -> None:
+    task.cancel()
+    await asyncio.gather(task, return_exceptions=True)
+
+
+@dataclass(slots=True)
+class _ChargerMqttRead:
+    """Track acknowledgements, readings and request cleanup for one socket."""
+
+    subscription: ChargerMqttSubscription
+    pending: dict[int, dict[bytes, str]]
+    cleanup: AsyncExitStack
+    accepted: dict[bytes, str] = field(default_factory=dict)
+    outstanding: set[str] = field(default_factory=set)
+
+    def acknowledge(self, payload: bytes) -> None:
+        topics = self.pending.pop(int.from_bytes(payload[:2], "big"), None)
+        if topics is not None and len(payload) == 2 + len(topics):
+            granted = {
+                topic: serial
+                for (topic, serial), grant in zip(
+                    topics.items(), payload[2:], strict=True
+                )
+                if grant == 0
+            }
+            self.outstanding.update(set(granted.values()) - set(self.accepted.values()))
+            self.accepted.update(granted)
+        set_window_needed = self.subscription.set_window_needed
+        if set_window_needed is not None and (self.accepted or not self.pending):
+            set_window_needed(bool(self.accepted))
+        request_readings = self.subscription.request_readings
+        if not self.pending and self.outstanding and request_readings is not None:
+            task = asyncio.create_task(request_readings(self.outstanding.copy()))
+            self.cleanup.push_async_callback(_stop_live_meter_request, task)
+
+    def receive(self, payload: bytes) -> None:
+        topic = payload[: 2 + int.from_bytes(payload[:2], "big")]
+        if (serial := self.accepted.get(topic)) is not None:
+            reading = _decode_live_charger_power(serial, payload[len(topic) :])
+            if reading is not None:
+                self.outstanding.discard(serial)
+                self.subscription.receive(reading)
 
 
 class MqttStreamSurface:
@@ -71,7 +150,7 @@ class MqttStreamSurface:
         return text or None
 
     def _site_livestream_mqtt_username(
-        self, authorizer: dict[str, object]
+        self, authorizer: dict[str, object], *, charger_count: int = 0
     ) -> str | None:
         authorizer_name = self._coerce_text(authorizer.get("aws_authorizer"))
         token_key = self._coerce_text(authorizer.get("aws_token_key"))
@@ -84,15 +163,16 @@ class MqttStreamSurface:
             or digest is None
         ):
             return None
-        return "?" + urlencode(
-            {
-                "x-amz-customauthorizer-name": authorizer_name,
-                token_key: token_value,
-                "site-id": str(self._site),
-                "x-amz-customauthorizer-signature": digest,
-                "env": "production",
-            }
-        )
+        parameters = {
+            "x-amz-customauthorizer-name": authorizer_name,
+            token_key: token_value,
+            "site-id": str(self._site),
+            "x-amz-customauthorizer-signature": digest,
+            "env": "production",
+        }
+        if charger_count:
+            parameters.update({"env": "prod", "evse-count": str(charger_count)})
+        return "?" + urlencode(parameters)
 
     async def _read_mqtt_websocket_payload(
         self,
@@ -127,6 +207,8 @@ class MqttStreamSurface:
         receive: Callable[[LiveStatusObservation], None],
         stream_ended: Callable[[], None],
         first_frame_only: bool = False,
+        chargers: ChargerMqttSubscription | None = None,
+        first_site_deadline: float | None = None,
     ) -> None:
         """Read the live subscription until it closes or the caller cancels."""
         async with self._mqtt_subscription(
@@ -141,7 +223,13 @@ class MqttStreamSurface:
         ) as (ws, buffer):
             try:
                 await self._consume_live_status(
-                    ws, buffer, topic, receive, first_frame_only=first_frame_only
+                    ws,
+                    buffer,
+                    topic,
+                    receive,
+                    first_frame_only=first_frame_only,
+                    chargers=chargers,
+                    first_site_deadline=first_site_deadline,
                 )
             finally:
                 stream_ended()
@@ -154,26 +242,98 @@ class MqttStreamSurface:
         receive: Callable[[LiveStatusObservation], None],
         *,
         first_frame_only: bool,
+        chargers: ChargerMqttSubscription | None,
+        first_site_deadline: float | None,
     ) -> None:
         topic_field = self._mqtt_string(topic)
+        if chargers is None:
+            await self._consume_live_readings(
+                ws, buffer, topic_field, receive, first_frame_only=first_frame_only
+            )
+            return
+        topics = (
+            (self._mqtt_string(topic), serial)
+            for topic, serial in chargers.topics.items()
+        )
+        subscriptions = {
+            packet_id: dict(batch)
+            for packet_id, batch in enumerate(
+                batched(topics, _MQTT_MAX_SUBSCRIPTIONS), 2
+            )
+        }
+        async with asyncio.timeout_at(first_site_deadline):
+            for packet_id, fields in subscriptions.items():
+                body = packet_id.to_bytes(2, "big") + b"".join(
+                    topic_bytes + b"\x00" for topic_bytes in fields
+                )
+                await ws.send_bytes(self._mqtt_packet(0x82, body))
+        async with AsyncExitStack() as cleanup:
+            await self._consume_live_readings(
+                ws,
+                buffer,
+                topic_field,
+                receive,
+                first_frame_only=first_frame_only,
+                charger_read=_ChargerMqttRead(chargers, subscriptions, cleanup),
+                first_site_deadline=first_site_deadline,
+            )
+
+    async def _consume_live_readings(
+        self,
+        ws: aiohttp.ClientWebSocketResponse,
+        buffer: bytearray,
+        topic_field: bytes,
+        receive: Callable[[LiveStatusObservation], None],
+        *,
+        first_frame_only: bool,
+        charger_read: _ChargerMqttRead | None = None,
+        first_site_deadline: float | None = None,
+    ) -> None:
+        received_site = False
         loop = asyncio.get_running_loop()
         next_ping = loop.time() + _LIVE_STATUS_KEEPALIVE_S
         while True:
+            if first_site_deadline is not None and loop.time() >= first_site_deadline:
+                raise TimeoutError(
+                    "Combined Live Status did not receive a complete site frame"
+                )
             if loop.time() >= next_ping:
                 await ws.send_bytes(self._mqtt_pingreq_packet())
                 next_ping = loop.time() + _LIVE_STATUS_KEEPALIVE_S
             for header, payload in self._mqtt_packets(buffer):
                 # Only fresh, unretained QoS 0 publishes on the subscribed topic.
-                if header == 0x30 and payload.startswith(topic_field):
+                if header == 0x90 and charger_read is not None and charger_read.pending:
+                    charger_read.acknowledge(payload)
+                elif header == 0x30 and payload.startswith(topic_field):
                     frame = self._decode_live_status_frame(payload[len(topic_field) :])
                     receive(frame)
-                    if first_frame_only and isinstance(frame, LiveStatusFrame):
-                        return
+                    received_site |= isinstance(frame, LiveStatusFrame)
+                    if received_site:
+                        first_site_deadline = None
+                elif (
+                    header == 0x30
+                    and charger_read is not None
+                    and charger_read.accepted
+                ):
+                    charger_read.receive(payload)
+                if (
+                    first_frame_only
+                    and received_site
+                    and (
+                        charger_read is None
+                        or not (charger_read.pending or charger_read.outstanding)
+                    )
+                ):
+                    return
             try:
                 message_type = await self._receive_mqtt_message(
                     ws,
                     buffer,
-                    self._mqtt_remaining_timeout(next_ping),
+                    self._mqtt_remaining_timeout(
+                        min(next_ping, first_site_deadline)
+                        if first_site_deadline is not None
+                        else next_ping
+                    ),
                     max_packet_size=_LIVE_STATUS_MAX_PACKET,
                 )
             except TimeoutError:

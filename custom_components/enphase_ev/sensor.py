@@ -148,6 +148,7 @@ from .serial_entity_metadata import (
 )
 from . import sensor_battery_helpers as _battery_helpers
 from .evse_runtime import evse_power_is_actively_charging
+from .api_models import LiveChargerPower
 
 
 from .sensor_common import (
@@ -2130,6 +2131,7 @@ class EnphasePowerSensor(EnphaseBaseEntity, SensorEntity, RestoreEntity):  # typ
     _MIN_DELTA_KWH = 0.0005  # 0.5 Wh jitter guard
     _RESET_DROP_KWH = 0.25  # minimum backward delta treated as a meter reset
     _STATIC_MAX_WATTS = 19200  # IQ EV Charger 2 max continuous throughput (~80A @ 240V)
+    _charger_live_status: LiveStatusRuntime | None = None
 
     def __init__(self, coord: EnphaseCoordinator, sn: str) -> None:
         super().__init__(coord, sn)
@@ -2172,8 +2174,15 @@ class EnphasePowerSensor(EnphaseBaseEntity, SensorEntity, RestoreEntity):  # typ
             self._last_method = restored.method
         self._last_reset_at = restored.last_reset_at
 
+        live_status = getattr(self._coord, "live_status_runtime", None)
+        if isinstance(live_status, LiveStatusRuntime):
+            self._charger_live_status = live_status
+            self.async_on_remove(
+                live_status.subscribe_charger(self._sn, self.async_write_ha_state)
+            )
+
         last_state = await self.async_get_last_state()
-        if not last_state:
+        if not last_state or last_state.attributes.get("method") == "charger_mqtt":
             return
         attrs = last_state.attributes or {}
         if self._last_lifetime_kwh is None:
@@ -2415,7 +2424,26 @@ class EnphasePowerSensor(EnphaseBaseEntity, SensorEntity, RestoreEntity):  # typ
         return True
 
     @property
+    def _mqtt_charging_power(self) -> tuple[str, LiveChargerPower] | None:
+        runtime = self._charger_live_status
+        if runtime is None:
+            return None
+        return runtime.charger_reading(
+            self._sn, idle_reported_at_ts=self.data.get("idle_reported_at_ts")
+        )
+
+    @property
+    def available(self) -> bool:
+        return self._mqtt_charging_power is not None or super().available
+
+    @property
     def native_value(self) -> Any:
+        estimate = self._estimated_power_w()
+        if (mqtt := self._mqtt_charging_power) is not None:
+            return mqtt[1].watts
+        return estimate
+
+    def _estimated_power_w(self) -> int:
         data = self.data
         if self._apply_derived_snapshot(data):
             return self._last_power_w
@@ -2512,6 +2540,15 @@ class EnphasePowerSensor(EnphaseBaseEntity, SensorEntity, RestoreEntity):  # typ
             if self._charger_read_attribute_available()
             else None
         )
+        if (mqtt := self._mqtt_charging_power) is not None:
+            source, reading = mqtt
+            return {
+                "source": source,
+                "sampled_at_utc": reading.received_at.isoformat(),
+                "last_window_seconds": None,
+                "method": "charger_mqtt",
+                "actual_charging": actual_charging,
+            }
         sampled = data.get("derived_sampled_at_utc") or data.get("sampled_at_utc")
         if sampled is None and self._last_sample_ts is not None:
             sampled = datetime.fromtimestamp(

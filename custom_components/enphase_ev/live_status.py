@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections import deque
-from collections.abc import Awaitable, Callable, Iterator
+from collections.abc import Awaitable, Callable, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
@@ -14,7 +14,14 @@ from typing import TYPE_CHECKING
 import aiohttp
 
 from .api_client.errors import Unauthorized
-from .api_models import LiveStatusFrame, LiveStatusFrameRejection, LiveStatusObservation
+from .api_models import (
+    LiveChargerPower,
+    LivePowerReading,
+    LivePowerSample,
+    LiveStatusFrame,
+    LiveStatusFrameRejection,
+    LiveStatusObservation,
+)
 from .battery_grid_helpers import normalize_grid_mode_status_value
 from .cloud_retry import retry_after_delay
 
@@ -26,6 +33,7 @@ _MAX_CAPTURE_FRAMES = 60
 _DISPLAY_UPDATE_INTERVAL_S = 1
 _LIVE_POWER_START_TIMEOUT_S = 25
 _MQTT_SAMPLE_MAX_AGE_INTERVALS = 2
+_LIVE_CHARGER_FRESHNESS_S = 25
 _LOGGER = logging.getLogger(__name__)
 
 # Map stable entity keys to the fields used by the capture response.
@@ -64,11 +72,17 @@ class LiveStatusRuntime:
         self._sample_expiry: asyncio.TimerHandle | None = None
         self._sample_timer: asyncio.TimerHandle | None = None
         self._sample_task: asyncio.Task[None] | None = None
+        self._sample_relay_ready: asyncio.Event | None = None
         self._sample_tick: Callable[[], None] | None = None
         self._sample_set_interval: Callable[[timedelta], None] | None = None
         self._listeners: dict[str, LiveStatusSensorListener] = {}
         self._session_listeners: set[Callable[[], None]] = set()
         self._grid_mode_listeners: set[Callable[[], None]] = set()
+        self._charger_listeners: dict[str, Callable[[], None]] = {}
+        self._charger_samples: dict[str, LiveChargerPower] = {}
+        self._charger_sample_expiries: dict[str, tuple[float, asyncio.TimerHandle]] = {}
+        self._live_chargers: dict[str, LiveChargerPower] = {}
+        self._charger_expiry: dict[str, asyncio.TimerHandle] = {}
         self._frames: deque[LiveStatusFrame] = deque(maxlen=_MAX_CAPTURE_FRAMES)
         self._rejections: deque[LiveStatusFrameRejection] = deque(
             maxlen=_MAX_CAPTURE_FRAMES
@@ -139,11 +153,12 @@ class LiveStatusRuntime:
         return self.live_power_active or self.grid_mode_snapshot is not None
 
     async def async_wait_for_sample(self) -> bool:
-        """Wait for a pending shared sample without taking ownership of its task."""
+        """Wait for a usable relay or the end of the bounded shared read."""
         task = self._sample_task
-        if task is None or task.done():
+        ready = self._sample_relay_ready
+        if task is None or task.done() or ready is None:
             return False
-        await asyncio.wait((task,))
+        await ready.wait()
         return True
 
     def subscribe_grid_mode(
@@ -152,6 +167,69 @@ class LiveStatusRuntime:
         """Publish Grid Mode alongside the power entities."""
         self._grid_mode_listeners.add(write_state)
         return lambda: self._grid_mode_listeners.discard(write_state)
+
+    @property
+    def charger_serials(self) -> tuple[str, ...]:
+        """Return the chargers with a loaded charging power entity."""
+        return tuple(self._charger_listeners)
+
+    def subscribe_charger(
+        self, serial: str, write_state: Callable[[], None]
+    ) -> Callable[[], None]:
+        """Publish MQTT charger readings only to their existing sensors."""
+        self._charger_listeners[serial] = write_state
+
+        def remove() -> None:
+            if self._charger_listeners.get(serial) is write_state:
+                self._charger_listeners.pop(serial)
+                self._clear_charger_sample(serial)
+                self._expire_live_charger(serial)
+
+        return remove
+
+    def charger_reading(
+        self, serial: str, *, idle_reported_at_ts: object = None
+    ) -> tuple[str, LiveChargerPower] | None:
+        """Return a current charger measurement and its own display source."""
+        if (reading := self._live_chargers.get(serial)) is not None:
+            return "live_status", reading
+        if (reading := self._charger_samples.get(serial)) is not None:
+            if (
+                isinstance(idle_reported_at_ts, (int, float))
+                and idle_reported_at_ts > reading.received_at.timestamp()
+            ):
+                return None
+            return "mqtt_sample", reading
+        return None
+
+    def receive_live_charger(self, reading: LiveChargerPower) -> None:
+        """Keep charger freshness separate from the faster site meter updates."""
+        serial = reading.serial
+        if not self.live_power_active or serial not in self._charger_listeners:
+            return
+        if (expiry := self._charger_expiry.get(serial)) is not None:
+            expiry.cancel()
+        self._live_chargers[serial] = reading
+        self._charger_expiry[serial] = asyncio.get_running_loop().call_later(
+            _LIVE_CHARGER_FRESHNESS_S,
+            self._expire_live_charger,
+            serial,
+        )
+        self._publish_chargers((serial,))
+
+    def _expire_live_charger(self, serial: str) -> None:
+        if (expiry := self._charger_expiry.pop(serial, None)) is not None:
+            expiry.cancel()
+        if self._live_chargers.pop(serial, None) is not None:
+            self._publish_chargers((serial,))
+
+    def _publish_chargers(self, serials: Iterable[str]) -> None:
+        for serial in serials:
+            if (write := self._charger_listeners.get(serial)) is not None:
+                if self._unloading_platforms:
+                    self._deferred_fallback = True
+                else:
+                    write()
 
     def invalidate_grid_relay(self) -> None:
         """Prefer a completed dedicated relay read over earlier meter frames."""
@@ -224,6 +302,8 @@ class LiveStatusRuntime:
         except BaseException:
             if self._deferred_fallback:
                 self._publish()
+                self._unloading_platforms = False
+                self._publish_chargers(self._charger_listeners)
             raise
         finally:
             self._unloading_platforms = False
@@ -263,7 +343,10 @@ class LiveStatusRuntime:
         self,
         hass: HomeAssistant,
         gateway_serial: Callable[[], str | None],
-        read_sample: Callable[[str], Awaitable[LiveStatusFrame | None]],
+        read_sample: Callable[
+            [str, Callable[[LivePowerReading], None]],
+            Awaitable[LiveStatusFrame | LivePowerSample | None],
+        ],
         *,
         interval: timedelta | None,
     ) -> None:
@@ -279,7 +362,19 @@ class LiveStatusRuntime:
                 self._sample_expiry.cancel()
             self._sample_expiry = loop.call_at(
                 sampled_at + interval_s * _MQTT_SAMPLE_MAX_AGE_INTERVALS,
-                self._clear_sample,
+                self._clear_site_sample,
+            )
+
+        def schedule_charger_expiry(serial: str, received_at: float) -> None:
+            if (expiry := self._charger_sample_expiries.get(serial)) is not None:
+                expiry[1].cancel()
+            self._charger_sample_expiries[serial] = (
+                received_at,
+                loop.call_at(
+                    received_at + interval_s * _MQTT_SAMPLE_MAX_AGE_INTERVALS,
+                    self._clear_charger_sample,
+                    serial,
+                ),
             )
 
         def schedule_next() -> None:
@@ -289,27 +384,71 @@ class LiveStatusRuntime:
                 max(last_tick_at + interval_s, retry_at), tick
             )
 
-        async def sample(serial: str) -> None:
+        async def sample(serial: str, ready: asyncio.Event) -> None:
             nonlocal retry_at, sampled_at
+            seen_chargers: set[str] = set()
+            published_site: LiveStatusFrame | None = None
+
+            def current() -> bool:
+                return (
+                    self._sample_tick is tick
+                    and self.sensors_ready
+                    and not self._unloading_platforms
+                    and serial == gateway_serial()
+                )
+
+            def publish(reading: LivePowerReading) -> None:
+                nonlocal sampled_at, published_site
+                if not current():
+                    return
+                if isinstance(reading, LiveStatusFrame):
+                    if published_site is not None:
+                        return
+                    published_site = reading
+                    sampled_at = loop.time()
+                    self._sample_gateway = serial
+                    self._sample = reading
+                    schedule_expiry()
+                    self._publish()
+                    if self.grid_mode_snapshot is not None:
+                        ready.set()
+                elif (
+                    reading.serial in self._charger_listeners
+                    and reading.serial not in seen_chargers
+                ):
+                    age = max(
+                        0.0,
+                        (
+                            datetime.now(timezone.utc) - reading.received_at
+                        ).total_seconds(),
+                    )
+                    if age >= interval_s * _MQTT_SAMPLE_MAX_AGE_INTERVALS:
+                        return
+                    seen_chargers.add(reading.serial)
+                    if reading is self._charger_samples.get(reading.serial):
+                        return
+                    self._sample_gateway = serial
+                    self._charger_samples[reading.serial] = reading
+                    schedule_charger_expiry(reading.serial, loop.time() - age)
+                    self._publish_chargers((reading.serial,))
+
             try:
-                frame = await read_sample(serial)
+                result = await read_sample(serial, publish)
             except (aiohttp.ClientError, OSError, Unauthorized, ValueError) as err:
                 if (delay := retry_after_delay(err)) is not None:
                     retry_at = loop.time() + delay
                 _LOGGER.debug("Live Power sample failed with %s", type(err).__name__)
-                return
-            if (
-                frame is not None
-                and self._sample_tick is not None
-                and self.sensors_ready
-                and not self._unloading_platforms
-                and serial == gateway_serial()
-            ):
-                self._sample = frame
-                self._sample_gateway = serial
-                sampled_at = loop.time()
-                schedule_expiry()
-                self._publish()
+            else:
+                if isinstance(result, LivePowerSample):
+                    if result.site is not None:
+                        publish(result.site)
+                    for reading in result.chargers:
+                        publish(reading)
+                elif result is not None:
+                    publish(result)
+                if current():
+                    for missed in self._charger_samples.keys() - seen_chargers:
+                        self._clear_charger_sample(missed)
 
         def tick() -> None:
             nonlocal last_tick_at
@@ -329,9 +468,12 @@ class LiveStatusRuntime:
                 or (self._sample_task is not None and not self._sample_task.done())
             ):
                 return
+            ready = asyncio.Event()
+            self._sample_relay_ready = ready
             self._sample_task = hass.async_create_background_task(
-                sample(serial), "Enphase Live Power sample", eager_start=False
+                sample(serial, ready), "Enphase Live Power sample", eager_start=False
             )
+            self._sample_task.add_done_callback(lambda _task: ready.set())
 
         def set_interval(new_interval: timedelta) -> None:
             nonlocal interval_s
@@ -342,6 +484,8 @@ class LiveStatusRuntime:
                 schedule_next()
             if self._sample_expiry is not None:
                 schedule_expiry()
+            for serial, (received_at, _) in self._charger_sample_expiries.items():
+                schedule_charger_expiry(serial, received_at)
 
         self._sample_tick = tick
         self._sample_set_interval = set_interval
@@ -358,12 +502,23 @@ class LiveStatusRuntime:
             self._sample_tick()
 
     def _clear_sample(self) -> None:
+        self._sample_gateway = None
+        for serial in tuple(self._charger_samples):
+            self._clear_charger_sample(serial)
+        self._clear_site_sample()
+
+    def _clear_charger_sample(self, serial: str) -> None:
+        if (expiry := self._charger_sample_expiries.pop(serial, None)) is not None:
+            expiry[1].cancel()
+        if self._charger_samples.pop(serial, None) is not None:
+            self._publish_chargers((serial,))
+
+    def _clear_site_sample(self) -> None:
         if self._sample_expiry is not None:
             self._sample_expiry.cancel()
             self._sample_expiry = None
         if self._sample is not None:
             self._sample = None
-            self._sample_gateway = None
             if self._snapshot is None:
                 if self._unloading_platforms:
                     self._deferred_fallback = True
@@ -383,6 +538,7 @@ class LiveStatusRuntime:
                 task.cancel()
             await asyncio.wait((task,))
         self._sample_task = None
+        self._sample_relay_ready = None
 
     def start_live_power(
         self,
@@ -582,6 +738,8 @@ class LiveStatusRuntime:
         source = self.source
         self._live_power_active = False
         self._live_power_ends_at = None
+        for serial in tuple(self._live_chargers):
+            self._expire_live_charger(serial)
         self._clear_snapshot(defer_fallback=defer_fallback)
         if live_power and (defer_fallback or source == self.source):
             self.notify_session()

@@ -252,6 +252,7 @@ class EnphaseLivePowerCard extends HTMLElement {
 
   clearReadings() {
     this.displaySource = undefined;
+    this.siteDetails = [];
     this.details.hidden = true;
     this.footer.hidden = true;
     this.gridWire.dataset.direction = "idle";
@@ -320,8 +321,11 @@ class EnphaseLivePowerCard extends HTMLElement {
     if (synchronized) this.displaySource = source;
     const connecting = !this.displaySource || (on && this.displaySource !== "live_status");
     this.renderStatus(unavailable ? "unavailable" : connecting ? "connecting" : this.displaySource);
-    if (!synchronized) return;
+    if (synchronized) this.renderSiteReadings(hass, state, states, timestamps[0]);
+    this.renderDetails(hass, state);
+  }
 
+  renderSiteReadings(hass, state, states, stamp) {
     for (const [index, reading] of states.entries()) {
       const node = this.readings[index];
       node.querySelector(".value").textContent =
@@ -339,8 +343,7 @@ class EnphaseLivePowerCard extends HTMLElement {
         this.batteryWire.dataset.direction = value > 0 ? "left" : value < 0 ? "right" : "idle";
       }
     }
-    const stamp = timestamps[0];
-    this.renderDetails(hass, state, states[BATTERY_CHARGE_INDEX], stamp);
+    this.siteDetails = this.getSiteDetails(hass, state, states[BATTERY_CHARGE_INDEX], stamp);
     const frameDate = stamp ? new Date(stamp) : null;
     this.footer.hidden = !frameDate || !Number.isFinite(frameDate.getTime());
     if (!this.footer.hidden) {
@@ -358,7 +361,7 @@ class EnphaseLivePowerCard extends HTMLElement {
     if (this.status.textContent !== message) this.status.textContent = message;
   }
 
-  renderDetails(hass, state, batteryCharge, stamp) {
+  getSiteDetails(hass, state, batteryCharge, stamp) {
     const entities = state.attributes.context_entities ?? {};
     const profile = contextState(hass, entities.system_profile);
     const grid = contextState(hass, entities.grid_mode);
@@ -398,6 +401,20 @@ class EnphaseLivePowerCard extends HTMLElement {
           plug.attributes.friendly_name ||
             this.entityName("binary_sensor", "plugged_in"),
           hass.formatEntityState(plug),
+        ]);
+      }
+    }
+    return details;
+  }
+
+  renderDetails(hass, state) {
+    const details = [...this.siteDetails];
+    for (const entityId of state.attributes.context_entities?.charger_power ?? []) {
+      const power = contextState(hass, entityId);
+      if (power) {
+        details.push([
+          power.attributes.friendly_name || this.entityName("sensor", "power"),
+          hass.formatEntityState(power),
         ]);
       }
     }

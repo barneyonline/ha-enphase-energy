@@ -10,8 +10,9 @@ the first complete frame. The switch cancels a connection that hasn't delivered
 a complete frame within 25 seconds.
 
 **Enable MQTT Readings** is off by default. When enabled, the integration
-requests one session at the active fast or slow polling interval and closes it
-after the first complete frame. Changes to the active interval also reschedule
+requests one session at the active fast or slow polling interval. It collects
+a complete site frame and allows time for readings from active
+chargers on the same connection. Changes to the active interval also reschedule
 the next MQTT read. The last sample can supply the five sensors between live
 sessions for up to two polling intervals. The sensors fall back to cloud
 readings after that. Home Assistant reports the source and frame receipt time.
@@ -26,13 +27,30 @@ attribute with the same receipt time as the power readings. The card displays
 System Profile, Grid Mode, and each charger’s Vehicle Connection from the
 corresponding Home Assistant entities when available.
 
+For an IQ EV Charger with an enabled **Power** sensor, Live Power also
+subscribes to that charger's v1 MQTT topic on the same socket. Scheduled MQTT
+includes active chargers. The site and each charger publish as their frames
+arrive. Each charger uses its own receipt time for expiry, and a missing charger
+reading can fall back without delaying the site sensors. Live charger values
+expire after 25 seconds without a fresh charger message. Scheduled charger
+watts also yield when the charger reports a newer timestamped stop or plug-out.
+The sensor uses its energy-based estimate when MQTT readings are unavailable.
+Charger energy and control inputs continue to use their existing cloud sources.
+Scheduled and on-demand reads reuse the charger topics during Enphase's
+advertised fast-stream window. Starting Live Power can refresh a window that
+would expire before the session ends. Closing the monitoring socket lets that
+shared window expire naturally. Automatic charger command cleanup leaves the
+window open while a combined MQTT read starts or uses it. The existing EVSE
+stop action can end it early and clears the saved topic list.
+
 The **Grid Mode** sensor uses the relay state from the same frame during Live
-Power sessions and when scheduled MQTT readings are enabled. Routine relay
-reads wait for a scheduled sample already in flight and resume when there is
-no usable shared relay. While an on-demand Live Power session runs, routine
-relay reads wait for it to finish. Dedicated readback keeps priority during
-grid commands. A successful dedicated reading supersedes any older shared
-relay.
+Power sessions and when scheduled MQTT readings are enabled. A routine relay
+read uses a usable shared relay as soon as it arrives. If no shared relay is
+available, it waits until the bounded scheduled read finishes before opening a
+dedicated subscription. This gives slower charger frames a chance to arrive on
+the shared socket. During on-demand Live Power, routine relay reads wait for the
+session to finish. Dedicated readback keeps priority during grid commands and
+supersedes any older shared relay after a successful read.
 
 The live and sampled paths both leave cloud energy totals, integration control
 inputs, and grid operations on their existing sources. Cloud polling supplies

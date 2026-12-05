@@ -203,6 +203,7 @@ async def _json(
     *,
     mark_payload_success: bool = True,
     log_invalid_payload: bool = True,
+    retry_after_from_headers: bool = False,
     **kwargs: Any,
 ) -> Any:
     """Perform an HTTP request returning JSON with sane header handling.
@@ -217,6 +218,8 @@ async def _json(
     auth-sensitive headers after a successful reauthentication callback.
     ``allow_empty_success`` accepts an empty body after a successful status while
     preserving normal JSON validation for non-empty responses.
+    ``retry_after_from_headers`` surfaces a valid error retry delay without
+    waiting for the body, so a caller's shorter timeout cannot hide the delay.
     """
     extra_headers = kwargs.pop("headers", None)
     use_cookie_header_only = kwargs.pop("use_cookie_header_only", False)
@@ -385,6 +388,12 @@ async def _json(
                                 self._mark_payload_healthy(endpoint or None)
                             return {}
                         if r.status >= 400:
+                            if (
+                                retry_after_from_headers
+                                and retry_after_seconds(r.headers.get("Retry-After"))
+                                is not None
+                            ):
+                                raise make_response_error(r, None)
                             if (
                                 on_dispatch is not None
                                 and not allow_replay

@@ -293,6 +293,7 @@ from .cloud_metadata import CloudMetadataRuntime
 from .feature_snapshot import capture_feature_snapshot
 from .runtime_data import EnphaseRuntimeData
 from .scalar_helpers import (
+    coerce_binary_bool,
     coerce_snapshot_bool,
     snapshot_compatible_value,
     sum_optional_values,
@@ -5045,6 +5046,8 @@ class EnphaseCoordinator(
                 or obj.get("lastReportedAt")
                 or obj.get("last_reported_at")
             )
+            # Only a charger report can supersede newer MQTT charging watts.
+            status_reported_at = obj.get("status_reported_at") or last_rpt
             report_from_envelope = not last_rpt
             sampled_at = charger_sample_datetime(
                 data_ts if report_from_envelope else last_rpt
@@ -5089,6 +5092,40 @@ class EnphaseCoordinator(
                 or connector_status_norm in _OBSERVED_POWER_CONNECTOR_STATUSES
             ):
                 live_charging_serials.add(sn)
+            idle_reported_at_ts = (
+                _as_float(previous_entry.get("idle_reported_at_ts"))
+                if isinstance(previous_entry, dict)
+                else None
+            )
+            explicit_charging = coerce_binary_bool(
+                obj.get("status_charging", obj.get("charging"))
+            )
+            explicit_plugged = coerce_binary_bool(
+                obj.get("status_plugged", obj.get("pluggedIn", conn0.get("pluggedIn")))
+            )
+            mqtt_charging = connector_status_norm in EVSE_ACTIVE_POWER_STATUSES or (
+                evse_power_is_actively_charging(
+                    connector_status_norm, explicit_charging
+                )
+                and connector_status_norm != "AVAILABLE"
+                and explicit_plugged is not False
+            )
+            if (
+                status_received_at is not None
+                and not mqtt_charging
+                and (
+                    connector_status_norm == "AVAILABLE"
+                    or connector_status_norm in EVSE_INACTIVE_POWER_STATUSES
+                    or explicit_charging is False
+                    or explicit_plugged is False
+                )
+            ):
+                if (
+                    reported_at := charger_sample_datetime(status_reported_at)
+                ) is not None and reported_at <= dt_util.utcnow():
+                    idle_reported_at_ts = max(
+                        idle_reported_at_ts or 0.0, reported_at.timestamp()
+                    )
             self._record_actual_charging(sn, actual_charging_flag)
             if (
                 status_refresh_succeeded
@@ -5366,6 +5403,9 @@ class EnphaseCoordinator(
                 "last_reported_at": sampled_at_utc,
                 "sampled_at_utc": sampled_at_utc,
                 "sampled_at_ts": sampled_at_ts,
+                "mqtt_plugged": explicit_plugged,
+                "mqtt_charging": mqtt_charging,
+                "idle_reported_at_ts": idle_reported_at_ts,
                 "fetched_at_utc": refresh_started_utc.isoformat(),
                 "offline_since": obj.get("offlineAt"),
                 "commissioned": _as_bool(commissioned_val),

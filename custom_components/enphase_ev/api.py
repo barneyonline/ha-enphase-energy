@@ -82,6 +82,9 @@ from .api_models import (
     AuthTokens as AuthTokens,
     ChargerInfo as ChargerInfo,
     GridProfileApplyAcknowledgement,
+    LiveChargerPower,
+    LivePowerReading,
+    LivePowerSample,
     LiveStatusFrame,
     LiveStatusObservation,
     SiteInfo as SiteInfo,
@@ -1714,20 +1717,33 @@ class EnphaseEVClient(MqttStreamSurface):
 
         return await api_evse_surface.stop_charging(self, sn, on_dispatch=on_dispatch)
 
-    async def trigger_message(self, sn: str, requested_message: str) -> JsonDict:
+    async def trigger_message(
+        self, sn: str, requested_message: str, *, allow_reauth: bool = True
+    ) -> JsonDict:
         "Delegate trigger_message to its cloud surface."
 
-        return await api_evse_surface.trigger_message(self, sn, requested_message)
+        return await api_evse_surface.trigger_message(
+            self, sn, requested_message, allow_reauth=allow_reauth
+        )
 
-    async def start_live_stream(self) -> JsonDict:
+    async def start_live_stream(self, *, allow_reauth: bool = True) -> JsonDict:
         "Delegate start_live_stream to its cloud surface."
 
-        return await api_evse_surface.start_live_stream(self)
+        return await api_evse_surface.start_live_stream(self, allow_reauth=allow_reauth)
+
+    @property
+    def charger_monitoring_active(self) -> bool:
+        """Return whether a combined MQTT read needs the EVSE window."""
+        until = self._live_status_sessions.charger_monitoring_until
+        return until > 0 and asyncio.get_running_loop().time() < until
 
     async def stop_live_stream(self) -> JsonDict:
         "Delegate stop_live_stream to its cloud surface."
 
-        return await api_evse_surface.stop_live_stream(self)
+        try:
+            return await api_evse_surface.stop_live_stream(self)
+        finally:
+            self._live_status_sessions.invalidate_charger_lease()
 
     async def charge_mode(self, sn: str) -> str | None:
         "Fetch the current charge mode via scheduler API."
@@ -2308,15 +2324,43 @@ class EnphaseEVClient(MqttStreamSurface):
         receive: Callable[[LiveStatusObservation], None],
         stream_ended: Callable[[], None],
         set_deadline: Callable[[float], None],
+        *,
+        charger_serials: tuple[str, ...] = (),
+        meter_requests: frozenset[str] = frozenset(),
+        receive_charger: Callable[[LiveChargerPower], None] | None = None,
     ) -> None:
         """Read Live Power until the gateway or the on-demand session expires."""
         await api_dashboard_surface.capture_live_status(
-            self, serial_num, receive, stream_ended, set_deadline=set_deadline
+            self,
+            serial_num,
+            receive,
+            stream_ended,
+            set_deadline=set_deadline,
+            charger_serials=charger_serials,
+            meter_requests=meter_requests,
+            receive_charger=receive_charger,
         )
 
     async def read_live_power_sample(self, serial_num: str) -> LiveStatusFrame | None:
         """Read the first complete frame for a scheduled update."""
         return await api_dashboard_surface.read_live_power_sample(self, serial_num)
+
+    async def read_live_power_with_chargers(
+        self,
+        serial_num: str,
+        charger_serials: tuple[str, ...],
+        *,
+        meter_requests: frozenset[str],
+        publish: Callable[[LivePowerReading], None] | None = None,
+    ) -> LivePowerSample:
+        """Collect one bounded site sample and optional charging-power readings."""
+        return await api_dashboard_surface.read_live_power_with_chargers(
+            self,
+            serial_num,
+            charger_serials,
+            meter_requests=meter_requests,
+            publish=publish,
+        )
 
     @staticmethod
     def _normalize_evse_timeseries_serial(value: object) -> str | None:
