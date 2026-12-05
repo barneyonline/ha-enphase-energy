@@ -950,9 +950,11 @@ validation and receipt metadata are independent of the derived sensor. Samples
 more than 60 seconds ahead of receipt are rejected before extreme-power
 confirmation; failed, malformed or rejected acquisitions cannot renew diagnostic
 receipt time. Diagnostics and sanitized measurement logs expose `future_timestamp`.
-Overlapping reads share an acquisition while the endpoint keeps its existing
-cache and health checks. Diagnostic sample values do not participate in
-coordinator snapshot equality.
+Overlapping diagnostic reads share an acquisition. With **Enable MQTT Readings**
+on, a usable MQTT frame defers this separate diagnostic request. The request
+resumes when the integration returns to cloud readings. Diagnostic samples keep
+their endpoint cache and health checks and stay outside coordinator snapshot
+equality.
 
 The per-inverter Lifetime Energy and Power feature switches independently gate
 entity creation. Switching a feature off removes its registered entities, including

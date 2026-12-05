@@ -10,12 +10,31 @@ import asyncio
 import json
 import uuid
 from contextlib import AsyncExitStack, asynccontextmanager
-from typing import Any, AsyncIterator, Awaitable, Callable, Iterable, cast
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from itertools import batched
+from typing import (
+    Any,
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Coroutine,
+    Iterable,
+    cast,
+)
 from urllib.parse import urlencode
 
 import aiohttp
 
+from ..api_models import (
+    LiveChargerPower,
+    LiveStatusFrame,
+    LiveStatusFrameRejection,
+    LiveStatusObservation,
+    LiveStatusPowerMatch,
+)
 from ..const import BASE_URL
+from ..power_validation import EXTREME_SITE_POWER_W
 
 _LIVE_STATUS_GRID_RELAY_ENUM = {
     0: "OPER_RELAY_UNKNOWN",
@@ -25,14 +44,96 @@ _LIVE_STATUS_GRID_RELAY_ENUM = {
     4: "OPER_RELAY_OFFGRID_READY_FOR_RESYNC_CMD",
     5: "OPER_RELAY_WAITING_TO_INITIALIZE_ON_GRID",
 }
+_LIVE_STATUS_MAX_PACKET = 64 * 1024
+_LIVE_STATUS_KEEPALIVE_S = 15
+# AWS IoT Core limits each SUBSCRIBE packet to eight topic filters.
+_MQTT_MAX_SUBSCRIPTIONS = 8
+# Leave measurement headroom above the IQ EV Charger 2's 22.1 kW rating.
+_MAX_LIVE_CHARGER_POWER_W = 25_000
+_MQTT_TERMINAL_MESSAGES = {
+    aiohttp.WSMsgType.CLOSED,
+    aiohttp.WSMsgType.CLOSE,
+    aiohttp.WSMsgType.ERROR,
+}
 
 
 def _unique_mqtt_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
-    """Reject ambiguous JSON objects on the command response stream."""
+    """Reject ambiguous JSON objects from MQTT."""
     payload = dict(pairs)
     if len(payload) != len(pairs):
         raise ValueError("Duplicate MQTT response field")
     return payload
+
+
+@dataclass(frozen=True, slots=True)
+class ChargerMqttSubscription:
+    """Optional EVSE publications carried on the Live Status socket."""
+
+    topics: dict[str, str]
+    receive: Callable[[LiveChargerPower], None]
+    request_readings: Callable[[set[str]], Coroutine[Any, Any, None]] | None
+    set_window_needed: Callable[[bool], None] | None = None
+
+
+def _decode_live_charger_power(serial: str, body: bytes) -> LiveChargerPower | None:
+    try:
+        data = json.loads(body, object_pairs_hook=_unique_mqtt_object)
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(data, dict) or str(data.get("sn")) != serial:
+        return None
+    watts = data.get("power_W")
+    if (
+        not isinstance(watts, (int, float))
+        or isinstance(watts, bool)
+        or not 0 <= watts <= _MAX_LIVE_CHARGER_POWER_W
+    ):
+        return None
+    return LiveChargerPower(serial, float(watts), datetime.now(timezone.utc))
+
+
+async def _stop_live_meter_request(task: asyncio.Task[None]) -> None:
+    task.cancel()
+    await asyncio.gather(task, return_exceptions=True)
+
+
+@dataclass(slots=True)
+class _ChargerMqttRead:
+    """Track acknowledgements, readings and request cleanup for one socket."""
+
+    subscription: ChargerMqttSubscription
+    pending: dict[int, dict[bytes, str]]
+    cleanup: AsyncExitStack
+    accepted: dict[bytes, str] = field(default_factory=dict)
+    outstanding: set[str] = field(default_factory=set)
+
+    def acknowledge(self, payload: bytes) -> None:
+        topics = self.pending.pop(int.from_bytes(payload[:2], "big"), None)
+        if topics is not None and len(payload) == 2 + len(topics):
+            granted = {
+                topic: serial
+                for (topic, serial), grant in zip(
+                    topics.items(), payload[2:], strict=True
+                )
+                if grant == 0
+            }
+            self.outstanding.update(set(granted.values()) - set(self.accepted.values()))
+            self.accepted.update(granted)
+        set_window_needed = self.subscription.set_window_needed
+        if set_window_needed is not None and (self.accepted or not self.pending):
+            set_window_needed(bool(self.accepted))
+        request_readings = self.subscription.request_readings
+        if not self.pending and self.outstanding and request_readings is not None:
+            task = asyncio.create_task(request_readings(self.outstanding.copy()))
+            self.cleanup.push_async_callback(_stop_live_meter_request, task)
+
+    def receive(self, payload: bytes) -> None:
+        topic = payload[: 2 + int.from_bytes(payload[:2], "big")]
+        if (serial := self.accepted.get(topic)) is not None:
+            reading = _decode_live_charger_power(serial, payload[len(topic) :])
+            if reading is not None:
+                self.outstanding.discard(serial)
+                self.subscription.receive(reading)
 
 
 class MqttStreamSurface:
@@ -49,7 +150,7 @@ class MqttStreamSurface:
         return text or None
 
     def _site_livestream_mqtt_username(
-        self, authorizer: dict[str, object]
+        self, authorizer: dict[str, object], *, charger_count: int = 0
     ) -> str | None:
         authorizer_name = self._coerce_text(authorizer.get("aws_authorizer"))
         token_key = self._coerce_text(authorizer.get("aws_token_key"))
@@ -62,15 +163,16 @@ class MqttStreamSurface:
             or digest is None
         ):
             return None
-        return "?" + urlencode(
-            {
-                "x-amz-customauthorizer-name": authorizer_name,
-                token_key: token_value,
-                "site-id": str(self._site),
-                "x-amz-customauthorizer-signature": digest,
-                "env": "production",
-            }
-        )
+        parameters = {
+            "x-amz-customauthorizer-name": authorizer_name,
+            token_key: token_value,
+            "site-id": str(self._site),
+            "x-amz-customauthorizer-signature": digest,
+            "env": "production",
+        }
+        if charger_count:
+            parameters.update({"env": "prod", "evse-count": str(charger_count)})
+        return "?" + urlencode(parameters)
 
     async def _read_mqtt_websocket_payload(
         self,
@@ -95,6 +197,155 @@ class MqttStreamSurface:
             )
             return self._mqtt_publish_payload(packet_type, payload)
 
+    async def _read_live_status_frames(
+        self,
+        endpoint: str,
+        topic: str,
+        username: str,
+        *,
+        connect_deadline: float,
+        receive: Callable[[LiveStatusObservation], None],
+        stream_ended: Callable[[], None],
+        first_frame_only: bool = False,
+        chargers: ChargerMqttSubscription | None = None,
+        first_site_deadline: float | None = None,
+    ) -> None:
+        """Read the live subscription until it closes or the caller cancels."""
+        async with self._mqtt_subscription(
+            endpoint,
+            topic,
+            username,
+            client_id=f"ha-enphase-ev-live-{uuid.uuid4().hex[:16]}",
+            origin=BASE_URL,
+            deadline=connect_deadline,
+            close_timeout=1,
+            max_packet_size=_LIVE_STATUS_MAX_PACKET,
+        ) as (ws, buffer):
+            try:
+                await self._consume_live_status(
+                    ws,
+                    buffer,
+                    topic,
+                    receive,
+                    first_frame_only=first_frame_only,
+                    chargers=chargers,
+                    first_site_deadline=first_site_deadline,
+                )
+            finally:
+                stream_ended()
+
+    async def _consume_live_status(
+        self,
+        ws: aiohttp.ClientWebSocketResponse,
+        buffer: bytearray,
+        topic: str,
+        receive: Callable[[LiveStatusObservation], None],
+        *,
+        first_frame_only: bool,
+        chargers: ChargerMqttSubscription | None,
+        first_site_deadline: float | None,
+    ) -> None:
+        topic_field = self._mqtt_string(topic)
+        if chargers is None:
+            await self._consume_live_readings(
+                ws, buffer, topic_field, receive, first_frame_only=first_frame_only
+            )
+            return
+        topics = (
+            (self._mqtt_string(topic), serial)
+            for topic, serial in chargers.topics.items()
+        )
+        subscriptions = {
+            packet_id: dict(batch)
+            for packet_id, batch in enumerate(
+                batched(topics, _MQTT_MAX_SUBSCRIPTIONS), 2
+            )
+        }
+        async with asyncio.timeout_at(first_site_deadline):
+            for packet_id, fields in subscriptions.items():
+                body = packet_id.to_bytes(2, "big") + b"".join(
+                    topic_bytes + b"\x00" for topic_bytes in fields
+                )
+                await ws.send_bytes(self._mqtt_packet(0x82, body))
+        async with AsyncExitStack() as cleanup:
+            await self._consume_live_readings(
+                ws,
+                buffer,
+                topic_field,
+                receive,
+                first_frame_only=first_frame_only,
+                charger_read=_ChargerMqttRead(chargers, subscriptions, cleanup),
+                first_site_deadline=first_site_deadline,
+            )
+
+    async def _consume_live_readings(
+        self,
+        ws: aiohttp.ClientWebSocketResponse,
+        buffer: bytearray,
+        topic_field: bytes,
+        receive: Callable[[LiveStatusObservation], None],
+        *,
+        first_frame_only: bool,
+        charger_read: _ChargerMqttRead | None = None,
+        first_site_deadline: float | None = None,
+    ) -> None:
+        received_site = False
+        loop = asyncio.get_running_loop()
+        next_ping = loop.time() + _LIVE_STATUS_KEEPALIVE_S
+        while True:
+            if first_site_deadline is not None and loop.time() >= first_site_deadline:
+                raise TimeoutError(
+                    "Combined Live Status did not receive a complete site frame"
+                )
+            if loop.time() >= next_ping:
+                await ws.send_bytes(self._mqtt_pingreq_packet())
+                next_ping = loop.time() + _LIVE_STATUS_KEEPALIVE_S
+            for header, payload in self._mqtt_packets(buffer):
+                # Only fresh, unretained QoS 0 publishes on the subscribed topic.
+                if header == 0x90 and charger_read is not None and charger_read.pending:
+                    charger_read.acknowledge(payload)
+                elif header == 0x30 and payload.startswith(topic_field):
+                    frame = self._decode_live_status_frame(payload[len(topic_field) :])
+                    receive(frame)
+                    received_site |= isinstance(frame, LiveStatusFrame)
+                    if received_site:
+                        first_site_deadline = None
+                elif (
+                    header == 0x30
+                    and charger_read is not None
+                    and charger_read.accepted
+                ):
+                    charger_read.receive(payload)
+                if (
+                    first_frame_only
+                    and received_site
+                    and (
+                        charger_read is None
+                        or not (charger_read.pending or charger_read.outstanding)
+                    )
+                ):
+                    return
+            try:
+                message_type = await self._receive_mqtt_message(
+                    ws,
+                    buffer,
+                    self._mqtt_remaining_timeout(
+                        min(next_ping, first_site_deadline)
+                        if first_site_deadline is not None
+                        else next_ping
+                    ),
+                    max_packet_size=_LIVE_STATUS_MAX_PACKET,
+                )
+            except TimeoutError:
+                continue
+            if message_type == aiohttp.WSMsgType.ERROR:
+                raise aiohttp.ClientConnectionError("Live Status MQTT WebSocket error")
+            if (
+                message_type in _MQTT_TERMINAL_MESSAGES
+                or message_type == aiohttp.WSMsgType.CLOSING
+            ):
+                return
+
     @asynccontextmanager
     async def _mqtt_subscription(
         self,
@@ -106,6 +357,7 @@ class MqttStreamSurface:
         origin: str,
         deadline: float,
         close_timeout: float | None = None,
+        max_packet_size: int | None = None,
     ) -> AsyncIterator[tuple[aiohttp.ClientWebSocketResponse, bytearray]]:
         buffer = bytearray()
         ws_connect = cast(Callable[..., Any], self._s.ws_connect)
@@ -116,6 +368,9 @@ class MqttStreamSurface:
                         f"wss://{endpoint}/mqtt",
                         protocols=("mqtt",),
                         headers={"Origin": origin},
+                        **(
+                            {"max_msg_size": max_packet_size} if max_packet_size else {}
+                        ),
                         timeout=(
                             self._mqtt_remaining_timeout(deadline)
                             if close_timeout is None
@@ -125,12 +380,20 @@ class MqttStreamSurface:
                 )
                 await ws.send_bytes(self._mqtt_connect_packet(client_id, username))
                 packet_type, connack_payload = await self._wait_for_mqtt_packet(
-                    ws, {0x20}, deadline=deadline, buffer=buffer
+                    ws,
+                    {0x20},
+                    deadline=deadline,
+                    buffer=buffer,
+                    max_packet_size=max_packet_size,
                 )
                 self._validate_mqtt_connack(connack_payload, packet_type=packet_type)
                 await ws.send_bytes(self._mqtt_subscribe_packet(topic))
                 packet_type, suback_payload = await self._wait_for_mqtt_packet(
-                    ws, {0x90}, deadline=deadline, buffer=buffer
+                    ws,
+                    {0x90},
+                    deadline=deadline,
+                    buffer=buffer,
+                    max_packet_size=max_packet_size,
                 )
                 self._validate_mqtt_suback(suback_payload, packet_type=packet_type)
             yield ws, buffer
@@ -237,17 +500,13 @@ class MqttStreamSurface:
                 if isinstance(decoded, dict) and match(decoded):
                     return decoded
             try:
-                msg = await ws.receive(timeout=min(deadline, next_ping) - now)
+                message_type = await self._receive_mqtt_message(
+                    ws, buffer, min(deadline, next_ping) - now
+                )
             except asyncio.TimeoutError:
                 next_ping = loop.time()
                 continue
-            if msg.type == aiohttp.WSMsgType.BINARY:
-                buffer.extend(msg.data)
-            elif msg.type in (
-                aiohttp.WSMsgType.CLOSED,
-                aiohttp.WSMsgType.CLOSE,
-                aiohttp.WSMsgType.ERROR,
-            ):
+            if message_type in _MQTT_TERMINAL_MESSAGES:
                 raise aiohttp.ClientConnectionError("MQTT WebSocket closed")
 
     @staticmethod
@@ -354,6 +613,7 @@ class MqttStreamSurface:
         *,
         deadline: float,
         buffer: bytearray | None = None,
+        max_packet_size: int | None = None,
     ) -> tuple[int, bytes]:
         if buffer is None:
             buffer = bytearray()
@@ -361,15 +621,29 @@ class MqttStreamSurface:
             for packet_type, payload in cls._mqtt_packets(buffer):
                 if packet_type & 0xF0 in packet_prefixes:
                     return packet_type, payload
-            msg = await ws.receive(timeout=cls._mqtt_remaining_timeout(deadline))
-            if msg.type == aiohttp.WSMsgType.BINARY:
-                buffer.extend(msg.data)
-            elif msg.type in (
-                aiohttp.WSMsgType.CLOSED,
-                aiohttp.WSMsgType.CLOSE,
-                aiohttp.WSMsgType.ERROR,
-            ):
+            message_type = await cls._receive_mqtt_message(
+                ws,
+                buffer,
+                cls._mqtt_remaining_timeout(deadline),
+                max_packet_size=max_packet_size,
+            )
+            if message_type in _MQTT_TERMINAL_MESSAGES:
                 raise aiohttp.ClientConnectionError("MQTT WebSocket closed")
+
+    @staticmethod
+    async def _receive_mqtt_message(
+        ws: aiohttp.ClientWebSocketResponse,
+        buffer: bytearray,
+        timeout: float,
+        *,
+        max_packet_size: int | None = None,
+    ) -> aiohttp.WSMsgType:
+        msg = await ws.receive(timeout=timeout)
+        if msg.type == aiohttp.WSMsgType.BINARY:
+            buffer.extend(msg.data)
+            if max_packet_size is not None and len(buffer) > max_packet_size:
+                raise aiohttp.ClientConnectionError("MQTT packet too large")
+        return msg.type
 
     @staticmethod
     def _mqtt_publish_payload(packet_type: int, payload: bytes) -> bytes:
@@ -431,51 +705,149 @@ class MqttStreamSurface:
         field_number: int,
         wire_type: int,
     ) -> int | bytes | None:
+        try:
+            return next(
+                (
+                    value
+                    for number, wire, value in cls._protobuf_fields(data)
+                    if (number, wire) == (field_number, wire_type)
+                ),
+                None,
+            )
+        except ValueError:
+            return None
+
+    @classmethod
+    def _protobuf_fields(cls, data: bytes) -> Iterable[tuple[int, int, int | bytes]]:
         offset = 0
         field_value: int | bytes
         while offset < len(data):
             key_result = cls._protobuf_varint(data, offset)
             if key_result is None:
-                return None
+                raise ValueError("Invalid protobuf key")
             key, offset = key_result
             current_field = key >> 3
             current_wire = key & 0x07
             if current_field == 0:
-                return None
+                raise ValueError("Invalid protobuf field number")
 
             if current_wire == 0:
                 value_result = cls._protobuf_varint(data, offset)
                 if value_result is None:
-                    return None
+                    raise ValueError("Invalid protobuf value")
                 field_value, offset = value_result
             elif current_wire == 1:
                 end = offset + 8
                 if end > len(data):
-                    return None
+                    raise ValueError("Incomplete protobuf fixed64")
                 field_value = data[offset:end]
                 offset = end
             elif current_wire == 2:
                 length_result = cls._protobuf_varint(data, offset)
                 if length_result is None:
-                    return None
+                    raise ValueError("Invalid protobuf length")
                 length, offset = length_result
                 end = offset + length
                 if end > len(data):
-                    return None
+                    raise ValueError("Incomplete protobuf bytes")
                 field_value = data[offset:end]
                 offset = end
             elif current_wire == 5:
                 end = offset + 4
                 if end > len(data):
-                    return None
+                    raise ValueError("Incomplete protobuf fixed32")
                 field_value = data[offset:end]
                 offset = end
             else:
-                return None
+                raise ValueError("Unsupported protobuf wire type")
 
-            if current_field == field_number and current_wire == wire_type:
-                return field_value
-        return None
+            yield current_field, current_wire, field_value
+
+    @classmethod
+    def _live_status_fields(
+        cls, data: bytes, wanted: dict[int, int]
+    ) -> dict[int, int | bytes]:
+        values: dict[int, int | bytes] = {}
+        for number, wire, value in cls._protobuf_fields(data):
+            if number >= 1 << 29 or (isinstance(value, int) and value >= 1 << 64):
+                raise ValueError("Oversized Live Status protobuf field or value")
+            if number not in wanted:
+                continue
+            if number in values or wire != wanted[number]:
+                raise ValueError("Unexpected Live Status field")
+            values[number] = value
+        return values
+
+    @classmethod
+    def _decode_live_status_frame(cls, payload: bytes) -> LiveStatusObservation:
+        """Decode one frame or return safe evidence of its rejected structure."""
+        received_at = datetime.now(timezone.utc)
+        try:
+            meters = cast(bytes | None, cls._live_status_fields(payload, {3: 2}).get(3))
+            if meters is None:
+                return LiveStatusFrameRejection(received_at, ("meters",))
+            fields = cls._live_status_fields(
+                meters, {1: 2, 2: 2, 3: 2, 4: 2, 5: 0, 6: 0}
+            )
+            relay = _LIVE_STATUS_GRID_RELAY_ENUM.get(cast(int, fields.get(5, -1)))
+            # Enphase declares both SoC and aggregate watts as implicit-presence
+            # proto3 scalars. A present meter can omit its zero watts value.
+            charge = cast(int, fields.get(6, 0))
+            if charge > 100:
+                return LiveStatusFrameRejection(received_at)
+            missing = []
+            powers = []
+            for group in (1, 2, 3, 4):
+                group_bytes = cast(bytes | None, fields.get(group))
+                if group_bytes is None:
+                    missing.append(f"meters.{group}")
+                    continue
+                raw = cast(int, cls._live_status_fields(group_bytes, {1: 0}).get(1, 0))
+                signed = raw - (1 << 64) if raw >= 1 << 63 else raw
+                watts = signed / 1000
+                if abs(watts) >= EXTREME_SITE_POWER_W or (
+                    group in {1, 4} and watts < 0
+                ):
+                    return LiveStatusFrameRejection(received_at)
+                powers.append(watts)
+            if missing:
+                return LiveStatusFrameRejection(received_at, tuple(missing))
+            solar, battery, grid, home = powers
+        except ValueError:
+            return LiveStatusFrameRejection(received_at)
+        return LiveStatusFrame(
+            solar,
+            home,
+            grid,
+            battery,
+            charge,
+            received_at,
+            relay,
+            cls._decode_live_status_power_match(payload),
+        )
+
+    @classmethod
+    def _decode_live_status_power_match(
+        cls, payload: bytes
+    ) -> LiveStatusPowerMatch | None:
+        # DataMsg.power_match_status is optional independently of the meter fields.
+        data = cls._protobuf_field(payload, 9, 2)
+        if not isinstance(data, bytes):
+            return None
+        try:
+            fields = cls._live_status_fields(data, {1: 0, 2: 0, 3: 0, 4: 0})
+        except ValueError:
+            return None
+        enabled = cast(int, fields.get(1, 0))
+        total = cast(int, fields.get(2, 0))
+        active = cast(int, fields.get(3, 0))
+        if (
+            fields.get(4) != 1
+            or enabled not in (0, 1)
+            or not 0 <= active <= total < 2**32
+        ):
+            return None
+        return LiveStatusPowerMatch(bool(enabled), active, total)
 
     @classmethod
     def _decode_live_status_grid_relay(cls, payload: bytes) -> str | None:

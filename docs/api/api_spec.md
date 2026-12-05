@@ -598,13 +598,14 @@ Observed behavior:
 - The topic can be subscribed over the same AWS IoT WebSocket/custom-authorizer transport documented in `2.9.2.a`, using the site live-status authorizer credentials and `Origin: https://enlighten.enphaseenergy.com`.
 - A bounded 30-second local probe subscribed successfully to the returned EVSE topic while the charger was connected but not plugged in; no MQTT messages were emitted in that idle state.
 - A bounded active-charging capture also subscribed successfully to the returned EVSE topic, but the topic emitted no MQTT messages during a labeled 30-second capture. In the same window the gateway Live Status topic emitted binary frames and Live Vitals emitted JSON frames.
-- A later HAR did not preserve WebSocket/MQTT frames, but the captured web-app JavaScript shows the EVSE live-status component expects this topic to emit JSON payloads. The frontend parses `payloadString` as JSON, matches the destination topic with the EVSE live-stream regex, and decodes fields such as `power_W`, `power_W_l1`, `power_W_l2`, `power_W_l3`, `power_W_exp`, and phase-suffixed `meter` values. The EVSE-only energy-flow calculation treats `power_W / 1000` as charging kW, `power_W_exp / 1000` as discharging/export kW, and `meter / 1000` as grid kW. This is code-derived until a real EVSE MQTT frame is captured.
+- A later HAR did not preserve WebSocket/MQTT frames, but the captured web-app JavaScript shows the EVSE live-status component expects this topic to emit JSON payloads. The frontend parses `payloadString` as JSON, matches the destination topic with the EVSE live-stream regex, and decodes fields such as `power_W`, `power_W_l1`, `power_W_l2`, `power_W_l3`, `power_W_exp`, and phase-suffixed `meter` values. The EVSE-only energy-flow calculation uses `power_W / 1000` for charging kW, `power_W_exp / 1000` for discharging/export kW, and `meter / 1000` for grid kW. The export and grid mappings are derived from frontend code.
 - The EVSE-specific AWS authorizer path observed in the frontend is `GET /service/evse_controller/api/v1/aws_sigv4/livestream/<site_id>`. It returns the same style of AWS IoT custom-authorizer fields used by the other MQTT live streams.
 - The same JavaScript includes a per-charger retry path, `GET /service/evse_controller/<site_id>/ev_chargers/<charger_sn>/retry_start_live_stream`, used when the UI retries a device live-stream subscription.
 - A bounded 60-second active-charging probe using the EVSE-specific authorizer connected and subscribed to the EVSE topic successfully, but still received no EVSE topic messages. A parallel probe mirroring the web-app Live Vitals behavior subscribed to both `v1/live-debug/json/<stream_id>` and the EVSE topic; it received Live Vitals JSON frames every roughly 5 seconds and no EVSE topic frames.
 - Additional bounded 30-second probes tried the EVSE-specific authorizer with the exact topic, `v1/evse/prod/live-stream/+`, `v1/evse/prod/live-stream/#`, QoS 1, MQTT 3.1, MQTT 3.1.1, the gateway Live Status authorizer, the Live Vitals authorizer plus EVSE topic, retry-before-subscribe, and retry-after-subscribe. Exact-topic subscriptions received successful MQTT SUBACK grants, confirming the broker accepted the subscription, but no EVSE topic frames were received. Omitting `site-id` from the MQTT username caused AWS IoT disconnects, so `site-id` appears required.
 - A subsequent request to `GET /service/evse_sse/subscribeEvent?key=<site_id>` was observed immediately afterward. The browser request used `Accept: text/event-stream`, `Cache-Control: no-cache`, `Pragma: no-cache`, a bearer JWT in `Authorization`, `e-auth-token`, and the same `/web/<site_id>/today/graph/hours?v=3.4.0` referer. A short active-charging local probe returned only the `INIT` event and an empty message payload.
-- Open capture target: identify the web source for the charger card's voltage/current/power fields. They were visible in the browser UI during charging, but were not present in the EVSE MQTT topic, the Live Vitals MQTT JSON payload, the short SSE probe, or the two observed status endpoints.
+- The Live Status frontend uses charger status data for the plug and charging labels. Its EVSE SSE handler updates status separately from the charger watts, which the EVSE MQTT handler reads from `power_W`.
+- A later first-party Live Status capture received nine charger JSON publishes on the v1 topic while charging. `power_W` matched the card's 7.1 kW reading. Each message's `sn` matched the charger serial in the topic. The same JSON included `ac_rms_v` and `ac_rms_i`. The observed median charger publication interval was about ten seconds. A follow-up trace confirmed `env=prod` and `evse-count=1` alongside `site-id` in MQTT CONNECT. Both topics used the same socket, and the app requested `MeterValues` after subscribing.
 
 ### 2.4 Stop Live Stream
 ```
@@ -1373,10 +1374,10 @@ Observed payload format:
 - `meters.gridRelay=OPER_RELAY_CLOSED` maps to UI type `onGrid` and displays "On Grid".
 - `meters.gridRelay=OPER_RELAY_OPEN` maps to UI type `offGrid` and displays "Off Grid".
 - Production Live Status frames use the `DataMsg` protobuf schema. `DataMsg.meters` is field 3 and `MeterSummaryData.grid_relay` is nested field 5; the frontend converts that enum to the `OPER_RELAY_*` strings above.
-- Numeric power values in the binary shape are signed varints scaled by `1_000_000` to kW.
-- The first subfield in each repeated power group matched the visible web-app Live Status values. The second subfield often held a nearby related value; its meaning is not confirmed.
+- In `MeterChannel`, field 1 is signed active power in milliwatts (`agg_p_mw`) and field 2 is signed apparent power in millivolt-amperes (`agg_s_mva`). Divide by `1_000_000` for kW and kVA respectively.
+- The public schemas define the gateway battery mode and PowerMatch fields. The Live Status frontend reads `data.powerMatchStatus` and renders it when `isSupported` is true. For the Profile label, it maps supported gateway battery modes and preserves AI Optimization from the site's battery configuration. [Enphase DataMsg schema](https://assets-enlighten.enphaseenergy.com/mobile/static/proto/DataMsg.proto) · [Enphase meter and PowerMatch schema](https://assets-enlighten.enphaseenergy.com/mobile/static/proto/MeterSummaryData.proto)
 
-Decoded field mapping from two web-app screenshot comparisons:
+Field mappings from the published schemas and web-app captures:
 
 | Live Status UI value | Protobuf-like path | Conversion | Notes |
 | --- | --- | --- | --- |
@@ -1384,15 +1385,18 @@ Decoded field mapping from two web-app screenshot comparisons:
 | Battery charging/discharging | root `field3.field2.field1` | divide by `1_000_000` | Positive value matched green "Discharging" in observed captures. Negative/charging semantics still need a direct charge-mode capture. |
 | Grid import/export | root `field3.field3.field1` | divide by `1_000_000` | Negative value matched "Exporting"; near-zero matched "Idle". |
 | Home consuming | root `field3.field4.field1` | divide by `1_000_000` | Matched orange home load. The balance relationship was `home ~= solar + battery + grid`. |
-| EV charger consuming | root `field3.field4.field2` | divide by `1_000_000` | Candidate mapping. During an active charging capture, early frames were around `7.10-7.12` kW while the Live Status charger card showed `7.1` kW. A later labeled 30-second capture saw this path fluctuate from roughly `7.25` to `9.45` kW while the EVSE MQTT topic remained silent. |
+| Home apparent power | root `field3.field4.field2` | divide by `1_000_000` for kVA | The value can resemble EV charger watts when the charger dominates the home load. The EVSE MQTT path is documented in `2.3`. |
 | Battery state of charge | root `field3.field6` | integer percent | Matched the battery charge percentage. |
-| System profile / mode | root `field3.field5` | enum/integer | Observed value `2` while the UI showed Self-Consumption; mapping needs more modes. |
+| Gateway battery mode | root `field4` | enum | `0` Full Backup, `1` Self-Consumption, `2` Savings, `-1` Unknown. AI Optimization comes from battery configuration in the Live Status frontend code examined. |
 | Grid status | root `field3.field5` | enum | `1` open, `2` closed, `3` off-grid with AC present, `4` off-grid ready for resync, `5` waiting to initialize on-grid |
+| PowerMatch enabled | root `field9.field1` | Boolean | The frontend gates visibility on `field9.field4` (`isSupported`). |
+| Battery microinverters | root `field9.field3` and `field9.field2` | active and total counts | The frontend displays `runningPCUCount` out of `totalPCUCount` from the same message. |
 | Generator relay | root `field3.field8` | enum | Uses generator relay enum values beginning at `6` |
 | Battery reserve/limit hint | root `field3.field11.field1`, `field3.field11.field2` | integer / scaled integer | Observed values aligned with charge percentage and a `9900`-style value, likely a percent scaled by 100; exact semantics unconfirmed. |
 
 Implementation notes:
-- Treat this stream as an experimental short-lived live-status source. Do not auto-renew indefinitely.
+- Keep on-demand sessions bounded. Scheduled reads close after the first complete site frame when no charger is being sampled. When a charger is active, the same bounded read also allows time for charger MQTT data. Schedule reads at the integration's active polling interval, yield to grid readback, and honor Enphase retry delays.
+- During on-demand Live Power and scheduled MQTT readings, the Grid Mode sensor uses the relay enum from the same frame as the power and charge sensors when available. When a scheduled frame has no usable relay, the integration uses dedicated relay readback. Routine relay reads wait during an on-demand session to avoid interrupting the active subscription. Grid commands still take priority and use dedicated readback for confirmation.
 - Do not log raw authorizer payloads, MQTT usernames, cookies, JWTs, exact topic IDs, site IDs, serial numbers, email addresses, or binary frames from real accounts.
 - Keep captures bounded and disconnect explicitly even when the server advertises a 15-minute duration.
 - The BatteryConfig MQTT authorizer at `5.1` returned a `v1/server/response-stream/<stream_id>` topic and emitted no passive telemetry in a 60-second local capture; do not conflate that response stream with this `v1/live-stream/<stream_id>` site telemetry stream.

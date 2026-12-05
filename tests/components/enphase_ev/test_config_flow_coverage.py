@@ -98,6 +98,7 @@ from custom_components.enphase_ev.const import (
     OPT_GRID_PROFILE_CONTROLS_ENABLED,
     OPT_MICROINVERTER_LIFETIME_ENERGY_ENABLED,
     OPT_MICROINVERTER_POWER_ENABLED,
+    OPT_MQTT_READINGS_ENABLED,
     OPT_NOMINAL_VOLTAGE,
     OPT_PRICING_EDITS_ENABLED,
     OPT_SESSION_HISTORY_INTERVAL,
@@ -3009,7 +3010,8 @@ async def test_options_flow_grid_toggle_completes_otp_workflow(hass) -> None:
         grid_toggle_allowed=True,
         grid_toggle_blocked_reasons=[],
         battery_runtime=SimpleNamespace(
-            async_refresh_grid_control_check=AsyncMock(return_value=True)
+            async_refresh_grid_control_check=AsyncMock(return_value=True),
+            grid_mode_requires_fresh_readback=False,
         ),
         async_request_grid_toggle_otp=AsyncMock(),
         async_set_grid_mode=AsyncMock(),
@@ -3063,6 +3065,62 @@ async def test_options_flow_grid_toggle_completes_otp_workflow(hass) -> None:
 
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert entry.options == {"existing": True}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("requires_readback", "admitted", "fresh_mode", "already_active"),
+    [
+        (True, True, "off_grid", False),
+        (True, True, "on_grid", True),
+        (True, True, None, False),
+        (True, False, None, False),
+        (False, False, None, True),
+    ],
+)
+async def test_options_flow_grid_toggle_rechecks_relay_when_mqtt_can_defer_it(
+    hass, requires_readback, admitted, fresh_mode, already_active
+) -> None:
+    coordinator = SimpleNamespace(
+        grid_mode="on_grid",
+        endpoint_family_can_refresh_readback=Mock(return_value=admitted),
+        async_request_grid_toggle_otp=AsyncMock(),
+    )
+
+    async def refresh_relay(*, force: bool) -> bool:
+        if fresh_mode is None:
+            return False
+        coordinator.grid_mode = fresh_mode
+        return True
+
+    read_relay = AsyncMock(side_effect=refresh_relay)
+    coordinator.battery_runtime = SimpleNamespace(
+        async_refresh_grid_mode_status=read_relay,
+        grid_mode_requires_fresh_readback=requires_readback,
+    )
+    entry = MockConfigEntry(domain=DOMAIN, data={CONF_SITE_ID: "12345"})
+    entry.runtime_data = SimpleNamespace(coordinator=coordinator)
+    handler = OptionsFlowHandler(entry)
+    handler.hass = hass
+
+    result = await handler.async_step_grid_toggle({CONF_GRID_MODE: "on_grid"})
+
+    if requires_readback:
+        coordinator.endpoint_family_can_refresh_readback.assert_called_once_with(
+            "grid_mode_status"
+        )
+    else:
+        coordinator.endpoint_family_can_refresh_readback.assert_not_called()
+    if admitted:
+        read_relay.assert_awaited_once_with(force=True)
+    else:
+        read_relay.assert_not_awaited()
+    if already_active:
+        assert result["errors"] == {CONF_GRID_MODE: "grid_mode_already_active"}
+        coordinator.async_request_grid_toggle_otp.assert_not_awaited()
+    else:
+        assert result["step_id"] == "grid_toggle_otp"
+        coordinator.async_request_grid_toggle_otp.assert_awaited_once()
 
 
 @pytest.mark.asyncio
@@ -3142,7 +3200,8 @@ async def test_options_flow_grid_toggle_rejects_invalid_mode_and_labels_fallback
         grid_toggle_allowed=True,
         grid_toggle_blocked_reasons=[],
         battery_runtime=SimpleNamespace(
-            async_refresh_grid_control_check=AsyncMock(return_value=True)
+            async_refresh_grid_control_check=AsyncMock(return_value=True),
+            grid_mode_requires_fresh_readback=True,
         ),
         async_request_grid_toggle_otp=AsyncMock(),
     )
@@ -3175,7 +3234,8 @@ async def test_options_flow_grid_toggle_reports_request_and_validation_errors(
         grid_toggle_allowed=True,
         grid_toggle_blocked_reasons=[],
         battery_runtime=SimpleNamespace(
-            async_refresh_grid_control_check=AsyncMock(return_value=True)
+            async_refresh_grid_control_check=AsyncMock(return_value=True),
+            grid_mode_requires_fresh_readback=False,
         ),
         async_request_grid_toggle_otp=AsyncMock(
             side_effect=ServiceValidationError(
@@ -4194,6 +4254,7 @@ async def test_options_flow_sections_use_existing_options(hass) -> None:
     assert settings[OPT_FAST_POLL_INTERVAL] == MIN_FAST_POLL_INTERVAL
     assert settings[OPT_SLOW_POLL_INTERVAL] == 120
     assert settings[OPT_FAST_WHILE_STREAMING] is False
+    assert settings[OPT_MQTT_READINGS_ENABLED] is False
     assert settings[OPT_API_TIMEOUT] == 25
     assert OPT_NOMINAL_VOLTAGE not in settings
     assert settings[OPT_SESSION_HISTORY_INTERVAL] == 30
@@ -4337,6 +4398,21 @@ async def test_options_flow_rejects_timeout_options_outside_range(
     assert result["type"] is FlowResultType.FORM
     assert result["step_id"] == "settings"
     assert result["errors"] == {field: "unknown"}
+
+
+async def test_options_flow_preserves_enabled_mqtt_readings(hass) -> None:
+    entry = MockConfigEntry(domain=DOMAIN, data={CONF_SITE_ID: "12345"})
+    entry.add_to_hass(hass)
+    handler = OptionsFlowHandler(entry)
+    handler.hass = hass
+
+    form = await handler.async_step_settings()
+    settings = form["data_schema"]({})
+    assert settings[OPT_MQTT_READINGS_ENABLED] is False
+    settings[OPT_MQTT_READINGS_ENABLED] = True
+    result = await handler.async_step_settings(settings)
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert result["data"][OPT_MQTT_READINGS_ENABLED] is True
 
 
 @pytest.mark.asyncio

@@ -1,4 +1,21 @@
 {
+  "common": {
+    "live_power_card_charging": "Charging",
+    "live_power_card_connecting": "Connecting",
+    "live_power_card_discharging": "Discharging",
+    "live_power_card_exporting": "Exporting",
+    "live_power_card_importing": "Importing",
+    "live_power_card_live_status": "Live",
+    "live_power_card_mqtt_sample": "MQTT readings",
+    "live_power_card_polling": "Polling",
+    "live_power_card_select_switch": "Select the Enphase “{switch_name}” switch in the card settings.",
+    "live_power_card_start": "Start Live Power",
+    "live_power_card_stop": "Stop Live Power",
+    "live_power_card_time_left": "{duration} left",
+    "live_power_card_toggle_failed": "Home Assistant could not change the Live Power session.",
+    "live_power_card_unavailable": "Live Power unavailable",
+    "live_power_card_updated_at": "Updated at {time}"
+  },
   "config": {
     "step": {
       "user": {
@@ -109,6 +126,9 @@
     },
     "grid_envoy_serial_missing": {
       "message": "Unable to determine envoy serial number for this site."
+    },
+    "live_status_site_unavailable": {
+      "message": "The selected Enphase site is unavailable. Select a loaded site."
     },
     "grid_site_required": {
       "message": "Select exactly one Enphase site."
@@ -598,6 +618,7 @@
           "api_timeout": "API Timeout (s)",
           "session_history_interval": "Session History Interval (min)",
           "degraded_service_repair_issues": "Enable Degraded Service Repairs",
+          "mqtt_readings_enabled": "Enable MQTT Readings",
           "use_15_minute_power_average": "Use 15-minute Power Average"
         },
         "data_description": {
@@ -607,6 +628,7 @@
           "api_timeout": "Maximum time to wait for an Enphase API request before it times out. Default: 15 s.",
           "session_history_interval": "Minimum time between cloud charging-session history requests. Default: 10 min.",
           "degraded_service_repair_issues": "Create Home Assistant Repairs issues when optional Enphase cloud services are degraded. Default: Disabled.",
+          "mqtt_readings_enabled": "Use one MQTT sample at the active polling interval for displayed power and battery charge. Cloud readings provide fallback, energy totals, and control data.",
           "use_15_minute_power_average": "Average Production, Grid, Battery and Consumption Power over 15 minutes to reduce spikes. Readings respond more slowly. Default: Disabled."
         }
       },
@@ -962,6 +984,14 @@
     }
   },
   "selector": {
+    "live_status_trial_mode": {
+      "options": {
+        "capture": "Read-only capture",
+        "display": "Show live readings",
+        "status": "Trial status",
+        "stop": "Stop trial"
+      }
+    },
     "grid_profile_list_mode": {
       "options": {
         "commonly_used": "Commonly used",
@@ -2659,6 +2689,9 @@
       }
     },
     "switch": {
+      "live_power": {
+        "name": "Live Power"
+      },
       "charging": {
         "name": "Charging"
       },
@@ -3285,6 +3318,24 @@
         "device_id": {
           "name": "Chargers",
           "description": "Optional charger selection for a targeted sync."
+        }
+      }
+    },
+    "live_status_trial": {
+      "name": "Live Status Trial",
+      "description": "Capture one minute of site Live Status readings, or show them in the five existing power and charge sensors.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Enphase config entry",
+          "description": "Select the Enphase site for the trial."
+        },
+        "confirm_display": {
+          "name": "Confirm display trial",
+          "description": "Confirm that you verified battery charging and grid import against independent labels for this gateway and that no active controls use the five sensors."
+        },
+        "mode": {
+          "name": "Trial mode",
+          "description": "Choose “Read-only capture” to observe, “Show live readings” to update the sensors, “Stop trial” to return to polling, or “Trial status” to retrieve readings."
         }
       }
     },

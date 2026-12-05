@@ -2,11 +2,16 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, cast
 from datetime import datetime, timedelta
 from collections.abc import Callable
 
 from homeassistant.components.sensor import SensorDeviceClass, SensorEntity
+from homeassistant.const import STATE_UNAVAILABLE
+from homeassistant.core import State
+from homeassistant.core_config import DATA_CUSTOMIZE
+from homeassistant.helpers import restore_state
+from homeassistant.helpers.restore_state import RestoreEntity, StoredState
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.helpers.event import async_track_point_in_utc_time
 from .entity import callback
@@ -15,6 +20,9 @@ from homeassistant.util import dt as dt_util
 from .const import CLOUD_TELEMETRY_STALE_AFTER_S, DOMAIN
 from .coordinator import EnphaseCoordinator
 from .device_info_helpers import _cloud_device_info
+from .api_models import LiveStatusFrame
+from .live_status import LIVE_STATUS_FIELDS, LiveStatusRuntime, PollingComparison
+from .runtime_data import EnphaseRuntimeData
 from .runtime_helpers import (
     inventory_type_available,
     inventory_type_device_info,
@@ -233,3 +241,199 @@ class EnphaseSiteSensorEntity(CoordinatorEntity, SensorEntity):  # type: ignore[
 
 # Compatibility alias for existing feature modules and third-party imports.
 _SiteBaseEntity = EnphaseSiteSensorEntity
+
+
+class EnphaseLiveStatusSensor(EnphaseSiteSensorEntity):
+    """Overlay a trial frame on an existing site sensor's polled reading."""
+
+    _unrecorded_attributes = EnphaseSiteSensorEntity._unrecorded_attributes | {
+        "live_status_received_at_utc"
+    }
+    _live_status: LiveStatusRuntime | None = None
+    _trial_polled_state: State | None = None
+    _calculating_polled_state = False
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        entry = getattr(self._coord, "config_entry", None)
+        runtime = getattr(entry, "runtime_data", None)
+        if isinstance(runtime, EnphaseRuntimeData) and self._key in LIVE_STATUS_FIELDS:
+            self._live_status = runtime.live_status
+            self.async_on_remove(
+                runtime.live_status.subscribe(
+                    self._key,
+                    self._handle_trial_update,
+                    self._polling_comparison,
+                    entity_id=lambda: self.entity_id,
+                )
+            )
+
+    @callback
+    def async_entity_id_changed(self, old_entity_id: str) -> None:
+        super().async_entity_id_changed(old_entity_id)
+        if self._live_status is not None:
+            self._live_status.notify_session()
+
+    @callback
+    def _handle_trial_update(self) -> None:
+        if self._live_frame is None:
+            self._trial_polled_state = None
+        elif self._trial_polled_state is None:
+            self._trial_polled_state = self.hass.states.get(self.entity_id)
+        self.async_write_ha_state()
+
+    @callback
+    def _handle_coordinator_update(self) -> None:
+        self._update_trial_polled_state()
+        super()._handle_coordinator_update()
+
+    @callback
+    def async_registry_entry_updated(self) -> None:
+        super().async_registry_entry_updated()
+        self._update_trial_polled_state()
+
+    @callback
+    def _handle_freshness_expiry(self) -> None:
+        self._update_trial_polled_state()
+        super()._handle_freshness_expiry()
+
+    @callback
+    def _update_trial_polled_state(self) -> None:
+        if self._live_frame is not None:
+            self._trial_polled_state = self._read_polled_state()
+
+    def _cached_polled_state(self) -> State | None:
+        if self._live_frame is not None:
+            return self._trial_polled_state
+        return self.hass.states.get(self.entity_id)
+
+    def _polling_comparison(self) -> PollingComparison | None:
+        state = self._cached_polled_state()
+        return PollingComparison(state) if state is not None else None
+
+    @property
+    def _live_frame(self) -> LiveStatusFrame | None:
+        if self._calculating_polled_state or self._live_status is None:
+            return None
+        return self._live_status.snapshot
+
+    @property
+    def available(self) -> bool:
+        return self._live_frame is not None or self._polled_available()
+
+    @property
+    def native_value(self) -> float | int | None:
+        if (frame := self._live_frame) is not None:
+            return cast(float | int, getattr(frame, LIVE_STATUS_FIELDS[self._key]))
+        return self._polled_native_value()
+
+    @property
+    def extra_state_attributes(self) -> dict[str, object]:
+        if (frame := self._live_frame) is not None:
+            assert self._live_status is not None
+            return {
+                "source": self._live_status.source,
+                "live_status_received_at_utc": frame.received_at.isoformat(),
+            }
+        return self._polled_attributes()
+
+    def _polled_available(self) -> bool:
+        return super().available
+
+    def _polled_native_value(self) -> float | int | None:
+        raise NotImplementedError  # pragma: no cover
+
+    def _polled_attributes(self) -> dict[str, object]:
+        return {}
+
+    def _read_polled_state(self) -> State:
+        """Represent a normal poll publication while the live overlay is on."""
+        # Use the same conversion, availability and attribute rules as an HA
+        # publication, without writing the polling state to the state machine.
+        self._calculating_polled_state = True
+        try:
+            polled = self._async_calculate_state()
+        finally:
+            self._calculating_polled_state = False
+        attributes = polled.attributes
+        customizations = self.hass.data.get(DATA_CUSTOMIZE)
+        if customizations is not None and (
+            custom := customizations.get(self.entity_id)
+        ):
+            attributes |= custom
+        previous = self._trial_polled_state
+        last_updated = None
+        if (
+            previous is not None
+            and previous.state == polled.state
+            and previous.attributes == attributes
+        ):
+            last_updated = previous.last_updated
+        return State(
+            self.entity_id, polled.state, attributes, last_updated=last_updated
+        )
+
+
+class EnphaseRestorableLiveStatusSensor(EnphaseLiveStatusSensor, RestoreEntity):  # type: ignore[misc]
+    """Keep Home Assistant's restore data on polling during a display trial."""
+
+    _paused_restore: StoredState | None = None
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        self.async_on_remove(self._prepare_restore_removal)
+
+    @callback
+    def _handle_trial_update(self) -> None:
+        if self._live_frame is None:
+            if self._paused_restore is not None:
+                restore_state.async_get(self.hass).async_restore_entity_added(self)
+                self._paused_restore = None
+        elif self._paused_restore is None:
+            state = self.hass.states.get(self.entity_id) or State(
+                self.entity_id, STATE_UNAVAILABLE
+            )
+            self._pause_restore(state)
+        super()._handle_trial_update()
+
+    @callback
+    def _update_trial_polled_state(self) -> None:
+        """Update the stored polling reading without registering a live state."""
+        super()._update_trial_polled_state()
+        if self._paused_restore is not None:
+            assert self._trial_polled_state is not None
+            restore_state.async_get(self.hass).async_restore_entity_added(self)
+            self._pause_restore(self._trial_polled_state)
+
+    @callback
+    def _pause_restore(self, state: State) -> None:
+        # Core dumps the published state for registered RestoreEntity instances.
+        # Save the polling state under its stable registry ID before detaching.
+        self._paused_restore = StoredState(
+            state,
+            self.extra_restore_state_data,
+            dt_util.utcnow(),
+            self.registry_entry.id if self.registry_entry is not None else None,
+        )
+        self._store_polled_restore(self._paused_restore)
+
+    @callback
+    def _store_polled_restore(self, saved: StoredState) -> None:
+        restore_state.async_get(self.hass).async_restore_entity_removed(
+            self.entity_id, saved.state, saved.extra_data, saved.entity_registry_id
+        )
+
+    @callback
+    def _prepare_restore_removal(self) -> None:
+        if self._paused_restore is not None:
+            # Let Core perform its normal unregister and state transition.
+            restore_state.async_get(self.hass).async_restore_entity_added(self)
+
+    async def async_will_remove_from_hass(self) -> None:
+        if (saved := self._paused_restore) is not None:
+            # Core's in-memory unregister reads the displayed state. Restore
+            # the saved polling entry before this hook yields to any store dump.
+            restore_state.async_get(self.hass).async_restore_entity_added(self)
+            self._store_polled_restore(saved)
+            self._paused_restore = None
+        await super().async_will_remove_from_hass()

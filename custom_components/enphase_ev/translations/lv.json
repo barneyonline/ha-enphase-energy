@@ -1,4 +1,21 @@
 {
+  "common": {
+    "live_power_card_charging": "Uzlāde",
+    "live_power_card_connecting": "Notiek savienošana",
+    "live_power_card_discharging": "Izlāde",
+    "live_power_card_exporting": "Nodošana elektrotīklā",
+    "live_power_card_importing": "Patēriņš no elektrotīkla",
+    "live_power_card_live_status": "Reāllaikā",
+    "live_power_card_mqtt_sample": "MQTT rādījumi",
+    "live_power_card_polling": "Periodiska aptauja",
+    "live_power_card_select_switch": "Kartītes iestatījumos atlasiet Enphase slēdzi „{switch_name}“.",
+    "live_power_card_start": "Ieslēgt jaudas rādīšanu reāllaikā",
+    "live_power_card_stop": "Izslēgt jaudas rādīšanu reāllaikā",
+    "live_power_card_time_left": "Atlicis {duration}",
+    "live_power_card_toggle_failed": "Home Assistant nevarēja mainīt reāllaika jaudas sesiju.",
+    "live_power_card_unavailable": "Reāllaika jauda nav pieejama",
+    "live_power_card_updated_at": "Atjaunināts plkst. {time}"
+  },
   "config": {
     "step": {
       "user": {
@@ -109,6 +126,9 @@
     },
     "grid_envoy_serial_missing": {
       "message": "Nevar noteikt šīs vietas Envoy sērijas numuru."
+    },
+    "live_status_site_unavailable": {
+      "message": "Atlasītais Enphase objekts nav pieejams. Atlasiet ielādētu objektu."
     },
     "grid_site_required": {
       "message": "Atlasiet tieši vienu Enphase vietu."
@@ -598,6 +618,7 @@
           "api_timeout": "API noildze (s)",
           "session_history_interval": "Sesijas vēstures intervāls (min)",
           "degraded_service_repair_issues": "Iespējot degradētu pakalpojumu labojumus",
+          "mqtt_readings_enabled": "Iespējot MQTT rādījumus",
           "use_15_minute_power_average": "Izmantot 15 minūšu jaudas vidējo"
         },
         "data_description": {
@@ -607,6 +628,7 @@
           "api_timeout": "Sekundes līdz API pieprasījumu noildzei. Noklusējums: 15 s.",
           "session_history_interval": "Minūtes starp mākoņa sesiju vēstures pieprasījumiem. Noklusējums: 10 min.",
           "degraded_service_repair_issues": "Izveido Repairs problēmas, kad izvēles Enphase pakalpojumi darbojas pasliktināti. Noklusējums: Izslēgts.",
+          "mqtt_readings_enabled": "Jaudas un akumulatora uzlādes līmeņa attēlošanai izmanto vienu MQTT mērījumu katrā aktīvajā aptaujas intervālā. Mākoņa dati nodrošina rezerves avotu, enerģijas kopsummas un vadības datus.",
           "use_15_minute_power_average": "Aprēķina ražošanas, tīkla, akumulatora un patēriņa jaudas vidējo 15 minūtēs, lai mazinātu lēcienus. Rādījumi reaģē lēnāk. Pēc noklusējuma: izslēgts."
         }
       },
@@ -962,6 +984,14 @@
     }
   },
   "selector": {
+    "live_status_trial_mode": {
+      "options": {
+        "capture": "Tikai lasāma tveršana",
+        "display": "Rādīt tiešsaistes datus",
+        "status": "Izmēģinājuma stāvoklis",
+        "stop": "Apturēt izmēģinājumu"
+      }
+    },
     "grid_profile_list_mode": {
       "options": {
         "commonly_used": "Biežāk izmantotie",
@@ -2659,6 +2689,9 @@
       }
     },
     "switch": {
+      "live_power": {
+        "name": "Jauda reāllaikā"
+      },
       "charging": {
         "name": "Uzlāde"
       },
@@ -3271,6 +3304,24 @@
         "device_id": {
           "name": "Lādētāji",
           "description": "Izvēles lādētāja izvēle mērķētai sinhronizācijai."
+        }
+      }
+    },
+    "live_status_trial": {
+      "name": "Tiešsaistes datu izmēģinājums",
+      "description": "Vienu minūti ierakstiet tiešsaistes rādījumus vai parādiet tos piecos esošajos jaudas un uzlādes līmeņa sensoros.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Enphase konfigurācijas ievade",
+          "description": "Izvēlieties izmēģinājumam paredzēto Enphase objektu."
+        },
+        "confirm_display": {
+          "name": "Apstiprināt rādīšanas izmēģinājumu",
+          "description": "Apstipriniet, ka šai vārtejai pārbaudījāt akumulatora uzlādi un importu no tīkla, izmantojot neatkarīgus rādījumus, un ka piecus sensorus neizmanto aktīvas vadības ierīces."
+        },
+        "mode": {
+          "name": "Izmēģinājuma režīms",
+          "description": "Izvēlieties “Tikai lasāma tveršana” ierakstīšanai, “Rādīt tiešsaistes datus” sensoru atjaunināšanai, “Apturēt izmēģinājumu”, lai atgrieztos pie periodiskas aptaujas, vai “Izmēģinājuma stāvoklis”, lai skatītu rādījumus."
         }
       }
     },

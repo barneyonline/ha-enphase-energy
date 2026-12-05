@@ -117,10 +117,17 @@ def test_entity_translation_value_and_schedule_type_label_fallbacks(
 
 
 def test_battery_schedule_button_label_fallbacks(monkeypatch) -> None:
+    delete_label = "Supprimer le planning de batterie"
     monkeypatch.setattr(
         labels,
         "async_get_cached_translations",
-        lambda *_args, **_kwargs: {},
+        lambda _hass, language, *_args: (
+            {
+                "component.enphase_ev.entity.button.battery_schedule_delete.name": delete_label,
+            }
+            if language == "fr"
+            else {}
+        ),
     )
     hass = SimpleNamespace(config=SimpleNamespace(language="fr"))
 
@@ -132,3 +139,4 @@ def test_battery_schedule_button_label_fallbacks(monkeypatch) -> None:
         labels.battery_schedule_button_label("custom_action", hass=hass)
         == "Custom Action"
     )
+    assert labels.battery_schedule_button_label("delete", hass=hass) == delete_label

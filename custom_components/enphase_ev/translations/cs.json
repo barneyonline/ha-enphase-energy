@@ -1,4 +1,21 @@
 {
+  "common": {
+    "live_power_card_charging": "Nabíjení",
+    "live_power_card_connecting": "Připojování",
+    "live_power_card_discharging": "Vybíjení",
+    "live_power_card_exporting": "Dodávka do sítě",
+    "live_power_card_importing": "Odběr ze sítě",
+    "live_power_card_live_status": "Živě",
+    "live_power_card_mqtt_sample": "Údaje z MQTT",
+    "live_power_card_polling": "Pravidelné dotazování",
+    "live_power_card_select_switch": "V nastavení karty vyberte přepínač Enphase „{switch_name}“.",
+    "live_power_card_start": "Spustit živý výkon",
+    "live_power_card_stop": "Zastavit živý výkon",
+    "live_power_card_time_left": "Zbývá {duration}",
+    "live_power_card_toggle_failed": "Home Assistant nemohl změnit relaci živého výkonu.",
+    "live_power_card_unavailable": "Živý výkon není dostupný",
+    "live_power_card_updated_at": "Aktualizováno v {time}"
+  },
   "config": {
     "step": {
       "user": {
@@ -109,6 +126,9 @@
     },
     "grid_envoy_serial_missing": {
       "message": "Nelze určit sériové číslo zařízení Envoy pro tuto lokalitu."
+    },
+    "live_status_site_unavailable": {
+      "message": "Vybraná instalace Enphase není dostupná. Vyberte načtenou instalaci."
     },
     "grid_site_required": {
       "message": "Vyberte přesně jeden systém Enphase."
@@ -598,6 +618,7 @@
           "api_timeout": "Časový limit API (s)",
           "session_history_interval": "Interval historie relací (min)",
           "degraded_service_repair_issues": "Povolit opravy zhoršených služeb",
+          "mqtt_readings_enabled": "Povolit odečty přes MQTT",
           "use_15_minute_power_average": "Použít 15minutový průměr výkonu"
         },
         "data_description": {
@@ -607,6 +628,7 @@
           "api_timeout": "Sekundy, než požadavky API vyprší. Výchozí: 15 s.",
           "session_history_interval": "Minuty čekání mezi načítáním historie relací z cloudu. Výchozí: 10 min.",
           "degraded_service_repair_issues": "Vytváří problémy v Repairs, když jsou volitelné služby Enphase zhoršené. Výchozí: Vypnuto.",
+          "mqtt_readings_enabled": "Pro zobrazení výkonu a nabití baterie používá jeden vzorek MQTT v aktuálním intervalu dotazování. Cloudová data slouží jako záloha a poskytují součty energie a údaje pro řízení.",
           "use_15_minute_power_average": "Průměruje výkon výroby, sítě, baterie a spotřeby za 15 minut a omezuje špičky. Hodnoty reagují pomaleji. Výchozí: vypnuto."
         }
       },
@@ -962,6 +984,14 @@
     }
   },
   "selector": {
+    "live_status_trial_mode": {
+      "options": {
+        "capture": "Záznam pouze pro čtení",
+        "display": "Zobrazit živé hodnoty",
+        "status": "Stav zkoušky",
+        "stop": "Ukončit zkoušku"
+      }
+    },
     "grid_profile_list_mode": {
       "options": {
         "commonly_used": "Běžně používané",
@@ -2659,6 +2689,9 @@
       }
     },
     "switch": {
+      "live_power": {
+        "name": "Výkon v reálném čase"
+      },
       "charging": {
         "name": "Nabíjení"
       },
@@ -3271,6 +3304,24 @@
         "device_id": {
           "name": "Nabíječky",
           "description": "Volitelný výběr nabíječky pro cílenou synchronizaci."
+        }
+      }
+    },
+    "live_status_trial": {
+      "name": "Zkouška živých dat",
+      "description": "Zaznamenejte minutu živých hodnot nebo je zobrazte v pěti stávajících senzorech výkonu a nabití.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Enphase konfigurační záznam",
+          "description": "Vyberte instalaci Enphase pro zkoušku."
+        },
+        "confirm_display": {
+          "name": "Potvrdit zobrazení při zkoušce",
+          "description": "Potvrďte, že jste u této brány ověřili nabíjení baterie a odběr ze sítě pomocí nezávislého zdroje a že žádné aktivní řízení nepoužívá těchto pět senzorů."
+        },
+        "mode": {
+          "name": "Režim zkoušky",
+          "description": "Zvolte “Záznam pouze pro čtení” pro záznam, “Zobrazit živé hodnoty” pro zobrazení v senzorech, “Ukončit zkoušku” pro návrat k pravidelnému načítání nebo “Stav zkoušky” pro získání hodnot."
         }
       }
     },
