@@ -1,14 +1,8 @@
 {
   "current_status": "Fully Operational",
-  "generated_at": "2026-12-05T18:37:53.577550Z",
+  "generated_at": "2026-12-06T00:45:54.041469Z",
   "retention_days": 30,
   "samples": [
-    {
-      "checked_at": "2026-11-05T22:45:32.000357Z",
-      "checks_failed": 0,
-      "failed_check_names": [],
-      "status": "Fully Operational"
-    },
     {
       "checked_at": "2026-11-06T03:10:27.471953Z",
       "checks_failed": 0,
@@ -567,6 +561,12 @@
     },
     {
       "checked_at": "2026-12-05T18:37:53.577550Z",
+      "checks_failed": 0,
+      "failed_check_names": [],
+      "status": "Fully Operational"
+    },
+    {
+      "checked_at": "2026-12-06T00:45:54.041469Z",
       "checks_failed": 0,
       "failed_check_names": [],
       "status": "Fully Operational"
