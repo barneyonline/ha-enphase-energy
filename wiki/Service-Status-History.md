@@ -1,7 +1,7 @@
 # Service Status History
 
 - Current status: **Fully Operational**
-- Last updated: `2026-12-06 08:32 UTC`
+- Last updated: `2026-12-06 17:39 UTC`
 - Failed checks in latest run: `0`
 - Latest failed checks: None
 - Retained hourly samples: `94`
@@ -16,10 +16,10 @@ gantt
     title Enphase Service Status Incident Timeline (Last 30 Days)
     dateFormat  YYYY-MM-DDTHH:mm:ss
     axisFormat  %b %d
-    Window start :vert, window-start, 2026-11-06T08:32:36, 0ms
-    Window end :vert, window-end, 2026-12-06T08:32:36, 0ms
+    Window start :vert, window-start, 2026-11-06T17:39:31, 0ms
+    Window end :vert, window-end, 2026-12-06T17:39:31, 0ms
     section Summary
-    No incidents observed :done, 2026-12-06T08:32:36, 1m
+    No incidents observed :done, 2026-12-06T17:39:31, 1m
 ```
 
 ## Incident Summary
