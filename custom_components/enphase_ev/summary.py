@@ -7,7 +7,7 @@ import logging
 import time
 from collections.abc import Collection, Iterable, Iterator, Mapping
 from datetime import datetime, timedelta, timezone
-from typing import Any, Callable, cast
+from typing import Any, Callable
 
 from homeassistant.util import dt as dt_util
 from homeassistant.util.dt import parse_datetime
@@ -39,7 +39,10 @@ def charger_sample_datetime(value: object) -> datetime | None:
     if isinstance(value, datetime):
         if value.tzinfo is None:
             return value.replace(tzinfo=timezone.utc)
-        return value.astimezone(timezone.utc)
+        try:
+            return value.astimezone(timezone.utc)
+        except OverflowError:
+            return None
     if isinstance(value, (int, float)):
         try:
             numeric = float(value)
@@ -58,16 +61,16 @@ def charger_sample_datetime(value: object) -> datetime | None:
         if not text:
             return None
         if text.isdigit():
-            return charger_sample_datetime(int(text))
+            try:
+                numeric = int(text)
+            except ValueError:
+                return None
+            return charger_sample_datetime(numeric)
         try:
             parsed = parse_datetime(text)
         except ValueError:
             return None
-        if parsed is None:
-            return None
-        if parsed.tzinfo is None:
-            parsed = parsed.replace(tzinfo=timezone.utc)
-        return cast(datetime, parsed.astimezone(timezone.utc))
+        return charger_sample_datetime(parsed)
     return None
 
 

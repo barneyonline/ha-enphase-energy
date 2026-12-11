@@ -22,6 +22,7 @@ from homeassistant.const import (
 )
 from homeassistant.core import Event, callback
 from homeassistant.data_entry_flow import FlowResultType
+from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import issue_registry as ir
@@ -38,6 +39,12 @@ from yarl import URL
 from custom_components.enphase_ev import _async_release_runtime
 from custom_components.enphase_ev.api import EnphaseEVClient
 from custom_components.enphase_ev.api_client import common as api_common, evse_surface
+from custom_components.enphase_ev.api_models import (
+    LiveChargerPower,
+    LivePowerSample,
+    LiveStatusFrame,
+    LiveStatusPowerMatch,
+)
 from custom_components.enphase_ev.const import (
     CONF_EAUTH,
     CONF_HEMS_AUTH_FAILURE_COUNT,
@@ -52,6 +59,7 @@ from custom_components.enphase_ev.const import (
     OPT_DIRECTIONAL_BATTERY_ENERGY_ENABLED,
     OPT_DIRECTIONAL_BATTERY_POWER_ENABLED,
     OPT_MICROINVERTER_LIFETIME_ENERGY_ENABLED,
+    OPT_MQTT_READINGS_ENABLED,
     OPT_USE_15_MINUTE_POWER_AVERAGE,
     OPT_WEATHER_ENABLED,
 )
@@ -62,6 +70,7 @@ from custom_components.enphase_ev.directional_battery_energy import (
 from custom_components.enphase_ev.directional_battery_power import (
     DIRECTIONAL_BATTERY_POWER_FIELDS,
 )
+from custom_components.enphase_ev.live_status import LIVE_STATUS_FIELDS
 from custom_components.enphase_ev.serial_entity_metadata import site_sensor_unique_id
 from .random_ids import RANDOM_SERIAL
 
@@ -257,6 +266,374 @@ def _configure_directional_battery_site(hass, config_entry, responses):
             CONF_SELECTED_TYPE_KEYS: ["envoy", "encharge"],
         },
     )
+
+
+async def test_active_live_status_trial_reloads_to_polling(
+    hass, config_entry, platform_cloud
+):
+    responses, calls, unexpected = platform_cloud
+    _configure_directional_battery_site(hass, config_entry, responses)
+    responses["battery_status"]["current_charge"] = 70
+    available_receivers = asyncio.Queue()
+
+    async def capture(_serial, receive, _stream_ended):
+        available_receivers.put_nowait(receive)
+        await asyncio.Event().wait()
+
+    calls["capture_live_status"].side_effect = capture
+    assert await hass.config_entries.async_setup(config_entry.entry_id)
+    await _finish_startup(hass, config_entry)
+    old_runtime = config_entry.runtime_data
+    registry = er.async_get(hass)
+    entity_ids = [
+        registry.async_get_entity_id(
+            "sensor", DOMAIN, f"{DOMAIN}_site_{old_runtime.coordinator.site_id}_{key}"
+        )
+        for key in LIVE_STATUS_FIELDS
+    ]
+    assert all(entity_ids)
+    grid = registry.async_get_entity_id(
+        "sensor", DOMAIN, f"{DOMAIN}_site_{old_runtime.coordinator.site_id}_grid_mode"
+    )
+    assert grid
+
+    async def action(mode):
+        return await hass.services.async_call(
+            DOMAIN,
+            "live_status_trial",
+            {
+                "config_entry_id": config_entry.entry_id,
+                "mode": mode,
+                "confirm_display": True,
+            },
+            blocking=True,
+            return_response=True,
+        )
+
+    try:
+        frame = LiveStatusFrame(
+            1000, 1400, 500, -100, 75, dt_util.utcnow(), "OPER_RELAY_OPEN"
+        )
+        assert (await action("capture"))["status"] == "capturing"
+        receive = await asyncio.wait_for(available_receivers.get(), 5)
+        receive(frame)
+        await action("stop")
+        assert (await action("display"))["status"] == "displaying"
+        old_receive = await asyncio.wait_for(available_receivers.get(), 5)
+        old_receive(frame)
+        assert all(
+            hass.states.get(entity_id).attributes["source"] == "live_status"
+            for entity_id in entity_ids
+        )
+        grid_state = hass.states.get(grid)
+        assert grid_state.state == "on_grid"
+        assert grid_state.attributes["source"] == "livestream_grid_relay"
+
+        assert await hass.config_entries.async_reload(config_entry.entry_id)
+        await _finish_startup(hass, config_entry)
+        assert config_entry.runtime_data is not old_runtime
+        assert old_runtime.live_status.snapshot is None
+        assert old_runtime.live_status._task.done()
+        assert (await action("status"))["status"] == "idle"
+        old_receive(frame)
+        await hass.async_block_till_done()
+        assert all(
+            "source" not in hass.states.get(entity_id).attributes
+            for entity_id in entity_ids
+        )
+        assert unexpected == []
+    finally:
+        assert await hass.config_entries.async_unload(config_entry.entry_id)
+
+
+@pytest.mark.parametrize("mqtt_enabled", [False, True])
+async def test_live_power_switch_and_optional_mqtt_source(
+    hass, config_entry, platform_cloud, monkeypatch, mqtt_enabled
+):
+    responses, calls, unexpected = platform_cloud
+    _configure_directional_battery_site(hass, config_entry, responses)
+    responses["battery_status"]["current_charge"] = 70
+    if mqtt_enabled:
+        responses["battery_site_settings"]["data"]["countryCode"] = "AU"
+        responses["status"]["evChargerData"][0].update(
+            charging=True, connectorStatusType="CHARGING"
+        )
+        hass.config_entries.async_update_entry(
+            config_entry,
+            data={
+                **config_entry.data,
+                CONF_SERIALS: [RANDOM_SERIAL],
+                CONF_SITE_ONLY: False,
+                CONF_SELECTED_TYPE_KEYS: ["envoy", "encharge", "iqevse"],
+            },
+            options={**config_entry.options, OPT_MQTT_READINGS_ENABLED: True},
+        )
+    pending = asyncio.Queue()
+    stream_done = asyncio.Event()
+    sample = LiveStatusFrame(
+        700,
+        1300,
+        500,
+        100,
+        71,
+        dt_util.utcnow(),
+        "OPER_RELAY_OPEN",
+        LiveStatusPowerMatch(True, 2, 12),
+    )
+    read_sample = AsyncMock(return_value=sample)
+    monkeypatch.setattr(EnphaseEVClient, "read_live_power_sample", read_sample)
+    scheduled_charger = LiveChargerPower(RANDOM_SERIAL, 7080.29, dt_util.utcnow())
+    read_chargers = AsyncMock(
+        return_value=LivePowerSample(sample, (scheduled_charger,))
+    )
+    monkeypatch.setattr(EnphaseEVClient, "read_live_power_with_chargers", read_chargers)
+
+    async def stream(_self, _serial, receive, ended, set_deadline, **kwargs):
+        set_deadline(asyncio.get_running_loop().time() + 90)
+        pending.put_nowait((receive, ended, kwargs))
+        await stream_done.wait()
+
+    monkeypatch.setattr(EnphaseEVClient, "stream_live_power", stream)
+    assert await hass.config_entries.async_setup(config_entry.entry_id)
+    try:
+        await _finish_startup(hass, config_entry)
+        runtime = config_entry.runtime_data
+        registry = er.async_get(hass)
+        switch = registry.async_get_entity_id(
+            "switch", DOMAIN, f"{DOMAIN}_site_{runtime.coordinator.site_id}_live_power"
+        )
+        assert switch
+        if mqtt_enabled:
+            await asyncio.wait_for(runtime.live_status._sample_task, 5)
+            read_sample.assert_not_awaited()
+            read_chargers.assert_awaited_once_with(
+                runtime.coordinator.inventory_view.primary_gateway_serial(),
+                (RANDOM_SERIAL,),
+                meter_requests=frozenset({RANDOM_SERIAL}),
+                publish=ANY,
+            )
+            interval = runtime.coordinator.update_interval.total_seconds()
+            timer = runtime.live_status._sample_timer
+            assert timer.when() - asyncio.get_running_loop().time() == pytest.approx(
+                interval, abs=5
+            )
+            faster_interval = interval / 2
+            runtime.coordinator._apply_refresh_polling_interval(
+                {"target": faster_interval}
+            )
+            assert timer.cancelled()
+            assert runtime.live_status._sample_timer.when() == pytest.approx(
+                timer.when() - faster_interval
+            )
+        else:
+            read_sample.assert_not_awaited()
+            read_chargers.assert_not_awaited()
+        initial = hass.states.get(switch)
+        grid = registry.async_get_entity_id(
+            "sensor", DOMAIN, f"{DOMAIN}_site_{runtime.coordinator.site_id}_grid_mode"
+        )
+        assert grid
+        grid_state = hass.states.get(grid)
+        grid_runtime = runtime.coordinator.battery_runtime
+        relay_health = runtime.coordinator._endpoint_family_state("grid_mode_status")
+        relay_fetch = calls["site_livestream_payload"]
+        if mqtt_enabled:
+            assert grid_state.state == "off_grid"
+            assert grid_state.attributes["source"] == "mqtt_sample"
+            assert grid_state.attributes["live_status_received_at_utc"] == (
+                sample.received_at.isoformat()
+            )
+            runtime.coordinator._grid_mode_status_cache_until = 0
+            relay_health.next_retry_mono = 0
+            relay_fetch.reset_mock()
+            assert not grid_runtime.grid_mode_status_refresh_due()
+            await grid_runtime.async_refresh_grid_mode_status()
+            calls["site_livestream_payload"].assert_not_awaited()
+        else:
+            assert grid_state.state == "on_grid"
+            assert grid_state.attributes["source"] == "livestream_grid_relay"
+        readings = initial.attributes["power_entities"]
+        assert set(readings) == set(LIVE_STATUS_FIELDS.values())
+        context = initial.attributes["context_entities"]
+        profile = registry.async_get_entity_id(
+            "sensor",
+            DOMAIN,
+            f"{DOMAIN}_site_{runtime.coordinator.site_id}_system_profile_status",
+        )
+        assert profile
+        assert context["system_profile"] == profile
+        assert context["grid_mode"] == grid
+        if mqtt_enabled:
+            plug = registry.async_get_entity_id(
+                "binary_sensor", DOMAIN, f"{DOMAIN}_{RANDOM_SERIAL}_plugged"
+            )
+            assert plug
+            assert context["charger_plugs"] == [plug]
+            assert hass.states.get(plug).state == "on"
+            power = registry.async_get_entity_id(
+                "sensor", DOMAIN, f"{DOMAIN}_{RANDOM_SERIAL}_power"
+            )
+            assert context["charger_power"] == [power]
+            charger_state = hass.states.get(power)
+            assert float(charger_state.state) == scheduled_charger.watts
+            assert charger_state.attributes["source"] == "mqtt_sample"
+        else:
+            assert context["charger_plugs"] == []
+            assert context["charger_power"] == []
+        assert initial.state == "off"
+        fallback = "mqtt_sample" if mqtt_enabled else "polling"
+        assert initial.attributes["source"] == fallback
+        assert hass.states.get(readings["battery_charge_pct"]).state == (
+            "71" if mqtt_enabled else "70"
+        )
+        assert hass.states.get(readings["battery_charge_pct"]).attributes.get(
+            "power_match"
+        ) == (sample.power_match.as_dict() if mqtt_enabled else None)
+        await hass.services.async_call(
+            "switch", "turn_off", {"entity_id": switch}, blocking=True
+        )
+        assert hass.states.get(switch).attributes["source"] == fallback
+
+        serial = runtime.coordinator.inventory_view.primary_gateway_serial()
+
+        async def diagnostic(_serial, _receive, _ended):
+            await asyncio.Event().wait()
+
+        runtime.live_status.start(hass, diagnostic, serial, display=False)
+        with pytest.raises(ServiceValidationError) as failure:
+            await hass.services.async_call(
+                "switch", "turn_on", {"entity_id": switch}, blocking=True
+            )
+        assert failure.value.translation_key == "live_status_site_unavailable"
+        await runtime.live_status.async_stop()
+
+        await hass.services.async_call(
+            "switch", "turn_on", {"entity_id": switch}, blocking=True
+        )
+        receive, ended, charger_options = await asyncio.wait_for(pending.get(), 5)
+        assert hass.states.get(switch).state == "on"
+        assert hass.states.get(switch).attributes["session_ends_at"]
+        frame = LiveStatusFrame(
+            1100,
+            1500,
+            500,
+            -100,
+            76,
+            dt_util.utcnow(),
+            "OPER_RELAY_CLOSED" if mqtt_enabled else "OPER_RELAY_OPEN",
+            LiveStatusPowerMatch(False, 0, 12),
+        )
+        receive(frame)
+        if mqtt_enabled:
+            live_charger = LiveChargerPower(RANDOM_SERIAL, 7074.55, dt_util.utcnow())
+            assert charger_options["charger_serials"] == (RANDOM_SERIAL,)
+            assert charger_options["meter_requests"] == frozenset({RANDOM_SERIAL})
+            charger_options["receive_charger"](live_charger)
+            charger_state = hass.states.get(power)
+            assert float(charger_state.state) == live_charger.watts
+            assert charger_state.attributes["source"] == "live_status"
+            assert (
+                charger_state.attributes["sampled_at_utc"]
+                == live_charger.received_at.isoformat()
+            )
+        else:
+            assert charger_options == {}
+        runtime.coordinator._grid_mode_status_cache_until = 0
+        relay_health.next_retry_mono = 0
+        relay_fetch.reset_mock()
+        assert not grid_runtime.grid_mode_status_refresh_due()
+        await grid_runtime.async_refresh_grid_mode_status()
+        relay_fetch.assert_not_awaited()
+        assert hass.states.get(switch).attributes["source"] == "live_status"
+        assert {
+            hass.states.get(entity_id).attributes["live_status_received_at_utc"]
+            for entity_id in readings.values()
+        } == {frame.received_at.isoformat()}
+        assert (
+            hass.states.get(readings["battery_charge_pct"]).attributes["power_match"]
+            == frame.power_match.as_dict()
+        )
+        grid_state = hass.states.get(grid)
+        assert grid_state.state == ("on_grid" if mqtt_enabled else "off_grid")
+        assert grid_state.attributes["source"] == "live_status"
+        assert grid_state.attributes["live_status_received_at_utc"] == (
+            frame.received_at.isoformat()
+        )
+        if mqtt_enabled:
+            await hass.services.async_call(
+                "switch", "turn_off", {"entity_id": switch}, blocking=True
+            )
+            assert hass.states.get(grid).state == "off_grid"
+            charger_state = hass.states.get(power)
+            assert float(charger_state.state) == scheduled_charger.watts
+            assert charger_state.attributes["source"] == "mqtt_sample"
+
+            control = runtime.coordinator.control_updates
+            command = control.begin(
+                "grid_mode", None, {"mode": "on_grid"}, {"mode": "off_grid"}
+            )
+            control.finish(("grid_mode", None), command)
+            assert grid_runtime.grid_mode_status_refresh_due()
+            await grid_runtime.async_refresh_grid_mode_status()
+            calls["site_livestream_payload"].assert_awaited_once()
+            assert command.status == "confirmed"
+            assert hass.states.get(grid).state == "on_grid"
+            assert hass.states.get(grid).attributes["source"] == (
+                "livestream_grid_relay"
+            )
+            runtime.coordinator._grid_mode_status_cache_until = 0
+            relay_health.next_retry_mono = 0
+            calls["site_livestream_payload"].reset_mock()
+            assert grid_runtime.grid_mode_status_refresh_due()
+            await grid_runtime.async_refresh_grid_mode_status()
+            calls["site_livestream_payload"].assert_awaited_once()
+        else:
+            ended()
+            stream_done.set()
+            await runtime.live_status._task
+            grid_state = hass.states.get(grid)
+            assert grid_state.state == "on_grid"
+            assert grid_state.attributes["source"] == "livestream_grid_relay"
+        assert hass.states.get(switch).state == "off"
+        assert hass.states.get(switch).attributes["source"] == fallback
+        assert hass.states.get(readings["battery_charge_pct"]).state == (
+            "71" if mqtt_enabled else "70"
+        )
+        assert hass.states.get(readings["battery_charge_pct"]).attributes.get(
+            "power_match"
+        ) == (sample.power_match.as_dict() if mqtt_enabled else None)
+        registry.async_update_entity(
+            profile, new_entity_id="sensor.renamed_live_power_profile"
+        )
+        registry.async_update_entity(
+            readings["home_w"], new_entity_id="sensor.renamed_live_power_home"
+        )
+        if mqtt_enabled:
+            registry.async_update_entity(
+                power, new_entity_id="sensor.renamed_charger_power"
+            )
+        await hass.async_block_till_done()
+        assert hass.states.get(switch).attributes["power_entities"]["home_w"] == (
+            "sensor.renamed_live_power_home"
+        )
+        assert hass.states.get(switch).attributes["context_entities"][
+            "system_profile"
+        ] == ("sensor.renamed_live_power_profile")
+        if mqtt_enabled:
+            assert hass.states.get(switch).attributes["context_entities"][
+                "charger_power"
+            ] == ["sensor.renamed_charger_power"]
+
+        monkeypatch.setattr(
+            runtime.coordinator.inventory_view, "primary_gateway_serial", lambda: None
+        )
+        runtime.coordinator.async_update_listeners()
+        assert runtime.live_status.source == "polling"
+        assert not runtime.start_live_power(hass)
+        assert hass.states.get(readings["battery_charge_pct"]).state == "70"
+        assert unexpected == []
+    finally:
+        assert await hass.config_entries.async_unload(config_entry.entry_id)
 
 
 @pytest.mark.session_history_real

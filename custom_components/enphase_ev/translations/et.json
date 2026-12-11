@@ -1,4 +1,21 @@
 {
+  "common": {
+    "live_power_card_charging": "Laadimine",
+    "live_power_card_connecting": "Ühendamine",
+    "live_power_card_discharging": "Tühjenemine",
+    "live_power_card_exporting": "Võrku andmine",
+    "live_power_card_importing": "Võrgust võtmine",
+    "live_power_card_live_status": "Reaalajas",
+    "live_power_card_mqtt_sample": "MQTT-näidud",
+    "live_power_card_polling": "Korrapärane päring",
+    "live_power_card_select_switch": "Vali kaardi seadetes Enphase lüliti „{switch_name}“.",
+    "live_power_card_start": "Käivita võimsuse reaalajavaade",
+    "live_power_card_stop": "Peata võimsuse reaalajavaade",
+    "live_power_card_time_left": "Jäänud {duration}",
+    "live_power_card_toggle_failed": "Home Assistant ei saanud võimsuse reaalajavaadet muuta.",
+    "live_power_card_unavailable": "Võimsuse reaalajavaade pole saadaval",
+    "live_power_card_updated_at": "Uuendatud kell {time}"
+  },
   "config": {
     "step": {
       "user": {
@@ -109,6 +126,9 @@
     },
     "grid_envoy_serial_missing": {
       "message": "Selle asukoha Envoy seerianumbrit ei saa määrata."
+    },
+    "live_status_site_unavailable": {
+      "message": "Valitud Enphase’i paigaldis pole saadaval. Vali laaditud paigaldis."
     },
     "grid_site_required": {
       "message": "Valige täpselt üks Enphase'i asukoht."
@@ -598,6 +618,7 @@
           "api_timeout": "API aegumine (s)",
           "session_history_interval": "Seansi ajaloo intervall (min)",
           "degraded_service_repair_issues": "Luba halvenenud teenuste parandused",
+          "mqtt_readings_enabled": "Luba MQTT näidud",
           "use_15_minute_power_average": "Kasuta 15 minuti keskmist võimsust"
         },
         "data_description": {
@@ -607,6 +628,7 @@
           "api_timeout": "Sekundid enne API-päringute aegumist. Vaikimisi: 15 s.",
           "session_history_interval": "Minutid, mida oodata pilve seansiajaloo päringute vahel. Vaikimisi: 10 min.",
           "degraded_service_repair_issues": "Loob Repairsi probleemid, kui valikulised Enphase teenused on halvenenud. Vaikimisi: Keelatud.",
+          "mqtt_readings_enabled": "Kuvab võimsuse ja aku laetuse ühe MQTT näidu põhjal aktiivse päringuintervalli järgi. Pilveandmed on varuallikaks ning annavad energia koondnäidud ja juhtimisandmed.",
           "use_15_minute_power_average": "Keskmistab tootmise, võrgu, aku ja tarbimise võimsuse 15 minuti jooksul, et vähendada tippe. Näidud reageerivad aeglasemalt. Vaikimisi: keelatud."
         }
       },
@@ -962,6 +984,14 @@
     }
   },
   "selector": {
+    "live_status_trial_mode": {
+      "options": {
+        "capture": "Kirjutamiseta salvestus",
+        "display": "Kuva reaalajanäidud",
+        "status": "Proovi olek",
+        "stop": "Lõpeta proov"
+      }
+    },
     "grid_profile_list_mode": {
       "options": {
         "commonly_used": "Tavaliselt kasutatavad",
@@ -2659,6 +2689,9 @@
       }
     },
     "switch": {
+      "live_power": {
+        "name": "Võimsus reaalajas"
+      },
       "charging": {
         "name": "Laadimine"
       },
@@ -3271,6 +3304,24 @@
         "device_id": {
           "name": "Laadijad",
           "description": "Valikuline laadija valik sihipäraseks sünkroonimiseks."
+        }
+      }
+    },
+    "live_status_trial": {
+      "name": "Reaalajaandmete proov",
+      "description": "Salvesta ühe minuti reaalajanäidud või kuva need viies olemasolevas võimsuse ja laetuse anduris.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Enphase konfiguratsiooni sisestus",
+          "description": "Vali prooviks kasutatav Enphase’i paigaldis."
+        },
+        "confirm_display": {
+          "name": "Kinnita kuvamisproov",
+          "description": "Kinnita, et kontrollisid selle lüüsi aku laadimist ja võrguimporti sõltumatute näitude alusel ning et ükski aktiivne juhtimine ei kasuta viit andurit."
+        },
+        "mode": {
+          "name": "Proovirežiim",
+          "description": "Vali salvestamiseks “Kirjutamiseta salvestus”, andurite uuendamiseks “Kuva reaalajanäidud”, perioodilise päringu taastamiseks “Lõpeta proov” või näitude lugemiseks “Proovi olek”."
         }
       }
     },

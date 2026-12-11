@@ -42,6 +42,18 @@ installer snapshot, write availability, and readback timestamps arrive on an
 independent poll. These subscriptions update the affected entities without a
 site-wide coordinator revision for each poll.
 
+On-demand Live Power and the optional scheduled MQTT readings override the
+display for five existing entities. The entry runtime publishes one immutable
+frame to those entities. Grid Mode also displays a usable relay from that frame
+during on-demand Live Power and when scheduled MQTT readings are enabled. This
+path stays outside the integration snapshot. Confirmation of grid commands
+continues through the dedicated readback.
+
+Charger power publications use their own per-charger timestamps and expiry.
+The Live Power runtime sends those readings to the existing charger Power
+entities while the coordinator continues to own charging state and the
+energy-based estimate used for fallback and restore.
+
 Coordinator-owned one-time preparation runs in `_async_setup`. Config-entry
 setup calls public bootstrap, warmup, cancellation, timing, and milestone APIs;
 it does not manipulate coordinator lifecycle flags.

@@ -17,6 +17,7 @@ from homeassistant.exceptions import ServiceValidationError
 
 if TYPE_CHECKING:
     from .coordinator import EnphaseCoordinator
+    from .runtime_data import EnphaseRuntimeData
 
 
 @dataclass(slots=True)
@@ -199,14 +200,16 @@ class ServiceRouter:
             return fallback_candidates[0]
         return None
 
-    def _get_coordinator_for_entry_id(self, entry_id: str) -> EnphaseCoordinator | None:
+    def runtime_for_entry_id(self, entry_id: str) -> EnphaseRuntimeData | None:
+        """Look up an exact loaded Enphase entry."""
         for entry in self.hass.config_entries.async_entries(DOMAIN):
-            if entry.entry_id != entry_id:
-                continue
-            runtime_data = loaded_runtime_data(entry)
-            if runtime_data is not None:
-                return runtime_data.coordinator
+            if entry.entry_id == entry_id:
+                return loaded_runtime_data(entry)
         return None
+
+    def _get_coordinator_for_entry_id(self, entry_id: str) -> EnphaseCoordinator | None:
+        runtime_data = self.runtime_for_entry_id(entry_id)
+        return runtime_data.coordinator if runtime_data is not None else None
 
     def _resolve_target(
         self, call: ServiceCall, *, primary_entities_only: bool = True

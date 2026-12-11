@@ -64,6 +64,7 @@ from .const import (
     OPT_FAST_POLL_INTERVAL,
     OPT_FAST_WHILE_STREAMING,
     OPT_USE_15_MINUTE_POWER_AVERAGE,
+    OPT_MQTT_READINGS_ENABLED,
     OPT_GRID_PROFILE_CONTROLS_ENABLED,
     OPT_MICROINVERTER_LIFETIME_ENERGY_ENABLED,
     OPT_MICROINVERTER_POWER_ENABLED,
@@ -456,6 +457,10 @@ class OptionsFlowHandler(config_entries.OptionsFlow):  # type: ignore[misc]
                 default=self._entry.options.get(OPT_USE_15_MINUTE_POWER_AVERAGE, False),
             ): bool,
             probatio.Optional(
+                OPT_MQTT_READINGS_ENABLED,
+                default=self._entry.options.get(OPT_MQTT_READINGS_ENABLED, False),
+            ): bool,
+            probatio.Optional(
                 OPT_API_TIMEOUT,
                 default=self._entry.options.get(OPT_API_TIMEOUT, DEFAULT_API_TIMEOUT),
             ): selector(
@@ -697,6 +702,19 @@ class OptionsFlowHandler(config_entries.OptionsFlow):  # type: ignore[misc]
             "current_mode": self._grid_mode_label(current_mode),
             "target_mode": self._grid_mode_label(self._grid_mode_target),
         }
+
+    async def _async_grid_mode_before_toggle(self, coordinator: Any) -> str:
+        battery = coordinator.battery_runtime
+        if battery.grid_mode_requires_fresh_readback:
+            # Shared display readings can defer the relay read used by controls.
+            may_read = coordinator.endpoint_family_can_refresh_readback(
+                "grid_mode_status"
+            )
+            if not may_read or not await battery.async_refresh_grid_mode_status(
+                force=True
+            ):
+                return ""
+        return str(getattr(coordinator, "grid_mode", "") or "").lower()
 
     @staticmethod
     def _grid_mode_error(err: ServiceValidationError) -> str:
@@ -1252,10 +1270,9 @@ class OptionsFlowHandler(config_entries.OptionsFlow):  # type: ignore[misc]
                 )
         else:
             target = str(user_input.get(CONF_GRID_MODE, "")).strip().lower()
-            current = str(getattr(coordinator, "grid_mode", "") or "").lower()
             if target not in {"on_grid", "off_grid"}:
                 errors[CONF_GRID_MODE] = "grid_mode_invalid"
-            elif target == current:
+            elif target == await self._async_grid_mode_before_toggle(coordinator):
                 errors[CONF_GRID_MODE] = "grid_mode_already_active"
             else:
                 self._grid_mode_target = target

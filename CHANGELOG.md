@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+### ✨ New features
+
+- Add **Live Power** and an optional bundled dashboard card for metered battery sites. A session updates the five existing site power and charge sensors from one frame and ends automatically. The default-off **Enable MQTT Readings** option reads one shared MQTT snapshot at the active polling interval between live sessions, with cloud fallback. Grid Mode uses the shared relay state when available during both live sessions and scheduled MQTT readings.
+- Show PowerMatch and battery microinverter counts from the shared MQTT frame on the Live Power card, alongside the existing system profile, grid mode, and vehicle connection states.
+- Use IQ EV Charger MQTT charging watts for the existing Power sensor and Live Power card when available, with the energy-based estimate as fallback.
+
 ## v5.7.3 - 2026-12-05
 
 ### 🚧 Breaking changes
