@@ -699,7 +699,7 @@ def test_current_tariff_rate_sensor_spec_prefers_timed_period_over_fallback() ->
 
 
 def _seasonal_tou_with_season_off_peak(
-    *, days: range = range(1, 8)
+    *, days: range = range(1, 8), branch: str = "purchase"
 ) -> dict[str, object]:
     """A two-season TOU tariff where each season also carries ``offPeak``.
 
@@ -755,7 +755,7 @@ def _seasonal_tou_with_season_off_peak(
 
     return {
         "currency": "$",
-        "purchase": {
+        branch: {
             "typeKind": "seasonal",
             "typeId": "tou",
             "source": "manual",
@@ -886,7 +886,7 @@ def test_current_tariff_rate_sensor_spec_shadows_fallback_for_unscoped_day_group
 
     assert off_peak is not None
     assert (off_peak["name"], off_peak["state"]) == ("Off-Peak", 0.18)
-    assert off_peak["rate_origin"] == "day_group_period"
+    assert off_peak["attributes"]["tariff_locator"]["kind"] == "period"
     assert peak is not None
     assert (peak["name"], peak["state"]) == ("Peak", 0.31)
 
@@ -3445,6 +3445,45 @@ def test_current_import_rate_sensor_exposes_energy_price_state(
     assert sensor.native_value is None
     assert sensor.native_unit_of_measurement is None
     assert sensor.extra_state_attributes == {}
+
+
+@pytest.mark.parametrize(
+    ("is_import", "branch", "rate_attr"),
+    [
+        (True, "purchase", "tariff_import_rate"),
+        (False, "buyback", "tariff_export_rate"),
+    ],
+)
+def test_current_rate_sensor_prefers_season_day_group_period(
+    hass,
+    coordinator_factory,
+    monkeypatch,
+    is_import: bool,
+    branch: str,
+    rate_attr: str,
+) -> None:
+    coord = coordinator_factory()
+    monkeypatch.setattr(coord, "_site_timezone_name", lambda: "America/Los_Angeles")
+    now = datetime(2026, 12, 11, 4, 13, tzinfo=timezone.utc)
+    monkeypatch.setattr(
+        sensor_mod.dt_util,
+        "now",
+        lambda tz=None: now.astimezone(tz) if tz is not None else now,
+    )
+    setattr(
+        coord,
+        rate_attr,
+        parse_tariff_rate(_seasonal_tou_with_season_off_peak(branch=branch), branch),
+    )
+    sensor = EnphaseCurrentTariffRateSensor(coord, is_import=is_import)
+    sensor.hass = hass
+
+    assert sensor.available is True
+    assert sensor.native_value == 0.41099
+    attrs = sensor.extra_state_attributes
+    assert attrs["active_rate_name"] == "Peak"
+    assert attrs["tariff_locator"]["branch"] == branch
+    assert attrs["tariff_locator"]["kind"] == "period"
 
 
 def test_current_rate_sensor_uses_home_assistant_timezone_fallback(

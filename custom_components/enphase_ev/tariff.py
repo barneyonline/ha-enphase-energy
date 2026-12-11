@@ -11,7 +11,7 @@ import logging
 import math
 import re
 from time import monotonic
-from typing import TYPE_CHECKING, NoReturn
+from typing import TYPE_CHECKING, Literal, NoReturn
 
 import aiohttp
 from homeassistant.exceptions import ServiceValidationError
@@ -516,21 +516,18 @@ def _without_shadowed_season_fallbacks(
     Enphase stores a season's off-peak rate both as the season ``offPeak`` value
     and as an untimed off-peak period inside the season's day group. The
     season-level value only applies when no day-group period of the same season
-    entry covers the moment. Rates are classified by where they came from in the
-    payload and seasons are matched by position, since day-group IDs, day lists,
-    season IDs and month bounds are all optional.
+    entry covers the moment. Day-group periods carry the positions of their
+    season and day group even when the payload omits IDs or day lists.
     """
 
     day_group_seasons = {
-        spec.get("season_index")
-        for spec in matches
-        if spec.get("rate_origin") == "day_group_period"
+        spec["season_index"] for spec in matches if spec["day_index"] is not None
     }
     return [
         spec
         for spec in matches
-        if spec.get("rate_origin") != "season_off_peak"
-        or spec.get("season_index") not in day_group_seasons
+        if not spec["is_season_fallback"]
+        or spec["season_index"] not in day_group_seasons
     ]
 
 
@@ -655,6 +652,9 @@ def tariff_rate_sensor_specs(
         return ()
     specs: list[dict[str, object]] = []
     used_keys: set[str] = set()
+    branch_key = (
+        snapshot.branch_key if snapshot.branch_key in {"purchase", "buyback"} else None
+    )
 
     def _append_spec(
         base_key: str,
@@ -662,9 +662,11 @@ def tariff_rate_sensor_specs(
         state: float,
         attrs: dict[str, object],
         *,
+        kind: Literal["off_peak", "period", "tier"],
         season_index: int,
-        rate_origin: str,
         day_index: int | None = None,
+        period_index: int | None = None,
+        tier_index: int | None = None,
     ) -> None:
         key = base_key
         index = 2
@@ -672,16 +674,31 @@ def tariff_rate_sensor_specs(
             key = f"{base_key}_{index}"
             index += 1
         used_keys.add(key)
+        attributes = {attr: value for attr, value in attrs.items() if value is not None}
+        if branch_key is not None:
+            attributes["tariff_locator"] = TariffRateLocator(
+                branch=branch_key,
+                kind=kind,
+                season_index=season_index,
+                season_id=_clean_text(attrs.get("season_id")),
+                day_index=day_index,
+                day_group_id=_clean_text(attrs.get("day_group_id")),
+                period_index=period_index,
+                period_id=_clean_text(attrs.get("period_id")),
+                period_type=_clean_text(attrs.get("period_type")),
+                tier_index=tier_index,
+                tier_id=_clean_text(attrs.get("tier_id")),
+            ).as_dict()
         specs.append(
             {
                 "key": key,
                 "name": name,
                 "state": state,
                 "unit": _rate_unit(snapshot.currency),
-                "attributes": attrs,
+                "attributes": attributes,
                 "season_index": season_index,
-                "rate_origin": rate_origin,
                 "day_index": day_index,
+                "is_season_fallback": kind == "off_peak",
             }
         )
 
@@ -692,9 +709,6 @@ def tariff_rate_sensor_specs(
         "currency": snapshot.currency,
         "export_plan": snapshot.export_plan,
     }
-    branch_key = (
-        snapshot.branch_key if snapshot.branch_key in {"purchase", "buyback"} else None
-    )
     for season_index, season in enumerate(snapshot.seasons, start=1):
         season_attrs = {
             **base_attrs,
@@ -711,13 +725,6 @@ def tariff_rate_sensor_specs(
                     season.get("off_peak"), snapshot.currency
                 ),
             }
-            if branch_key is not None:
-                attrs["tariff_locator"] = TariffRateLocator(
-                    branch=branch_key,
-                    kind="off_peak",
-                    season_index=season_index,
-                    season_id=_clean_text(season.get("id")),
-                ).as_dict()
             _append_spec(
                 "_".join(
                     (
@@ -727,9 +734,9 @@ def tariff_rate_sensor_specs(
                 ),
                 "Off-Peak",
                 off_peak_state,
-                {attr: value for attr, value in attrs.items() if value is not None},
+                attrs,
+                kind="off_peak",
                 season_index=season_index,
-                rate_origin="season_off_peak",
             )
         day_groups = season.get("days")
         if not isinstance(day_groups, list):
@@ -773,26 +780,15 @@ def tariff_rate_sensor_specs(
                         period.get("rate"), snapshot.currency
                     ),
                 }
-                if branch_key is not None:
-                    attrs["tariff_locator"] = TariffRateLocator(
-                        branch=branch_key,
-                        kind="period",
-                        season_index=season_index,
-                        season_id=_clean_text(season.get("id")),
-                        day_index=day_index,
-                        day_group_id=_clean_text(day_group.get("id")),
-                        period_index=period_index,
-                        period_id=period_id,
-                        period_type=period_type,
-                    ).as_dict()
                 _append_spec(
                     key,
                     name,
                     state,
-                    {attr: value for attr, value in attrs.items() if value is not None},
+                    attrs,
+                    kind="period",
                     season_index=season_index,
-                    rate_origin="day_group_period",
                     day_index=day_index,
+                    period_index=period_index,
                 )
         tiers = season.get("tiers")
         if not isinstance(tiers, list):
@@ -820,22 +816,14 @@ def tariff_rate_sensor_specs(
                 "rate": tier.get("rate"),
                 "formatted_rate": _format_rate(tier.get("rate"), snapshot.currency),
             }
-            if branch_key is not None:
-                attrs["tariff_locator"] = TariffRateLocator(
-                    branch=branch_key,
-                    kind="tier",
-                    season_index=season_index,
-                    season_id=_clean_text(season.get("id")),
-                    tier_index=tier_index,
-                    tier_id=tier_id,
-                ).as_dict()
             _append_spec(
                 key,
                 name,
                 state,
-                {attr: value for attr, value in attrs.items() if value is not None},
+                attrs,
+                kind="tier",
                 season_index=season_index,
-                rate_origin="tier",
+                tier_index=tier_index,
             )
     return tuple(specs)
 
