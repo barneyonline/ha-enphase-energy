@@ -1,4 +1,21 @@
 {
+  "common": {
+    "live_power_card_charging": "Töltés",
+    "live_power_card_connecting": "Kapcsolódás",
+    "live_power_card_discharging": "Kisütés",
+    "live_power_card_exporting": "Betáplálás a hálózatba",
+    "live_power_card_importing": "Vételezés a hálózatból",
+    "live_power_card_live_status": "Élő",
+    "live_power_card_mqtt_sample": "MQTT-mérések",
+    "live_power_card_polling": "Időszakos lekérdezés",
+    "live_power_card_select_switch": "Válaszd ki az Enphase „{switch_name}” kapcsolóját a kártya beállításaiban.",
+    "live_power_card_start": "Élő teljesítmény indítása",
+    "live_power_card_stop": "Élő teljesítmény leállítása",
+    "live_power_card_time_left": "Hátralévő idő: {duration}",
+    "live_power_card_toggle_failed": "A Home Assistant nem tudta módosítani az élő teljesítmény munkamenetét.",
+    "live_power_card_unavailable": "Az élő teljesítmény nem érhető el",
+    "live_power_card_updated_at": "Frissítve ekkor: {time}"
+  },
   "config": {
     "step": {
       "user": {
@@ -109,6 +126,9 @@
     },
     "grid_envoy_serial_missing": {
       "message": "Nem állapítható meg az Envoy sorozatszáma ehhez a helyszínhez."
+    },
+    "live_status_site_unavailable": {
+      "message": "A kiválasztott Enphase-rendszer nem érhető el. Válasszon egy betöltött rendszert."
     },
     "grid_site_required": {
       "message": "Válasszon ki pontosan egy Enphase helyszínt."
@@ -598,6 +618,7 @@
           "api_timeout": "API-időtúllépés (s)",
           "session_history_interval": "Munkamenet előzmény intervallum (min)",
           "degraded_service_repair_issues": "Csökkent működésű szolgáltatások javításainak engedélyezése",
+          "mqtt_readings_enabled": "MQTT-mérések engedélyezése",
           "use_15_minute_power_average": "15 perces átlagteljesítmény használata"
         },
         "data_description": {
@@ -607,6 +628,7 @@
           "api_timeout": "Ennyi másodperc után jár le az API-kérések időkorlátja. Alapértelmezés: 15 s.",
           "session_history_interval": "Várakozási percek a felhő munkamenet-előzmények lekérései között. Alapértelmezés: 10 min.",
           "degraded_service_repair_issues": "Repairs-problémákat hoz létre, amikor az opcionális Enphase-szolgáltatások csökkent működésűek. Alapértelmezés: Kikapcsolva.",
+          "mqtt_readings_enabled": "Az aktív lekérdezési időközönként egy MQTT-minta alapján jeleníti meg a teljesítményt és az akkumulátor töltöttségét. A felhőadatok tartalékként, valamint az energiaösszesítéshez és a vezérléshez szolgálnak.",
           "use_15_minute_power_average": "A termelés, a hálózat, az akkumulátor és a fogyasztás teljesítményét 15 percre átlagolja a kiugrások csökkentéséhez. Az értékek lassabban követik a változásokat. Alapértelmezés: kikapcsolva."
         }
       },
@@ -962,6 +984,14 @@
     }
   },
   "selector": {
+    "live_status_trial_mode": {
+      "options": {
+        "capture": "Csak olvasási rögzítés",
+        "display": "Élő értékek megjelenítése",
+        "status": "Próba állapota",
+        "stop": "Próba leállítása"
+      }
+    },
     "grid_profile_list_mode": {
       "options": {
         "commonly_used": "Gyakran használt",
@@ -2659,6 +2689,9 @@
       }
     },
     "switch": {
+      "live_power": {
+        "name": "Valós idejű teljesítmény"
+      },
       "charging": {
         "name": "Töltés"
       },
@@ -3271,6 +3304,24 @@
         "device_id": {
           "name": "Töltők",
           "description": "Opcionális töltőválasztás célzott szinkronizáláshoz."
+        }
+      }
+    },
+    "live_status_trial": {
+      "name": "Élő állapot kipróbálása",
+      "description": "Rögzítsen egy percnyi élő adatot, vagy jelenítse meg az értékeket az öt meglévő teljesítmény- és töltöttségérzékelőn.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Enphase konfigurációs bejegyzés",
+          "description": "Válassza ki a kipróbáláshoz használt Enphase-rendszert."
+        },
+        "confirm_display": {
+          "name": "Megjelenítési próba megerősítése",
+          "description": "Erősítse meg, hogy ennél az átjárónál független jelzés alapján ellenőrizte az akkumulátortöltést és a hálózati vételezést, és hogy az öt érzékelőt nem használja aktív vezérlés."
+        },
+        "mode": {
+          "name": "Próbamód",
+          "description": "A rögzítéshez válassza a “Csak olvasási rögzítés”, az érzékelők frissítéséhez a “Élő értékek megjelenítése”, az időszakos lekérdezéshez való visszatéréshez a “Próba leállítása”, az értékek lekéréséhez pedig a “Próba állapota” módot."
         }
       }
     },

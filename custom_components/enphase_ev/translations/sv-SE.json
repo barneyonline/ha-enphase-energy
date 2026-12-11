@@ -1,4 +1,21 @@
 {
+  "common": {
+    "live_power_card_charging": "Laddar",
+    "live_power_card_connecting": "Ansluter",
+    "live_power_card_discharging": "Laddar ur",
+    "live_power_card_exporting": "Matar ut till elnätet",
+    "live_power_card_importing": "Tar från elnätet",
+    "live_power_card_live_status": "I realtid",
+    "live_power_card_mqtt_sample": "MQTT-mätvärden",
+    "live_power_card_polling": "Regelbunden avläsning",
+    "live_power_card_select_switch": "Välj Enphase-brytaren ”{switch_name}” i kortets inställningar.",
+    "live_power_card_start": "Starta realtidsvisning",
+    "live_power_card_stop": "Stoppa realtidsvisning",
+    "live_power_card_time_left": "{duration} kvar",
+    "live_power_card_toggle_failed": "Home Assistant kunde inte ändra sessionen för realtidseffekt.",
+    "live_power_card_unavailable": "Realtidseffekt är inte tillgänglig",
+    "live_power_card_updated_at": "Uppdaterad kl. {time}"
+  },
   "config": {
     "step": {
       "user": {
@@ -109,6 +126,9 @@
     },
     "grid_envoy_serial_missing": {
       "message": "Det gick inte att fastställa Envoy-serienumret för den här anläggningen."
+    },
+    "live_status_site_unavailable": {
+      "message": "Den valda Enphase-anläggningen är inte tillgänglig. Välj en inläst anläggning."
     },
     "grid_site_required": {
       "message": "Välj exakt en Enphase-anläggning."
@@ -598,6 +618,7 @@
           "api_timeout": "API-timeout (s)",
           "session_history_interval": "Sessionshistorikintervall (min)",
           "degraded_service_repair_issues": "Aktivera reparationer för degraderade tjänster",
+          "mqtt_readings_enabled": "Aktivera MQTT-avläsningar",
           "use_15_minute_power_average": "Använd 15 minuters medeleffekt"
         },
         "data_description": {
@@ -607,6 +628,7 @@
           "api_timeout": "Sekunder innan API-begäranden får timeout. Standard: 15 s.",
           "session_history_interval": "Minuter att vänta mellan hämtningar av moln-sessionshistorik. Standard: 10 min.",
           "degraded_service_repair_issues": "Skapar Repairs-problem när valfria Enphase-tjänster är degraderade. Standard: Inaktiverat.",
+          "mqtt_readings_enabled": "Använder en MQTT-avläsning per aktivt avläsningsintervall för att visa effekt och batteriets laddningsnivå. Molndata används som reserv och för energitotaler och styrning.",
           "use_15_minute_power_average": "Beräkna medelvärdet av produktions-, nät-, batteri- och förbrukningseffekt över 15 minuter för att minska toppar. Värdena reagerar långsammare. Standard: Inaktiverat."
         }
       },
@@ -962,6 +984,14 @@
     }
   },
   "selector": {
+    "live_status_trial_mode": {
+      "options": {
+        "capture": "Skrivskyddad registrering",
+        "display": "Visa livevärden",
+        "status": "Provets tillstånd",
+        "stop": "Stoppa provet"
+      }
+    },
     "grid_profile_list_mode": {
       "options": {
         "commonly_used": "Vanligt använda",
@@ -2659,6 +2689,9 @@
       }
     },
     "switch": {
+      "live_power": {
+        "name": "Effekt i realtid"
+      },
       "charging": {
         "name": "Laddar"
       },
@@ -3271,6 +3304,24 @@
         "device_id": {
           "name": "Laddare",
           "description": "Valfritt laddarval för en riktad synk."
+        }
+      }
+    },
+    "live_status_trial": {
+      "name": "Prov med livedata",
+      "description": "Registrera en minuts livevärden eller visa dem i de fem befintliga sensorerna för effekt och laddningsnivå.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Enphase config-post",
+          "description": "Välj den Enphase-anläggning som ska användas i provet."
+        },
+        "confirm_display": {
+          "name": "Bekräfta visningsprovet",
+          "description": "Bekräfta att du har kontrollerat batteriladdning och import från nätet mot oberoende uppgifter för den här gatewayen och att ingen aktiv styrning använder de fem sensorerna."
+        },
+        "mode": {
+          "name": "Provläge",
+          "description": "Välj “Skrivskyddad registrering” för att registrera, “Visa livevärden” för att uppdatera sensorerna, “Stoppa provet” för att återgå till periodiska avläsningar eller “Provets tillstånd” för att hämta mätvärdena."
         }
       }
     },

@@ -7,8 +7,9 @@ import importlib
 import inspect
 import logging
 import time as _time
-from contextlib import ExitStack
 from collections.abc import Callable
+from contextlib import ExitStack, nullcontext
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Coroutine, cast
 from weakref import ReferenceType, ref
 
@@ -42,6 +43,7 @@ from .const import (
     OPT_GRID_PROFILE_CONTROLS_ENABLED,
     OPT_MICROINVERTER_LIFETIME_ENERGY_ENABLED,
     OPT_MICROINVERTER_POWER_ENABLED,
+    OPT_MQTT_READINGS_ENABLED,
     OPT_WEATHER_ENABLED,
     OPT_VPP_EVENTS_ENABLED,
     OPT_USE_15_MINUTE_POWER_AVERAGE,
@@ -128,6 +130,7 @@ _RUNTIME_HANDOFF_KEY = f"{DOMAIN}_runtime_handoffs"
 _RELOAD_REQUIRED_OPTION_KEYS = frozenset(
     {
         OPT_USE_15_MINUTE_POWER_AVERAGE,
+        OPT_MQTT_READINGS_ENABLED,
         OPT_DESCRIPTIVE_ACTIVITY_ENTRIES,
         OPT_DIRECTIONAL_BATTERY_ENERGY_ENABLED,
         OPT_DIRECTIONAL_BATTERY_POWER_ENABLED,
@@ -359,6 +362,7 @@ async def _async_update_listener_locked(
             ):
                 changed_reload_options.discard(OPT_DESCRIPTIVE_ACTIVITY_ENTRIES)
             for key, default in (
+                (OPT_MQTT_READINGS_ENABLED, False),
                 (
                     OPT_DIRECTIONAL_BATTERY_ENERGY_ENABLED,
                     DEFAULT_DIRECTIONAL_BATTERY_ENERGY_ENABLED,
@@ -429,6 +433,18 @@ async def async_setup(hass: HomeAssistant, _config: dict[str, Any]) -> bool:
     """Set up the integration domain and register services."""
 
     async_setup_services(hass, supports_response=SupportsResponse)
+    if (http := getattr(hass, "http", None)) is not None:
+        from homeassistant.components.http import StaticPathConfig
+
+        await http.async_register_static_paths(
+            [
+                StaticPathConfig(
+                    "/enphase_energy/live-power-card.js",
+                    str(Path(__file__).with_name("frontend") / "live-power-card.js"),
+                    cache_headers=False,
+                )
+            ]
+        )
     return True
 
 
@@ -727,6 +743,9 @@ async def _async_setup_entry_impl(
     add_topology_listener = getattr(coord, "async_add_topology_listener", None)
     if callable(add_topology_listener):
         entry.async_on_unload(add_topology_listener(_sync_registry_on_update))
+        entry.async_on_unload(
+            add_topology_listener(entry.runtime_data.sync_live_status_gateway)
+        )
 
     def _sync_registry_on_state() -> None:
         _sync_registry_on_update(
@@ -741,6 +760,9 @@ async def _async_setup_entry_impl(
         )
         entry.async_on_unload(
             add_state_listener(evse_schedule_editor.sync_from_coordinator)
+        )
+        entry.async_on_unload(
+            add_state_listener(entry.runtime_data.sync_live_status_gateway)
         )
 
     schedule_sync = getattr(coord, "schedule_sync", None)
@@ -759,6 +781,14 @@ async def _async_setup_entry_impl(
 
     platform_started = _time.monotonic()
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    if entry.options.get(OPT_MQTT_READINGS_ENABLED, False):
+        live_status = entry.runtime_data.live_status
+        live_status.start_sampling(
+            hass,
+            coord.inventory_view.primary_gateway_serial,
+            entry.runtime_data.read_live_power_sample,
+            interval=coord.update_interval,
+        )
     _record_phase("platform_forward_s", platform_started)
     mark_setup_milestone = getattr(coord, "mark_setup_milestone", None)
     if callable(mark_setup_milestone):
@@ -891,6 +921,8 @@ async def _async_release_runtime(
     cleanup_steps = (
         getattr(coord, "mark_runtime_stopped", None),
         getattr(runtime_data.activity_publisher, "stop", None),
+        runtime_data.live_status.async_stop_sampling,
+        runtime_data.live_status.async_stop,
         runtime_data.async_stop_weather,
         getattr(getattr(coord, "schedule_sync", None), "async_stop", None),
         prepare_handoff if preserve_for_reload else None,
@@ -1002,7 +1034,13 @@ async def _async_unload_platforms_and_runtime(
     owner: ReferenceType[asyncio.Task[Any]],
 ) -> bool:
     started = _time.monotonic()
-    await hass.config_entries.async_unload_platforms_or_raise(entry, PLATFORMS)
+    trial_unload = (
+        runtime_data.live_status.defer_removal_fallback()
+        if runtime_data is not None
+        else nullcontext()
+    )
+    with trial_unload:
+        await hass.config_entries.async_unload_platforms_or_raise(entry, PLATFORMS)
     if runtime_data is None:
         entry.runtime_data = None
         return True

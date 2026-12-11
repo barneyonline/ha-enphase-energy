@@ -13,6 +13,9 @@ from custom_components.enphase_ev.const import AUTH_APP_SETTING, GREEN_BATTERY_S
 from custom_components.enphase_ev.evse_runtime import ChargeModeStartPreferences
 from tests.components.enphase_ev.test_api_client_methods import _make_cre
 
+from .random_ids import RANDOM_SERIAL
+from .test_live_status import _authorizer, _group, _meters, _WebSocket
+
 
 def test_session_enrichment_without_history_manager(coordinator_factory, monkeypatch):
     coord = coordinator_factory()
@@ -141,6 +144,92 @@ def test_actual_charging_keeps_streaming_until_all_targets_match(coordinator_fac
     coord.evse_runtime.record_actual_charging("one", True)
     assert coord._streaming_targets == {"two": False}
     assert coord._streaming is True
+
+
+@pytest.mark.parametrize("charger_granted", [True, False])
+async def test_command_confirmation_preserves_the_charger_monitoring_window(
+    coordinator_factory, charger_granted
+):
+    coord = coordinator_factory()
+    client = coord.client
+    authorizer = _authorizer()
+    site_topic = authorizer["live_stream_topic"]
+    charger_topic = f"v1/evse/prod/live-stream/{RANDOM_SERIAL}"
+    client.site_livestream_authorizer = AsyncMock(return_value=authorizer)
+    activating = asyncio.Event()
+    finish_activation = asyncio.Event()
+
+    async def start_live_stream(*, allow_reauth=True):
+        if not allow_reauth:
+            activating.set()
+            await finish_activation.wait()
+        return {
+            "data": {"liveStreamTopicList": [charger_topic], "liveStreamDuration": 900}
+        }
+
+    client.start_live_stream = start_live_stream
+    client._json = AsyncMock(return_value={"status": "accepted"})
+    socket = _WebSocket(
+        b"\x20\x02\x00\x00",
+        b"\x90\x03\x00\x01\x00",
+        b"\x90\x03\x00\x02" + (b"\x00" if charger_granted else b"\x80"),
+        client._mqtt_packet(
+            0x30, client._mqtt_string(site_topic) + _group(3, _meters())
+        ),
+        asyncio.Event,
+    )
+    client._s.ws_connect = Mock(return_value=socket)
+    ready = asyncio.Event()
+    stream = asyncio.create_task(
+        client.stream_live_power(
+            RANDOM_SERIAL,
+            lambda _reading: ready.set(),
+            Mock(),
+            Mock(),
+            charger_serials=(RANDOM_SERIAL,),
+            receive_charger=Mock(),
+        )
+    )
+
+    async def confirm_command():
+        await coord.async_start_streaming(serial=RANDOM_SERIAL, expected_state=True)
+        coord.evse_runtime.record_actual_charging(RANDOM_SERIAL, True)
+        stop = coord._streaming_stop_task
+        assert stop is not None
+        await stop
+
+    try:
+        await asyncio.wait_for(activating.wait(), 1)
+        await confirm_command()
+        client._json.assert_not_awaited()
+        assert not coord._streaming
+        assert not coord._streaming_targets
+
+        finish_activation.set()
+        await asyncio.wait_for(ready.wait(), 1)
+        await confirm_command()
+        if charger_granted:
+            client._json.assert_not_awaited()
+            assert client._live_status_sessions.charger_topic_lease[1] == {
+                charger_topic: RANDOM_SERIAL
+            }
+        else:
+            client._json.assert_awaited_once()
+            assert client._live_status_sessions.charger_topic_lease == (0.0, {})
+
+        await coord.async_stop_streaming(manual=True)
+        assert client._json.await_count == (1 if charger_granted else 2)
+        assert client._json.await_args.args[1].endswith("/stop_live_stream")
+        assert client._live_status_sessions.charger_topic_lease == (0.0, {})
+        assert not socket.closed
+    finally:
+        stream.cancel()
+        await asyncio.gather(stream, return_exceptions=True)
+
+    assert socket.closed
+    client._json.reset_mock()
+    await confirm_command()
+    assert client._json.await_args.args[1].endswith("/stop_live_stream")
 
 
 def test_slow_interval_without_coordinator_interval_uses_default(coordinator_factory):

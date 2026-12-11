@@ -811,6 +811,28 @@ validate_schedule:
             text:
               multiline: false
 
+live_status_trial:
+  fields:
+    config_entry_id:
+      required: true
+      selector:
+        config_entry:
+          integration: enphase_ev
+    mode:
+      default: capture
+      selector:
+        select:
+          translation_key: live_status_trial_mode
+          options:
+            - capture
+            - display
+            - stop
+            - status
+    confirm_display:
+      default: false
+      selector:
+        boolean:
+
 request_grid_toggle_otp:
   fields:
     config_entry_id:

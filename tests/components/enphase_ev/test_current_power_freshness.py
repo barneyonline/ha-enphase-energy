@@ -55,6 +55,7 @@ async def test_runtime_uses_only_public_host_services(monkeypatch):
     host = SimpleNamespace(
         site_id="site-test",
         client=SimpleNamespace(latest_power=AsyncMock(return_value={"value": 42})),
+        mqtt_power_readings_available=False,
         endpoint_family_should_run=Mock(return_value=True),
         note_endpoint_family_success=Mock(),
         note_endpoint_family_failure=Mock(return_value=True),

@@ -9,6 +9,7 @@ from zoneinfo import ZoneInfo
 
 import aiohttp
 import pytest
+from freezegun import freeze_time
 from homeassistant.exceptions import ServiceValidationError
 
 from pytest_homeassistant.common import MockConfigEntry
@@ -5507,6 +5508,7 @@ async def test_startup_warmup_runner_and_task_edge_paths(
 
 
 @pytest.mark.asyncio
+@freeze_time("2026-12-05 12:00:00", real_asyncio=True)
 async def test_startup_warmup_helper_refreshes_cover_fallback_and_merge_paths(
     coordinator_factory, monkeypatch
 ) -> None:

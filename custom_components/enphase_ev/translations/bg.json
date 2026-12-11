@@ -1,4 +1,21 @@
 {
+  "common": {
+    "live_power_card_charging": "Зареждане",
+    "live_power_card_connecting": "Свързване",
+    "live_power_card_discharging": "Разреждане",
+    "live_power_card_exporting": "Отдаване към мрежата",
+    "live_power_card_importing": "Консумация от мрежата",
+    "live_power_card_live_status": "На живо",
+    "live_power_card_mqtt_sample": "Показания от MQTT",
+    "live_power_card_polling": "Периодично обновяване",
+    "live_power_card_select_switch": "В настройките на картата изберете превключвателя на Enphase „{switch_name}“.",
+    "live_power_card_start": "Включване на мощността на живо",
+    "live_power_card_stop": "Изключване на мощността на живо",
+    "live_power_card_time_left": "Остават {duration}",
+    "live_power_card_toggle_failed": "Home Assistant не успя да промени сесията за мощност на живо.",
+    "live_power_card_unavailable": "Мощността на живо е недостъпна",
+    "live_power_card_updated_at": "Обновено в {time}"
+  },
   "config": {
     "step": {
       "user": {
@@ -109,6 +126,9 @@
     },
     "grid_envoy_serial_missing": {
       "message": "Не може да се определи серийният номер на Envoy за този обект."
+    },
+    "live_status_site_unavailable": {
+      "message": "Избраният обект на Enphase не е наличен. Изберете зареден обект."
     },
     "grid_site_required": {
       "message": "Изберете точно един обект на Enphase."
@@ -598,6 +618,7 @@
           "api_timeout": "Изчакване на API (s)",
           "session_history_interval": "Интервал на историята на сесиите (min)",
           "degraded_service_repair_issues": "Активиране на поправки за влошени услуги",
+          "mqtt_readings_enabled": "Активиране на показанията чрез MQTT",
           "use_15_minute_power_average": "Използване на 15-минутна средна мощност"
         },
         "data_description": {
@@ -607,6 +628,7 @@
           "api_timeout": "Секунди преди заявките към API да изтекат. По подразбиране: 15 s.",
           "session_history_interval": "Минути за изчакване между извличанията на историята на сесиите в облака. По подразбиране: 10 min.",
           "degraded_service_repair_issues": "Създава проблеми в Repairs, когато незадължителни услуги на Enphase са влошени. По подразбиране: Изключено.",
+          "mqtt_readings_enabled": "Използва по едно показание от MQTT при текущия интервал на опресняване за показваната мощност и заряд на батерията. Облачните данни осигуряват резервен източник, енергийни сборове и данни за управление.",
           "use_15_minute_power_average": "Осреднява мощността на производството, мрежата, батерията и потреблението за 15 минути, за да намали пиковете. Показанията реагират по-бавно. По подразбиране: изключено."
         }
       },
@@ -962,6 +984,14 @@
     }
   },
   "selector": {
+    "live_status_trial_mode": {
+      "options": {
+        "capture": "Запис без промяна",
+        "display": "Показване на живи показания",
+        "status": "Състояние на пробата",
+        "stop": "Спиране на пробата"
+      }
+    },
     "grid_profile_list_mode": {
       "options": {
         "commonly_used": "Често използвани",
@@ -2659,6 +2689,9 @@
       }
     },
     "switch": {
+      "live_power": {
+        "name": "Мощност на живо"
+      },
       "charging": {
         "name": "Зареждане"
       },
@@ -3271,6 +3304,24 @@
         "device_id": {
           "name": "Зарядни",
           "description": "Опционален избор на зарядно за целева синхронизация."
+        }
+      }
+    },
+    "live_status_trial": {
+      "name": "Проба на Live Status",
+      "description": "Запишете една минута показания от Live Status или ги покажете в петте съществуващи сензора за мощност и заряд.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Enphase config запис",
+          "description": "Изберете обекта на Enphase за пробата."
+        },
+        "confirm_display": {
+          "name": "Потвърдете пробата на показването",
+          "description": "Потвърдете, че сте проверили зареждането на батерията и вноса от мрежата с независими обозначения за този шлюз и че активни управления не използват петте сензора."
+        },
+        "mode": {
+          "name": "Режим на пробата",
+          "description": "Изберете “Запис без промяна” за запис, “Показване на живи показания” за показване в сензорите, “Спиране на пробата” за връщане към периодичното обновяване или “Състояние на пробата” за преглед на показанията."
         }
       }
     },

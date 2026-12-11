@@ -1,4 +1,21 @@
 {
+  "common": {
+    "live_power_card_charging": "Įkraunama",
+    "live_power_card_connecting": "Jungiamasi",
+    "live_power_card_discharging": "Iškraunama",
+    "live_power_card_exporting": "Tiekiama į tinklą",
+    "live_power_card_importing": "Imama iš tinklo",
+    "live_power_card_live_status": "Tiesiogiai",
+    "live_power_card_mqtt_sample": "MQTT rodmenys",
+    "live_power_card_polling": "Periodinė apklausa",
+    "live_power_card_select_switch": "Kortelės nustatymuose pasirinkite „Enphase“ jungiklį „{switch_name}“.",
+    "live_power_card_start": "Įjungti galios rodymą realiuoju laiku",
+    "live_power_card_stop": "Išjungti galios rodymą realiuoju laiku",
+    "live_power_card_time_left": "Liko {duration}",
+    "live_power_card_toggle_failed": "„Home Assistant“ nepavyko pakeisti galios rodymo realiuoju laiku seanso.",
+    "live_power_card_unavailable": "Galia realiuoju laiku nepasiekiama",
+    "live_power_card_updated_at": "Atnaujinta {time}"
+  },
   "config": {
     "step": {
       "user": {
@@ -109,6 +126,9 @@
     },
     "grid_envoy_serial_missing": {
       "message": "Nepavyko nustatyti šios vietos Envoy serijos numerio."
+    },
+    "live_status_site_unavailable": {
+      "message": "Pasirinktas „Enphase“ objektas nepasiekiamas. Pasirinkite įkeltą objektą."
     },
     "grid_site_required": {
       "message": "Pasirinkite tiksliai vieną „Enphase“ vietą."
@@ -598,6 +618,7 @@
           "api_timeout": "API užklausos laiko limitas (s)",
           "session_history_interval": "Sesijos istorijos intervalas (min)",
           "degraded_service_repair_issues": "Įgalinti suprastėjusių paslaugų taisymus",
+          "mqtt_readings_enabled": "Įjungti MQTT rodmenis",
           "use_15_minute_power_average": "Naudoti 15 minučių galios vidurkį"
         },
         "data_description": {
@@ -607,6 +628,7 @@
           "api_timeout": "Sekundės iki API užklausų laiko limito pabaigos. Numatytoji reikšmė: 15 s.",
           "session_history_interval": "Minutės, kurias reikia palaukti tarp debesies sesijų istorijos užklausų. Numatytoji reikšmė: 10 min.",
           "degraded_service_repair_issues": "Sukuria Repairs problemas, kai pasirenkamos Enphase paslaugos veikia suprastėjusiai. Numatytoji reikšmė: Išjungta.",
+          "mqtt_readings_enabled": "Galiai ir akumuliatoriaus įkrovai rodyti kiekvienu aktyviu apklausos intervalu naudoja vieną MQTT matavimą. Debesijos duomenys naudojami kaip atsarginis šaltinis, taip pat energijos sumoms ir valdymui.",
           "use_15_minute_power_average": "Apskaičiuoja gamybos, tinklo, baterijos ir vartojimo galios vidurkį per 15 minučių, kad sumažintų šuolius. Rodmenys reaguoja lėčiau. Numatyta: išjungta."
         }
       },
@@ -962,6 +984,14 @@
     }
   },
   "selector": {
+    "live_status_trial_mode": {
+      "options": {
+        "capture": "Fiksavimas tik skaitymui",
+        "display": "Rodyti tiesioginius rodmenis",
+        "status": "Bandymo būsena",
+        "stop": "Sustabdyti bandymą"
+      }
+    },
     "grid_profile_list_mode": {
       "options": {
         "commonly_used": "Dažniausiai naudojami",
@@ -2659,6 +2689,9 @@
       }
     },
     "switch": {
+      "live_power": {
+        "name": "Galia realiuoju laiku"
+      },
       "charging": {
         "name": "Įkrovimas"
       },
@@ -3271,6 +3304,24 @@
         "device_id": {
           "name": "Įkrovikliai",
           "description": "Pasirinktinė įkroviklio parinktis tiksliniam sinchronizavimui."
+        }
+      }
+    },
+    "live_status_trial": {
+      "name": "Tiesioginių duomenų bandymas",
+      "description": "Minutę įrašykite tiesioginius rodmenis arba rodykite juos penkiuose esamuose galios ir įkrovos jutikliuose.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Enphase konfigūracijos įrašas",
+          "description": "Pasirinkite bandymui skirtą „Enphase“ objektą."
+        },
+        "confirm_display": {
+          "name": "Patvirtinti rodymo bandymą",
+          "description": "Patvirtinkite, kad šio šliuzo akumuliatoriaus įkrovimą ir energijos importą iš tinklo patikrinote pagal nepriklausomas indikacijas ir kad penkių jutiklių nenaudoja aktyvūs valdikliai."
+        },
+        "mode": {
+          "name": "Bandymo režimas",
+          "description": "Pasirinkite “Fiksavimas tik skaitymui”, kad įrašytumėte, “Rodyti tiesioginius rodmenis”, kad atnaujintumėte jutiklius, “Sustabdyti bandymą”, kad grįžtumėte prie periodinių užklausų, arba “Bandymo būsena”, kad peržiūrėtumėte rodmenis."
         }
       }
     },

@@ -1,4 +1,21 @@
 {
+  "common": {
+    "live_power_card_charging": "Lader",
+    "live_power_card_connecting": "Kobler til",
+    "live_power_card_discharging": "Lader ut",
+    "live_power_card_exporting": "Leverer til strømnettet",
+    "live_power_card_importing": "Henter fra strømnettet",
+    "live_power_card_live_status": "I sanntid",
+    "live_power_card_mqtt_sample": "MQTT-målinger",
+    "live_power_card_polling": "Regelmessig avlesning",
+    "live_power_card_select_switch": "Velg Enphase-bryteren «{switch_name}» i kortets innstillinger.",
+    "live_power_card_start": "Start sanntidsvisning",
+    "live_power_card_stop": "Stopp sanntidsvisning",
+    "live_power_card_time_left": "{duration} igjen",
+    "live_power_card_toggle_failed": "Home Assistant kunne ikke endre økten for sanntidseffekt.",
+    "live_power_card_unavailable": "Sanntidseffekt er utilgjengelig",
+    "live_power_card_updated_at": "Oppdatert kl. {time}"
+  },
   "config": {
     "step": {
       "user": {
@@ -109,6 +126,9 @@
     },
     "grid_envoy_serial_missing": {
       "message": "Kan ikke fastslå Envoy-serienummeret for dette anlegget."
+    },
+    "live_status_site_unavailable": {
+      "message": "Det valgte Enphase-anlegget er utilgjengelig. Velg et innlastet anlegg."
     },
     "grid_site_required": {
       "message": "Velg nøyaktig ett Enphase-anlegg."
@@ -598,6 +618,7 @@
           "api_timeout": "API-tidsavbrudd (s)",
           "session_history_interval": "Intervall for øktshistorikk (min)",
           "degraded_service_repair_issues": "Aktiver reparasjoner for degraderte tjenester",
+          "mqtt_readings_enabled": "Aktiver MQTT-avlesninger",
           "use_15_minute_power_average": "Bruk 15-minutters gjennomsnittseffekt"
         },
         "data_description": {
@@ -607,6 +628,7 @@
           "api_timeout": "Sekunder før API-forespørsler får tidsavbrudd. Standard: 15 s.",
           "session_history_interval": "Minutter å vente mellom henting av sky-øktshistorikk. Standard: 10 min.",
           "degraded_service_repair_issues": "Oppretter Repairs-problemer når valgfrie Enphase-tjenester er degraderte. Standard: Deaktivert.",
+          "mqtt_readings_enabled": "Bruk én MQTT-måling ved hvert aktive avlesningsintervall til å vise effekt og batteriets ladenivå. Skydata brukes som reserve og til energitotaler og styring.",
           "use_15_minute_power_average": "Beregn gjennomsnittet av produksjon, nett-, batteri- og forbrukseffekt over 15 minutter for å redusere topper. Verdiene reagerer saktere. Standard: Deaktivert."
         }
       },
@@ -962,6 +984,14 @@
     }
   },
   "selector": {
+    "live_status_trial_mode": {
+      "options": {
+        "capture": "Skrivebeskyttet registrering",
+        "display": "Vis sanntidsmålinger",
+        "status": "Prøvens tilstand",
+        "stop": "Stopp prøven"
+      }
+    },
     "grid_profile_list_mode": {
       "options": {
         "commonly_used": "Vanlig brukte",
@@ -2659,6 +2689,9 @@
       }
     },
     "switch": {
+      "live_power": {
+        "name": "Effekt i sanntid"
+      },
       "charging": {
         "name": "Lading"
       },
@@ -3271,6 +3304,24 @@
         "device_id": {
           "name": "Ladere",
           "description": "Valgfri lader for målrettet synk."
+        }
+      }
+    },
+    "live_status_trial": {
+      "name": "Prøve med sanntidsdata",
+      "description": "Registrer ett minutt med sanntidsmålinger, eller vis dem i de fem eksisterende sensorene for effekt og ladenivå.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Enphase konfigurasjonsoppføring",
+          "description": "Velg Enphase-anlegget som skal brukes i prøven."
+        },
+        "confirm_display": {
+          "name": "Bekreft visningsprøven",
+          "description": "Bekreft at du har kontrollert batterilading og import fra nettet mot uavhengige indikatorer for denne gatewayen, og at ingen aktive styringer bruker de fem sensorene."
+        },
+        "mode": {
+          "name": "Prøvemodus",
+          "description": "Velg “Skrivebeskyttet registrering” for å registrere, “Vis sanntidsmålinger” for å oppdatere sensorene, “Stopp prøven” for å gå tilbake til periodiske avlesninger eller “Prøvens tilstand” for å hente målingene."
         }
       }
     },

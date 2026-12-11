@@ -1,4 +1,21 @@
 {
+  "common": {
+    "live_power_card_charging": "In carica",
+    "live_power_card_connecting": "Connessione in corso",
+    "live_power_card_discharging": "In scarica",
+    "live_power_card_exporting": "Immissione in rete",
+    "live_power_card_importing": "Prelievo dalla rete",
+    "live_power_card_live_status": "In diretta",
+    "live_power_card_mqtt_sample": "Letture MQTT",
+    "live_power_card_polling": "Interrogazione periodica",
+    "live_power_card_select_switch": "Nelle impostazioni della scheda, seleziona l’interruttore Enphase «{switch_name}».",
+    "live_power_card_start": "Avvia la potenza in diretta",
+    "live_power_card_stop": "Interrompi la potenza in diretta",
+    "live_power_card_time_left": "Tempo rimanente: {duration}",
+    "live_power_card_toggle_failed": "Home Assistant non ha potuto modificare la sessione di potenza in diretta.",
+    "live_power_card_unavailable": "Potenza in diretta non disponibile",
+    "live_power_card_updated_at": "Aggiornato alle {time}"
+  },
   "config": {
     "step": {
       "user": {
@@ -109,6 +126,9 @@
     },
     "grid_envoy_serial_missing": {
       "message": "Impossibile determinare il numero di serie di Envoy per questo sito."
+    },
+    "live_status_site_unavailable": {
+      "message": "Il sito Enphase selezionato non è disponibile. Seleziona un sito caricato."
     },
     "grid_site_required": {
       "message": "Seleziona esattamente un sito Enphase."
@@ -598,6 +618,7 @@
           "api_timeout": "Timeout API (s)",
           "session_history_interval": "Intervallo cronologia sessioni (min)",
           "degraded_service_repair_issues": "Abilita riparazioni per servizi degradati",
+          "mqtt_readings_enabled": "Abilita le letture MQTT",
           "use_15_minute_power_average": "Usa la potenza media su 15 minuti"
         },
         "data_description": {
@@ -607,6 +628,7 @@
           "api_timeout": "Secondi prima del timeout delle richieste API. Predefinito: 15 s.",
           "session_history_interval": "Minuti di attesa tra i recuperi della cronologia sessioni cloud. Predefinito: 10 min.",
           "degraded_service_repair_issues": "Crea problemi in Repairs quando i servizi Enphase opzionali sono degradati. Predefinito: Disattivato.",
+          "mqtt_readings_enabled": "Usa un campione MQTT a ogni intervallo di polling attivo per visualizzare la potenza e la carica della batteria. I dati del cloud servono come riserva e forniscono i totali energetici e i dati di controllo.",
           "use_15_minute_power_average": "Calcola la media della potenza di produzione, rete, batteria e consumo su 15 minuti per ridurre i picchi. Le letture rispondono più lentamente. Predefinito: disattivato."
         }
       },
@@ -962,6 +984,14 @@
     }
   },
   "selector": {
+    "live_status_trial_mode": {
+      "options": {
+        "capture": "Acquisizione in sola lettura",
+        "display": "Mostra misure in tempo reale",
+        "status": "Stato della prova",
+        "stop": "Interrompi la prova"
+      }
+    },
     "grid_profile_list_mode": {
       "options": {
         "commonly_used": "Usati comunemente",
@@ -2659,6 +2689,9 @@
       }
     },
     "switch": {
+      "live_power": {
+        "name": "Potenza in tempo reale"
+      },
       "charging": {
         "name": "In ricarica"
       },
@@ -3271,6 +3304,24 @@
         "device_id": {
           "name": "Caricatori",
           "description": "Selezione facoltativa del caricatore per una sincronizzazione mirata."
+        }
+      }
+    },
+    "live_status_trial": {
+      "name": "Prova dello stato in tempo reale",
+      "description": "Registra un minuto di letture in tempo reale oppure mostrale nei cinque sensori esistenti di potenza e carica.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Voce di configurazione Enphase",
+          "description": "Seleziona il sito Enphase da usare per la prova."
+        },
+        "confirm_display": {
+          "name": "Conferma la prova di visualizzazione",
+          "description": "Conferma di aver verificato la carica della batteria e il prelievo dalla rete con indicazioni indipendenti per questo gateway e che nessun controllo attivo usa i cinque sensori."
+        },
+        "mode": {
+          "name": "Modalità di prova",
+          "description": "Scegli “Acquisizione in sola lettura” per registrare, “Mostra misure in tempo reale” per aggiornare i sensori, “Interrompi la prova” per tornare alle letture periodiche o “Stato della prova” per consultare le misure."
         }
       }
     },

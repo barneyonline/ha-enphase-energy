@@ -73,7 +73,8 @@ from .grid_profile_runtime import GridProfileRuntime
 from .scalar_helpers import (
     coerce_snapshot_bool,
 )
-from .runtime_data import EnphaseConfigEntry, get_runtime_data
+from .runtime_data import EnphaseConfigEntry, EnphaseRuntimeData, get_runtime_data
+from .live_status import LiveStatusRuntime
 from .directional_battery_energy import has_directional_battery_entities
 from .directional_battery_power import (
     DIRECTIONAL_BATTERY_POWER_FIELDS,
@@ -85,6 +86,8 @@ from .sensor_cloud_metadata import (
     EnphaseSiteInformationSensor,
 )
 from .sensor_base import EnphaseSiteSensorEntity as _SiteBaseEntity
+from .sensor_base import EnphaseLiveStatusSensor
+from .live_status import PollingComparison
 from .sensor_inverter_array import setup_array_sensors
 from .sensor_battery import (
     BATTERY_LED_STATUS_STATE_MAP as BATTERY_LED_STATUS_STATE_MAP,
@@ -145,6 +148,7 @@ from .serial_entity_metadata import (
 )
 from . import sensor_battery_helpers as _battery_helpers
 from .evse_runtime import evse_power_is_actively_charging
+from .api_models import LiveChargerPower
 
 
 from .sensor_common import (
@@ -2127,6 +2131,7 @@ class EnphasePowerSensor(EnphaseBaseEntity, SensorEntity, RestoreEntity):  # typ
     _MIN_DELTA_KWH = 0.0005  # 0.5 Wh jitter guard
     _RESET_DROP_KWH = 0.25  # minimum backward delta treated as a meter reset
     _STATIC_MAX_WATTS = 19200  # IQ EV Charger 2 max continuous throughput (~80A @ 240V)
+    _charger_live_status: LiveStatusRuntime | None = None
 
     def __init__(self, coord: EnphaseCoordinator, sn: str) -> None:
         super().__init__(coord, sn)
@@ -2169,8 +2174,15 @@ class EnphasePowerSensor(EnphaseBaseEntity, SensorEntity, RestoreEntity):  # typ
             self._last_method = restored.method
         self._last_reset_at = restored.last_reset_at
 
+        live_status = getattr(self._coord, "live_status_runtime", None)
+        if isinstance(live_status, LiveStatusRuntime):
+            self._charger_live_status = live_status
+            self.async_on_remove(
+                live_status.subscribe_charger(self._sn, self.async_write_ha_state)
+            )
+
         last_state = await self.async_get_last_state()
-        if not last_state:
+        if not last_state or last_state.attributes.get("method") == "charger_mqtt":
             return
         attrs = last_state.attributes or {}
         if self._last_lifetime_kwh is None:
@@ -2412,7 +2424,26 @@ class EnphasePowerSensor(EnphaseBaseEntity, SensorEntity, RestoreEntity):  # typ
         return True
 
     @property
+    def _mqtt_charging_power(self) -> tuple[str, LiveChargerPower] | None:
+        runtime = self._charger_live_status
+        if runtime is None:
+            return None
+        return runtime.charger_reading(
+            self._sn, idle_reported_at_ts=self.data.get("idle_reported_at_ts")
+        )
+
+    @property
+    def available(self) -> bool:
+        return self._mqtt_charging_power is not None or super().available
+
+    @property
     def native_value(self) -> Any:
+        estimate = self._estimated_power_w()
+        if (mqtt := self._mqtt_charging_power) is not None:
+            return mqtt[1].watts
+        return estimate
+
+    def _estimated_power_w(self) -> int:
         data = self.data
         if self._apply_derived_snapshot(data):
             return self._last_power_w
@@ -2509,6 +2540,15 @@ class EnphasePowerSensor(EnphaseBaseEntity, SensorEntity, RestoreEntity):  # typ
             if self._charger_read_attribute_available()
             else None
         )
+        if (mqtt := self._mqtt_charging_power) is not None:
+            source, reading = mqtt
+            return {
+                "source": source,
+                "sampled_at_utc": reading.received_at.isoformat(),
+                "last_window_seconds": None,
+                "method": "charger_mqtt",
+                "actual_charging": actual_charging,
+            }
         sampled = data.get("derived_sampled_at_utc") or data.get("sampled_at_utc")
         if sampled is None and self._last_sample_ts is not None:
             sampled = datetime.fromtimestamp(
@@ -3708,11 +3748,14 @@ class EnphaseStormAlertSensor(_SiteBaseEntity):
         }
 
 
-class EnphaseBatteryOverallChargeSensor(_SiteBaseEntity):
+class EnphaseBatteryOverallChargeSensor(EnphaseLiveStatusSensor):
     _attr_translation_key = "battery_overall_charge"
     _attr_device_class = SensorDeviceClass.BATTERY
     _attr_native_unit_of_measurement = "%"
     _attr_state_class = SensorStateClass.MEASUREMENT
+    _unrecorded_attributes = EnphaseLiveStatusSensor._unrecorded_attributes | {
+        "power_match"
+    }
 
     def __init__(self, coord: EnphaseCoordinator) -> None:
         super().__init__(
@@ -3723,18 +3766,39 @@ class EnphaseBatteryOverallChargeSensor(_SiteBaseEntity):
         )
 
     @property
-    def available(self) -> bool:
-        if not super().available:
+    def extra_state_attributes(self) -> dict[str, object]:
+        attributes = super().extra_state_attributes
+        if (frame := self._live_frame) is not None and frame.power_match is not None:
+            attributes["power_match"] = frame.power_match.as_dict()
+        return attributes
+
+    def _polled_available(self) -> bool:
+        if not super()._polled_available():
             return False
         return self._coord.battery_aggregate_charge_pct is not None
 
-    @property
-    def native_value(self) -> Any:
+    def _polled_native_value(self) -> int | None:
         return battery_charge_percent(self._coord.battery_aggregate_charge_pct)
 
-    @property
-    def extra_state_attributes(self) -> Any:
-        return {}
+    def _polling_comparison(self) -> PollingComparison | None:
+        comparison = super()._polling_comparison()
+        sampled_at = self._coord.battery_charge_poll_received_at
+        if (
+            comparison is None
+            or sampled_at is None
+            or comparison.state.state != str(self._polled_native_value())
+        ):
+            return comparison
+        # A same-percentage battery poll can have a newer cloud receipt time
+        # even when HA hasn't changed the published state's timestamp.
+        aggregation = self._coord.battery_aggregate_status_details.get(
+            "aggregate_charge_source"
+        )
+        return PollingComparison(
+            comparison.state,
+            sampled_at,
+            aggregation if isinstance(aggregation, str) else None,
+        )
 
 
 class EnphaseBatteryOverallStatusSensor(_SiteBaseEntity):
@@ -4042,9 +4106,23 @@ class EnphaseBatteryModeSensor(_SiteBaseEntity):
 
 class EnphaseGridModeSensor(_SiteBaseEntity):
     _attr_translation_key = "grid_mode"
+    _unrecorded_attributes = _SiteBaseEntity._unrecorded_attributes | {
+        "live_status_received_at_utc"
+    }
+    _live_status: LiveStatusRuntime | None = None
 
     def __init__(self, coord: EnphaseCoordinator) -> None:
         super().__init__(coord, "grid_mode", "Grid Mode", type_key="enpower")
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        entry = getattr(self._coord, "config_entry", None)
+        runtime = getattr(entry, "runtime_data", None)
+        if isinstance(runtime, EnphaseRuntimeData):
+            self._live_status = runtime.live_status
+            self.async_on_remove(
+                self._live_status.subscribe_grid_mode(self.async_write_ha_state)
+            )
 
     @property
     def available(self) -> bool:
@@ -4055,12 +4133,22 @@ class EnphaseGridModeSensor(_SiteBaseEntity):
             or _type_available(self._coord, "envoy")
         ):
             return False
+        if (
+            self._live_status is not None
+            and self._live_status.grid_mode_snapshot is not None
+        ):
+            return True
         if self._coord.last_success_utc is not None:
             return True
         return bool(getattr(self._coord, "last_update_success", False))
 
     @property
     def native_value(self) -> Any:
+        if (
+            self._live_status is not None
+            and (observation := self._live_status.grid_mode_snapshot) is not None
+        ):
+            return observation[0]
         mode = getattr(self._coord, "grid_mode", None)
         if mode in {"on_grid", "off_grid", "unknown"}:
             return mode
@@ -4068,9 +4156,10 @@ class EnphaseGridModeSensor(_SiteBaseEntity):
 
     @property
     def extra_state_attributes(self) -> Any:
-        return {
+        raw_states: list[str] = getattr(self._coord, "grid_mode_raw_states", [])
+        attributes = {
             "source": getattr(self._coord, "grid_mode_source", None),
-            "raw_states": getattr(self._coord, "grid_mode_raw_states", []),
+            "raw_states": raw_states,
             "grid_mode_status_supported": getattr(
                 self._coord, "grid_mode_status_supported", None
             ),
@@ -4087,6 +4176,22 @@ class EnphaseGridModeSensor(_SiteBaseEntity):
                 self._coord, "grid_outage_is_sunlight_backup", None
             ),
         }
+        if (
+            self._live_status is not None
+            and (observation := self._live_status.grid_mode_snapshot) is not None
+        ):
+            _, frame = observation
+            states = [
+                value for value in raw_states if not value.startswith("grid_relay:")
+            ]
+            attributes.update(
+                source=self._live_status.source,
+                raw_states=[f"grid_relay:{frame.grid_relay}", *states],
+                grid_mode_status_supported=True,
+                grid_relay=frame.grid_relay,
+                live_status_received_at_utc=frame.received_at.isoformat(),
+            )
+        return attributes
 
     @property
     def device_info(self) -> Any:

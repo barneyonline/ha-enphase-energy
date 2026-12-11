@@ -1,4 +1,21 @@
 {
+  "common": {
+    "live_power_card_charging": "Aan het opladen",
+    "live_power_card_connecting": "Verbinding maken",
+    "live_power_card_discharging": "Aan het ontladen",
+    "live_power_card_exporting": "Teruglevering aan het net",
+    "live_power_card_importing": "Afname van het net",
+    "live_power_card_live_status": "Rechtstreeks",
+    "live_power_card_mqtt_sample": "MQTT-metingen",
+    "live_power_card_polling": "Periodiek opvragen",
+    "live_power_card_select_switch": "Kies in de kaartinstellingen de Enphase-schakelaar ‘{switch_name}’.",
+    "live_power_card_start": "Livevermogen starten",
+    "live_power_card_stop": "Livevermogen stoppen",
+    "live_power_card_time_left": "Nog {duration}",
+    "live_power_card_toggle_failed": "Home Assistant kon de sessie voor livevermogen niet wijzigen.",
+    "live_power_card_unavailable": "Livevermogen niet beschikbaar",
+    "live_power_card_updated_at": "Bijgewerkt om {time}"
+  },
   "config": {
     "step": {
       "user": {
@@ -109,6 +126,9 @@
     },
     "grid_envoy_serial_missing": {
       "message": "Kan het Envoy-serienummer voor deze locatie niet bepalen."
+    },
+    "live_status_site_unavailable": {
+      "message": "De geselecteerde Enphase-installatie is niet beschikbaar. Selecteer een geladen installatie."
     },
     "grid_site_required": {
       "message": "Selecteer precies één Enphase-site."
@@ -598,6 +618,7 @@
           "api_timeout": "API-time-out (s)",
           "session_history_interval": "Sessieverleden-interval (min)",
           "degraded_service_repair_issues": "Reparaties voor verminderde diensten inschakelen",
+          "mqtt_readings_enabled": "MQTT-metingen inschakelen",
           "use_15_minute_power_average": "Gemiddeld vermogen over 15 minuten gebruiken"
         },
         "data_description": {
@@ -607,6 +628,7 @@
           "api_timeout": "Seconden voordat API-aanvragen een time-out krijgen. Standaard: 15 s.",
           "session_history_interval": "Minuten om te wachten tussen het ophalen van cloudsessiegeschiedenis. Standaard: 10 min.",
           "degraded_service_repair_issues": "Maakt Repairs-problemen aan wanneer optionele Enphase-diensten verminderd werken. Standaard: Uitgeschakeld.",
+          "mqtt_readings_enabled": "Gebruikt per actief pollinginterval één MQTT-meting voor de weergave van vermogen en batterijlading. Cloudgegevens dienen als reserve en leveren energietotalen en gegevens voor de aansturing.",
           "use_15_minute_power_average": "Middelt productie-, net-, batterij- en verbruiksvermogen over 15 minuten om pieken te verminderen. Metingen reageren langzamer. Standaard: uitgeschakeld."
         }
       },
@@ -962,6 +984,14 @@
     }
   },
   "selector": {
+    "live_status_trial_mode": {
+      "options": {
+        "capture": "Alleen-lezen opname",
+        "display": "Livewaarden tonen",
+        "status": "Status van de proef",
+        "stop": "Proef stoppen"
+      }
+    },
     "grid_profile_list_mode": {
       "options": {
         "commonly_used": "Veelgebruikt",
@@ -2659,6 +2689,9 @@
       }
     },
     "switch": {
+      "live_power": {
+        "name": "Live vermogen"
+      },
       "charging": {
         "name": "Laden"
       },
@@ -3271,6 +3304,24 @@
         "device_id": {
           "name": "Laders",
           "description": "Optionele laderselectie voor een gerichte synchronisatie."
+        }
+      }
+    },
+    "live_status_trial": {
+      "name": "Proef met livegegevens",
+      "description": "Leg één minuut aan livewaarden vast of toon deze in de vijf bestaande sensoren voor vermogen en laadniveau.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Enphase-configuratie-invoer",
+          "description": "Selecteer de Enphase-installatie voor de proef."
+        },
+        "confirm_display": {
+          "name": "Weergaveproef bevestigen",
+          "description": "Bevestig dat je het laden van de batterij en de netafname hebt gecontroleerd aan de hand van onafhankelijke indicaties voor deze gateway en dat geen actieve regeling de vijf sensoren gebruikt."
+        },
+        "mode": {
+          "name": "Proefmodus",
+          "description": "Kies “Alleen-lezen opname” om waarden vast te leggen, “Livewaarden tonen” om sensoren bij te werken, “Proef stoppen” om terug te keren naar periodieke metingen of “Status van de proef” om de waarden op te halen."
         }
       }
     },

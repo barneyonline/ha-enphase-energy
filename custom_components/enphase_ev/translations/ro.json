@@ -1,4 +1,21 @@
 {
+  "common": {
+    "live_power_card_charging": "Se încarcă",
+    "live_power_card_connecting": "Se conectează",
+    "live_power_card_discharging": "Se descarcă",
+    "live_power_card_exporting": "Injectează în rețea",
+    "live_power_card_importing": "Preia din rețea",
+    "live_power_card_live_status": "În direct",
+    "live_power_card_mqtt_sample": "Valori MQTT",
+    "live_power_card_polling": "Interogare periodică",
+    "live_power_card_select_switch": "În setările cardului, selectează comutatorul Enphase „{switch_name}”.",
+    "live_power_card_start": "Pornește afișarea puterii în direct",
+    "live_power_card_stop": "Oprește afișarea puterii în direct",
+    "live_power_card_time_left": "Au rămas {duration}",
+    "live_power_card_toggle_failed": "Home Assistant nu a putut modifica sesiunea de afișare a puterii în direct.",
+    "live_power_card_unavailable": "Puterea în direct nu este disponibilă",
+    "live_power_card_updated_at": "Actualizat la {time}"
+  },
   "config": {
     "step": {
       "user": {
@@ -109,6 +126,9 @@
     },
     "grid_envoy_serial_missing": {
       "message": "Nu se poate determina numărul de serie Envoy pentru această instalație."
+    },
+    "live_status_site_unavailable": {
+      "message": "Instalația Enphase selectată nu este disponibilă. Selectați o instalație încărcată."
     },
     "grid_site_required": {
       "message": "Selectați exact o instalație Enphase."
@@ -598,6 +618,7 @@
           "api_timeout": "Timeout API (s)",
           "session_history_interval": "Interval istoric sesiuni (min)",
           "degraded_service_repair_issues": "Activează reparațiile pentru servicii degradate",
+          "mqtt_readings_enabled": "Activează citirile MQTT",
           "use_15_minute_power_average": "Folosește puterea medie pe 15 minute"
         },
         "data_description": {
@@ -607,6 +628,7 @@
           "api_timeout": "Secunde până la expirarea solicitărilor API. Implicit: 15 s.",
           "session_history_interval": "Minute de așteptare între preluările istoricului sesiunilor din cloud. Implicit: 10 min.",
           "degraded_service_repair_issues": "Creează probleme în Repairs când serviciile opționale Enphase sunt degradate. Implicit: Dezactivat.",
+          "mqtt_readings_enabled": "Folosește un eșantion MQTT la fiecare interval de interogare activ pentru a afișa puterea și nivelul de încărcare al bateriei. Datele din cloud servesc ca rezervă și furnizează totalurile de energie și datele de control.",
           "use_15_minute_power_average": "Calculează media puterii de producție, rețea, baterie și consum pe 15 minute pentru a reduce vârfurile. Valorile reacționează mai lent. Implicit: dezactivat."
         }
       },
@@ -962,6 +984,14 @@
     }
   },
   "selector": {
+    "live_status_trial_mode": {
+      "options": {
+        "capture": "Captură doar pentru citire",
+        "display": "Afișează valorile în timp real",
+        "status": "Starea probei",
+        "stop": "Oprește proba"
+      }
+    },
     "grid_profile_list_mode": {
       "options": {
         "commonly_used": "Utilizate frecvent",
@@ -2659,6 +2689,9 @@
       }
     },
     "switch": {
+      "live_power": {
+        "name": "Putere în timp real"
+      },
       "charging": {
         "name": "Încărcare"
       },
@@ -3271,6 +3304,24 @@
         "device_id": {
           "name": "Încărcătoare",
           "description": "Selecție opțională de încărcător pentru sincronizare țintită."
+        }
+      }
+    },
+    "live_status_trial": {
+      "name": "Probă cu date în timp real",
+      "description": "Înregistrați un minut de valori în timp real sau afișați-le în cei cinci senzori existenți de putere și nivel de încărcare.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Intrare de configurare Enphase",
+          "description": "Selectați instalația Enphase pentru probă."
+        },
+        "confirm_display": {
+          "name": "Confirmă proba de afișare",
+          "description": "Confirmați că ați verificat încărcarea bateriei și importul din rețea după indicații independente pentru acest gateway și că nicio comandă activă nu folosește cei cinci senzori."
+        },
+        "mode": {
+          "name": "Mod de probă",
+          "description": "Alegeți “Captură doar pentru citire” pentru înregistrare, “Afișează valorile în timp real” pentru actualizarea senzorilor, “Oprește proba” pentru revenirea la interogări periodice sau “Starea probei” pentru a obține valorile."
         }
       }
     },

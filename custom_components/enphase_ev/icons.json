@@ -1,5 +1,8 @@
 {
   "services": {
+    "live_status_trial": {
+      "service": "mdi:chart-line"
+    },
     "add_schedule": {
       "service": "mdi:calendar-plus"
     },
@@ -816,6 +819,9 @@
       }
     },
     "switch": {
+      "live_power": {
+        "default": "mdi:flash"
+      },
       "green_battery": {
         "default": "mdi:battery-charging"
       },

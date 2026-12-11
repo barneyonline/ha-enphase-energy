@@ -22,7 +22,7 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.event import async_track_state_change_event
 from homeassistant.util.unit_conversion import PowerConverter
-from homeassistant.helpers.restore_state import ExtraStoredData, RestoreEntity
+from homeassistant.helpers.restore_state import ExtraStoredData
 from homeassistant.util import dt as dt_util
 
 from .const import (
@@ -59,6 +59,7 @@ from .runtime_helpers import inventory_type_device_info as _type_device_info
 from .runtime_helpers import site_battery_device_available
 from .serial_entity_metadata import site_sensor_unique_id
 from .sensor_base import EnphaseSiteSensorEntity as _SiteBaseEntity
+from .sensor_base import EnphaseRestorableLiveStatusSensor
 from .sensor_common import (
     callback,
     _energy_delta_to_power_w,
@@ -651,7 +652,7 @@ class EnphaseDirectionalBatteryEnergySensor(EnphaseSiteEnergySensor):
         return source + timedelta(seconds=CLOUD_TELEMETRY_STALE_AFTER_S)
 
 
-class _EnphaseSiteLifetimePowerSensor(_SiteBaseEntity, RestoreEntity):  # type: ignore[misc]
+class _EnphaseSiteLifetimePowerSensor(EnphaseRestorableLiveStatusSensor):
     @callback
     def async_entity_id_changed(self, old_entity_id: str) -> None:
         """Preserve power history and its freshness deadline across renames."""
@@ -661,19 +662,22 @@ class _EnphaseSiteLifetimePowerSensor(_SiteBaseEntity, RestoreEntity):  # type: 
     _attr_native_unit_of_measurement = UnitOfPower.WATT
     _attr_state_class = SensorStateClass.MEASUREMENT
     _attr_entity_registry_enabled_default = True
-    _unrecorded_attributes = _SiteBaseEntity._unrecorded_attributes | frozenset(
-        {
-            "last_flow_kwh",
-            "last_energy_ts",
-            "last_sample_ts",
-            "last_power_w",
-            "last_window_seconds",
-            "last_report_date",
-            "freshness_reference_utc",
-            "last_reset_at",
-            "method",
-            "source_flows",
-        }
+    _unrecorded_attributes = (
+        EnphaseRestorableLiveStatusSensor._unrecorded_attributes
+        | frozenset(
+            {
+                "last_flow_kwh",
+                "last_energy_ts",
+                "last_sample_ts",
+                "last_power_w",
+                "last_window_seconds",
+                "last_report_date",
+                "freshness_reference_utc",
+                "last_reset_at",
+                "method",
+                "source_flows",
+            }
+        )
     )
 
     _DEFAULT_WINDOW_S = 300.0
@@ -1336,7 +1340,7 @@ class _EnphaseSiteLifetimePowerSensor(_SiteBaseEntity, RestoreEntity):  # type: 
                 in {"extreme_pending", "outlier_ignored", "source_changed_reseed"}
             )
         ):
-            _ = self.native_value
+            _ = self._polled_native_value()
             deadline = self._source_freshness_deadline()
         if not self._current_flow_values()[0]:
             cached = self._power_history.latest(dt_util.utcnow().timestamp())
@@ -1401,9 +1405,8 @@ class _EnphaseSiteLifetimePowerSensor(_SiteBaseEntity, RestoreEntity):  # type: 
         )
         return deadline
 
-    @property
-    def available(self) -> bool:
-        if not super().available:
+    def _polled_available(self) -> bool:
+        if not super()._polled_available():
             return False
         current_values, _synthetic_zero_flows = self._current_flow_values()
         return (
@@ -1420,8 +1423,7 @@ class _EnphaseSiteLifetimePowerSensor(_SiteBaseEntity, RestoreEntity):  # type: 
         if self._averaging_enabled:
             self._averaged_value = self._evaluate_power()
 
-    @property
-    def native_value(self) -> Any:
+    def _polled_native_value(self) -> Any:
         if self._averaging_enabled:
             return self._averaged_value
         return self._evaluate_power()
@@ -1729,10 +1731,9 @@ class _EnphaseSiteLifetimePowerSensor(_SiteBaseEntity, RestoreEntity):  # type: 
         self._last_method = "lifetime_energy_window"
         return self._last_power_w
 
-    @property
-    def extra_state_attributes(self) -> Any:
+    def _polled_attributes(self) -> dict[str, object]:
         deadline = self._power_freshness_deadline()
-        attrs = {
+        attrs: dict[str, object] = {
             "sampled_at_utc": self._last_report_date_iso,
             "freshness_reference_utc": (
                 (deadline - timedelta(seconds=CURRENT_POWER_STALE_AFTER_S)).isoformat()
@@ -1820,7 +1821,7 @@ class _EnphaseSiteLifetimePowerSensor(_SiteBaseEntity, RestoreEntity):  # type: 
         )
 
 
-class EnphaseSiteConsumptionPowerSensor(_SiteBaseEntity, RestoreEntity):  # type: ignore[misc]
+class EnphaseSiteConsumptionPowerSensor(EnphaseRestorableLiveStatusSensor):
     """Site power balance, with consumption energy as a fallback."""
 
     @callback
@@ -1833,8 +1834,9 @@ class EnphaseSiteConsumptionPowerSensor(_SiteBaseEntity, RestoreEntity):  # type
     _attr_state_class = SensorStateClass.MEASUREMENT
     _attr_entity_registry_enabled_default = True
     _attr_translation_key = "site_consumption_power"
-    _unrecorded_attributes = _SiteBaseEntity._unrecorded_attributes | frozenset(
-        {"sampled_at_utc", "last_window_seconds", "method"}
+    _unrecorded_attributes = (
+        EnphaseRestorableLiveStatusSensor._unrecorded_attributes
+        | frozenset({"sampled_at_utc", "last_window_seconds", "method"})
     )
 
     _DEFAULT_INTERVAL_MINUTES = 5.0
@@ -1927,10 +1929,13 @@ class EnphaseSiteConsumptionPowerSensor(_SiteBaseEntity, RestoreEntity):  # type
             }
         ):
             self._bind_power_sources()
+            if self._live_frame is not None:
+                self._queue_power_update()
 
     @callback
     def _power_source_changed(self, _event: Event[Any]) -> None:
-        self._queue_power_update()
+        if self._live_frame is None:
+            self._queue_power_update()
 
     @callback
     def _queue_power_update(self) -> None:
@@ -1944,6 +1949,7 @@ class EnphaseSiteConsumptionPowerSensor(_SiteBaseEntity, RestoreEntity):  # type
         self._power_update_handle = None
         self._process_current_sample()
         self._schedule_freshness_expiry()
+        self._update_trial_polled_state()
         self.async_write_ha_state()
 
     @callback
@@ -1980,7 +1986,12 @@ class EnphaseSiteConsumptionPowerSensor(_SiteBaseEntity, RestoreEntity):  # type
                 ):
                     continue
                 return
-            state = self.hass.states.get(entity_id)
+            live_status = self._live_status
+            state = (
+                live_status.polled_state(key)
+                if live_status is not None and live_status.snapshot is not None
+                else self.hass.states.get(entity_id)
+            )
             self._balance_blocker["reason"] = "missing_state"
             if state is None:
                 return
@@ -2706,11 +2717,10 @@ class EnphaseSiteConsumptionPowerSensor(_SiteBaseEntity, RestoreEntity):  # type
         self._last_interval_minutes = interval_minutes
         self._restored_pending_validation = False
 
-    @property
-    def available(self) -> bool:
+    def _polled_available(self) -> bool:
         if not self._averaging_enabled and not self._tracking_power_sources:
             self._process_current_sample()
-        if not super().available:
+        if not super()._polled_available():
             return False
         return (
             self._restored_reading is not None
@@ -2720,8 +2730,7 @@ class EnphaseSiteConsumptionPowerSensor(_SiteBaseEntity, RestoreEntity):  # type
             )
         )
 
-    @property
-    def native_value(self) -> int | None:
+    def _polled_native_value(self) -> int | None:
         if not self._averaging_enabled and not self._tracking_power_sources:
             self._process_current_sample()
         if self._balance_power_w is None and self._restored_reading is not None:
@@ -2732,8 +2741,7 @@ class EnphaseSiteConsumptionPowerSensor(_SiteBaseEntity, RestoreEntity):  # type
             else self._last_power_w
         )
 
-    @property
-    def extra_state_attributes(self) -> Any:
+    def _polled_attributes(self) -> dict[str, object]:
         if self._restored_reading is not None and self._balance_power_w is None:
             return {
                 **self._restored_reading.attributes,
@@ -2892,9 +2900,8 @@ class EnphaseCurrentPowerConsumptionSensor(_EnphaseSiteLifetimePowerSensor):
             type_key=None,
         )
 
-    @property
-    def native_value(self) -> Any:
-        value = super().native_value
+    def _polled_native_value(self) -> Any:
+        value = super()._polled_native_value()
         # Missing/invalid production buckets can establish only placeholders,
         # never a measured zero before two valid observations or saved watts.
         if (

@@ -1,4 +1,21 @@
 {
+  "common": {
+    "live_power_card_charging": "En charge",
+    "live_power_card_connecting": "Connexion en cours",
+    "live_power_card_discharging": "En décharge",
+    "live_power_card_exporting": "Injection sur le réseau",
+    "live_power_card_importing": "Prélèvement sur le réseau",
+    "live_power_card_live_status": "En direct",
+    "live_power_card_mqtt_sample": "Mesures MQTT",
+    "live_power_card_polling": "Interrogation périodique",
+    "live_power_card_select_switch": "Dans les paramètres de la carte, sélectionnez l’interrupteur Enphase « {switch_name} ».",
+    "live_power_card_start": "Activer la puissance en direct",
+    "live_power_card_stop": "Arrêter la puissance en direct",
+    "live_power_card_time_left": "Il reste {duration}",
+    "live_power_card_toggle_failed": "Home Assistant n’a pas pu modifier la session de puissance en direct.",
+    "live_power_card_unavailable": "Puissance en direct indisponible",
+    "live_power_card_updated_at": "Mis à jour à {time}"
+  },
   "config": {
     "step": {
       "user": {
@@ -109,6 +126,9 @@
     },
     "grid_envoy_serial_missing": {
       "message": "Impossible de déterminer le numéro de série de l’Envoy pour ce site."
+    },
+    "live_status_site_unavailable": {
+      "message": "Le site Enphase sélectionné est indisponible. Sélectionnez un site chargé."
     },
     "grid_site_required": {
       "message": "Sélectionnez exactement un site Enphase."
@@ -598,6 +618,7 @@
           "api_timeout": "Délai d'expiration API (s)",
           "session_history_interval": "Intervalle d'historique de session (min)",
           "degraded_service_repair_issues": "Activer les réparations des services dégradés",
+          "mqtt_readings_enabled": "Activer les relevés MQTT",
           "use_15_minute_power_average": "Utiliser la puissance moyenne sur 15 minutes"
         },
         "data_description": {
@@ -607,6 +628,7 @@
           "api_timeout": "Secondes avant l’expiration des requêtes API. Par défaut: 15 s.",
           "session_history_interval": "Minutes d'attente entre les récupérations de l'historique de session depuis le cloud. Par défaut: 10 min.",
           "degraded_service_repair_issues": "Crée des problèmes Repairs lorsque des services Enphase facultatifs sont dégradés. Par défaut: Désactivé.",
+          "mqtt_readings_enabled": "Utilise un relevé MQTT à chaque intervalle d’interrogation actif pour afficher la puissance et la charge de la batterie. Les données du cloud servent de secours et fournissent les totaux d’énergie et les données de commande.",
           "use_15_minute_power_average": "Calcule la moyenne des puissances de production, du réseau, de la batterie et de consommation sur 15 minutes pour réduire les pics. Les valeurs réagissent plus lentement. Par défaut : désactivé."
         }
       },
@@ -962,6 +984,14 @@
     }
   },
   "selector": {
+    "live_status_trial_mode": {
+      "options": {
+        "capture": "Capture en lecture seule",
+        "display": "Afficher les mesures en direct",
+        "status": "État de l’essai",
+        "stop": "Arrêter l’essai"
+      }
+    },
     "grid_profile_list_mode": {
       "options": {
         "commonly_used": "Couramment utilisés",
@@ -2659,6 +2689,9 @@
       }
     },
     "switch": {
+      "live_power": {
+        "name": "Puissance en direct"
+      },
       "charging": {
         "name": "Charge"
       },
@@ -3271,6 +3304,24 @@
         "device_id": {
           "name": "Bornes de recharge",
           "description": "Sélection facultative de bornes pour une synchronisation ciblée."
+        }
+      }
+    },
+    "live_status_trial": {
+      "name": "Essai de l’état en direct",
+      "description": "Relevez les mesures en direct pendant une minute ou affichez-les dans les cinq capteurs de puissance et de charge existants.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Entrée de configuration Enphase",
+          "description": "Sélectionnez le site Enphase pour l’essai."
+        },
+        "confirm_display": {
+          "name": "Confirmer l’essai d’affichage",
+          "description": "Confirmez avoir vérifié la charge de la batterie et l’import depuis le réseau à l’aide d’indications indépendantes pour cette passerelle, et qu’aucun contrôle actif n’utilise les cinq capteurs."
+        },
+        "mode": {
+          "name": "Mode d’essai",
+          "description": "Choisissez “Capture en lecture seule” pour relever les mesures, “Afficher les mesures en direct” pour actualiser les capteurs, “Arrêter l’essai” pour revenir aux relevés périodiques ou “État de l’essai” pour consulter les mesures."
         }
       }
     },

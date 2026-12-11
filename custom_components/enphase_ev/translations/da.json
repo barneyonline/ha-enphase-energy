@@ -1,4 +1,21 @@
 {
+  "common": {
+    "live_power_card_charging": "Oplader",
+    "live_power_card_connecting": "Opretter forbindelse",
+    "live_power_card_discharging": "Aflader",
+    "live_power_card_exporting": "Leverer til elnettet",
+    "live_power_card_importing": "Henter fra elnettet",
+    "live_power_card_live_status": "Direkte",
+    "live_power_card_mqtt_sample": "MQTT-målinger",
+    "live_power_card_polling": "Regelmæssig opdatering",
+    "live_power_card_select_switch": "Vælg Enphase-kontakten »{switch_name}« i kortets indstillinger.",
+    "live_power_card_start": "Start liveeffekt",
+    "live_power_card_stop": "Stop liveeffekt",
+    "live_power_card_time_left": "{duration} tilbage",
+    "live_power_card_toggle_failed": "Home Assistant kunne ikke ændre liveeffektsessionen.",
+    "live_power_card_unavailable": "Liveeffekt er ikke tilgængelig",
+    "live_power_card_updated_at": "Opdateret kl. {time}"
+  },
   "config": {
     "step": {
       "user": {
@@ -109,6 +126,9 @@
     },
     "grid_envoy_serial_missing": {
       "message": "Kan ikke fastslå Envoy-serienummeret for dette anlæg."
+    },
+    "live_status_site_unavailable": {
+      "message": "Det valgte Enphase-anlæg er ikke tilgængeligt. Vælg et indlæst anlæg."
     },
     "grid_site_required": {
       "message": "Vælg præcis ét Enphase-sted."
@@ -598,6 +618,7 @@
           "api_timeout": "API-timeout (s)",
           "session_history_interval": "Sessionshistorik-interval (min)",
           "degraded_service_repair_issues": "Aktivér reparationer for forringede tjenester",
+          "mqtt_readings_enabled": "Aktivér MQTT-aflæsninger",
           "use_15_minute_power_average": "Brug 15-minutters gennemsnitseffekt"
         },
         "data_description": {
@@ -607,6 +628,7 @@
           "api_timeout": "Sekunder før API-anmodninger udløber. Standard: 15 s.",
           "session_history_interval": "Minutter at vente mellem hentninger af cloud-sessionhistorik. Standard: 10 min.",
           "degraded_service_repair_issues": "Opretter Repairs-problemer, når valgfrie Enphase-tjenester er forringede. Standard: Deaktiveret.",
+          "mqtt_readings_enabled": "Brug én MQTT-måling ved det aktive pollinginterval til visning af effekt og batteriets ladeniveau. Skydata bruges som reserve og til energitotaler og styring.",
           "use_15_minute_power_average": "Beregn gennemsnittet af produktion, net-, batteri- og forbrugseffekt over 15 minutter for at reducere spidser. Værdierne reagerer langsommere. Standard: Deaktiveret."
         }
       },
@@ -962,6 +984,14 @@
     }
   },
   "selector": {
+    "live_status_trial_mode": {
+      "options": {
+        "capture": "Skrivebeskyttet registrering",
+        "display": "Vis liveaflæsninger",
+        "status": "Prøvens tilstand",
+        "stop": "Stop prøven"
+      }
+    },
     "grid_profile_list_mode": {
       "options": {
         "commonly_used": "Almindeligt anvendte",
@@ -2659,6 +2689,9 @@
       }
     },
     "switch": {
+      "live_power": {
+        "name": "Effekt i realtid"
+      },
       "charging": {
         "name": "Opladning"
       },
@@ -3271,6 +3304,24 @@
         "device_id": {
           "name": "Ladere",
           "description": "Valgfrit valg af lader til målrettet synk."
+        }
+      }
+    },
+    "live_status_trial": {
+      "name": "Prøve med livedata",
+      "description": "Registrer ét minuts liveaflæsninger, eller vis dem i de fem eksisterende sensorer for effekt og ladestand.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Enphase config-indgang",
+          "description": "Vælg det Enphase-anlæg, der skal bruges til prøven."
+        },
+        "confirm_display": {
+          "name": "Bekræft visningsprøven",
+          "description": "Bekræft, at du har kontrolleret batteriopladning og import fra nettet mod uafhængige oplysninger for denne gateway, og at ingen aktive styringer anvender de fem sensorer."
+        },
+        "mode": {
+          "name": "Prøvetilstand",
+          "description": "Vælg “Skrivebeskyttet registrering” for at registrere, “Vis liveaflæsninger” for at opdatere sensorerne, “Stop prøven” for at vende tilbage til periodisk aflæsning eller “Prøvens tilstand” for at hente målingerne."
         }
       }
     },

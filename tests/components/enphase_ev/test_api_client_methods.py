@@ -9132,6 +9132,7 @@ async def test_site_livestream_authorizer_returns_payload() -> None:
             "X-Requested-With": "XMLHttpRequest",
         },
         allow_reauth=True,
+        sensitive_response=True,
     )
 
     await client.site_livestream_authorizer("GW-1", live_debug=True)
@@ -9139,6 +9140,28 @@ async def test_site_livestream_authorizer_returns_payload() -> None:
         f"{api.BASE_URL}/service/system_dashboard/api_internal/cs/sites/livestream"
         "?serial_num=GW-1&live_debug=true"
     )
+
+
+@pytest.mark.asyncio
+async def test_site_livestream_authorizer_omits_malformed_response_body(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    topic = "v1/live-stream/private-topic"
+    response = _FakeResponse(
+        status=200,
+        json_body=json.JSONDecodeError("Expecting value", "", 0),
+        text_body=f"Malformed authorizer response for {topic}",
+    )
+    response.headers = {"Content-Type": "application/json"}
+    client = _make_client(_FakeSession([response]))
+
+    with caplog.at_level(logging.DEBUG):
+        with pytest.raises(api.InvalidPayloadError) as error:
+            await client.site_livestream_authorizer("GW-1", allow_reauth=False)
+
+    assert "Invalid payload for site" in caplog.text
+    assert topic not in caplog.text
+    assert topic not in str(error.value)
 
 
 @pytest.mark.asyncio

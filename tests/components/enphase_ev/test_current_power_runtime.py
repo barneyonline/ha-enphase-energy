@@ -3,12 +3,18 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+
+from custom_components.enphase_ev.api_models import LiveStatusFrame
+from custom_components.enphase_ev.live_status import LIVE_STATUS_FIELDS
+from custom_components.enphase_ev.runtime_data import EnphaseRuntimeData
+
+from .random_ids import RANDOM_SERIAL
 
 
 @pytest.mark.asyncio
@@ -71,6 +77,52 @@ def test_refresh_due_respects_success_cache_ttl(
         lambda: 160.0,
     )
     assert coord.current_power_runtime.refresh_due() is True
+
+
+@pytest.mark.asyncio
+async def test_mqtt_frame_suppresses_periodic_and_direct_cloud_reads(
+    hass, config_entry, coordinator_factory
+) -> None:
+    coord = coordinator_factory()
+    coord.config_entry = config_entry
+    config_entry.runtime_data = EnphaseRuntimeData(coord)
+    fetcher = AsyncMock(return_value={"value": 400})
+    coord.client.latest_power = fetcher
+    current_power = coord.current_power_runtime
+    live_status = config_entry.runtime_data.live_status
+    assert current_power.refresh_due()
+
+    frame_published = asyncio.Event()
+    for key in LIVE_STATUS_FIELDS:
+        live_status.subscribe(key, frame_published.set, lambda: None)
+
+    gateway: str | None = RANDOM_SERIAL
+
+    def read_gateway() -> str | None:
+        return gateway
+
+    frame = LiveStatusFrame(50, 95, 45, 0, 75, datetime.now(timezone.utc))
+    live_status.start_sampling(
+        hass, read_gateway, AsyncMock(return_value=frame), interval=timedelta(minutes=1)
+    )
+    try:
+        assert current_power.refresh_due()
+        await asyncio.wait_for(frame_published.wait(), 5)
+        assert live_status.snapshot is frame
+        assert not current_power.refresh_due()
+        await coord._async_refresh_current_power_consumption()
+        fetcher.assert_not_awaited()
+
+        gateway = None
+        live_status.sync_gateway(read_gateway)
+        assert live_status.sampling_enabled
+        assert live_status.snapshot is None
+        assert current_power.refresh_due()
+        await coord._async_refresh_current_power_consumption()
+        fetcher.assert_awaited_once()
+        assert current_power.snapshot.w == 400
+    finally:
+        await live_status.async_stop_sampling()
 
 
 @pytest.mark.asyncio

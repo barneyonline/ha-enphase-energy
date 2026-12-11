@@ -1,4 +1,21 @@
 {
+  "common": {
+    "live_power_card_charging": "Latautuu",
+    "live_power_card_connecting": "Yhdistetään",
+    "live_power_card_discharging": "Purkautuu",
+    "live_power_card_exporting": "Syöttää verkkoon",
+    "live_power_card_importing": "Ottaa verkosta",
+    "live_power_card_live_status": "Reaaliajassa",
+    "live_power_card_mqtt_sample": "MQTT-lukemat",
+    "live_power_card_polling": "Säännöllinen kysely",
+    "live_power_card_select_switch": "Valitse kortin asetuksista Enphasen ”{switch_name}”-kytkin.",
+    "live_power_card_start": "Käynnistä reaaliaikainen tehonäkymä",
+    "live_power_card_stop": "Pysäytä reaaliaikainen tehonäkymä",
+    "live_power_card_time_left": "Jäljellä {duration}",
+    "live_power_card_toggle_failed": "Home Assistant ei voinut muuttaa reaaliaikaista tehonäkymää.",
+    "live_power_card_unavailable": "Reaaliaikainen tehonäkymä ei ole käytettävissä",
+    "live_power_card_updated_at": "Päivitetty klo {time}"
+  },
   "config": {
     "step": {
       "user": {
@@ -109,6 +126,9 @@
     },
     "grid_envoy_serial_missing": {
       "message": "Tämän kohteen Envoy-sarjanumeroa ei voida määrittää."
+    },
+    "live_status_site_unavailable": {
+      "message": "Valittu Enphase-järjestelmä ei ole käytettävissä. Valitse ladattu järjestelmä."
     },
     "grid_site_required": {
       "message": "Valitse täsmälleen yksi Enphase-kohde."
@@ -598,6 +618,7 @@
           "api_timeout": "API-aikakatkaisu (s)",
           "session_history_interval": "Istuntohistorian väli (min)",
           "degraded_service_repair_issues": "Ota heikentyneiden palvelujen korjaukset käyttöön",
+          "mqtt_readings_enabled": "Ota MQTT-lukemat käyttöön",
           "use_15_minute_power_average": "Käytä 15 minuutin keskitehoa"
         },
         "data_description": {
@@ -607,6 +628,7 @@
           "api_timeout": "Sekuntia ennen kuin API-pyynnöt aikakatkaistaan. Oletus: 15 s.",
           "session_history_interval": "Minuuttia odotettavana pilvikäyttöhistorian hakujen välillä. Oletus: 10 min.",
           "degraded_service_repair_issues": "Luo Repairs-ongelmia, kun valinnaiset Enphase-palvelut ovat heikentyneet. Oletus: Pois käytöstä.",
+          "mqtt_readings_enabled": "Käyttää aktiivisen kyselyvälin mukaista MQTT-näytettä tehon ja akun varaustason näyttämiseen. Pilvitietoja käytetään varalähteenä sekä energiasummiin ja ohjaukseen.",
           "use_15_minute_power_average": "Laskee tuotannon, sähköverkon, akun ja kulutuksen tehon keskiarvon 15 minuutin ajalta piikkien vähentämiseksi. Lukemat reagoivat hitaammin. Oletus: pois käytöstä."
         }
       },
@@ -962,6 +984,14 @@
     }
   },
   "selector": {
+    "live_status_trial_mode": {
+      "options": {
+        "capture": "Tallennus ilman muutoksia",
+        "display": "Näytä reaaliaikaiset lukemat",
+        "status": "Kokeilun tila",
+        "stop": "Lopeta kokeilu"
+      }
+    },
     "grid_profile_list_mode": {
       "options": {
         "commonly_used": "Yleisesti käytetyt",
@@ -2659,6 +2689,9 @@
       }
     },
     "switch": {
+      "live_power": {
+        "name": "Reaaliaikainen teho"
+      },
       "charging": {
         "name": "Lataus"
       },
@@ -3271,6 +3304,24 @@
         "device_id": {
           "name": "Laturit",
           "description": "Valinnainen laturin valinta kohdennettua synkronointia varten."
+        }
+      }
+    },
+    "live_status_trial": {
+      "name": "Reaaliaikaisten tietojen kokeilu",
+      "description": "Tallenna minuutin ajan reaaliaikaisia lukemia tai näytä ne viidessä nykyisessä teho- ja varaustasoanturissa.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Enphase-asetusten syöttö",
+          "description": "Valitse kokeiluun käytettävä Enphase-järjestelmä."
+        },
+        "confirm_display": {
+          "name": "Vahvista näyttökokeilu",
+          "description": "Vahvista, että vertasit tämän yhdyskäytävän akun latausta ja verkosta ottoa riippumattomiin tietoihin ja että yhdenkään aktiivisen ohjauksen käytössä ei ole näitä viittä anturia."
+        },
+        "mode": {
+          "name": "Kokeilutila",
+          "description": "Valitse “Tallennus ilman muutoksia” tallentaaksesi, “Näytä reaaliaikaiset lukemat” päivittääksesi anturit, “Lopeta kokeilu” palataksesi määräaikaisiin kyselyihin tai “Kokeilun tila” hakeaksesi lukemat."
         }
       }
     },

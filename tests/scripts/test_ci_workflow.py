@@ -546,6 +546,7 @@ def test_metadata_with_other_runtime_changes_keeps_tests(
         ("scripts/ci_manifest_metadata.py",),
         ("tests/scripts/test_ci_workflow.py",),
         ("tests/scripts/test_coverage_attribution.cjs",),
+        ("tests/scripts/test_live_power_card.cjs",),
         (
             ".github/workflows/tests.yml",
             "scripts/ci_manifest_metadata.py",

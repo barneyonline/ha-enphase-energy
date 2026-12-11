@@ -1,4 +1,5 @@
 import datetime as _dt
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -80,6 +81,148 @@ async def test_power_restore_continues_from_last_sample(monkeypatch):
 
 async def _async_none():
     return None
+
+
+async def test_charger_mqtt_state_without_restore_data_does_not_seed_estimated_power(
+    coordinator_factory,
+    monkeypatch,
+):
+    from homeassistant.core import State
+
+    from custom_components.enphase_ev.sensor import EnphasePowerSensor
+
+    coord = coordinator_factory()
+    sensor = EnphasePowerSensor(coord, next(iter(coord.serials)))
+    monkeypatch.setattr(
+        sensor, "async_get_last_extra_data", AsyncMock(return_value=None)
+    )
+    monkeypatch.setattr(
+        sensor,
+        "async_get_last_state",
+        AsyncMock(
+            return_value=State(
+                "sensor.charger_power",
+                "7074.55",
+                {"method": "charger_mqtt", "source": "live_status"},
+            )
+        ),
+    )
+    await sensor.async_added_to_hass()
+    assert sensor.native_value == 0
+    assert sensor.extra_state_attributes["method"] == "idle"
+
+
+@pytest.mark.parametrize(
+    ("status", "reported_at", "suppressed"),
+    [
+        ({"charging": False}, "2025-09-09T10:01:00Z[UTC]", True),
+        (
+            {"charging": "false", "pluggedIn": "0"},
+            "2025-09-09T10:01:00Z",
+            True,
+        ),
+        ({"pluggedIn": False}, "2025-09-09T10:01:00Z[UTC]", True),
+        ({"connectors": [{"pluggedIn": False}]}, "2025-09-09T10:01:00Z", True),
+        (
+            {"connectors": [{"connectorStatusType": "AVAILABLE"}]},
+            "2025-09-09T10:01:00Z",
+            True,
+        ),
+        (
+            {"connectors": [{"connectorStatusType": "SUSPENDED_EV"}]},
+            "2025-09-09T10:01:00Z",
+            True,
+        ),
+        ({"charging": False}, "2025-09-09T10:00:00Z", False),
+        ({"charging": False}, "2025-09-09T09:59:00Z", False),
+        ({"charging": False}, None, False),
+        ({"charging": False}, "²", False),
+        pytest.param({"charging": False}, "9" * 5000, False, id="oversized-epoch"),
+        ({"charging": False}, "0001-01-01T00:00:00+01:00", False),
+        ({"charging": False}, "2999-09-09T10:01:00Z", False),
+        ({"charging": True, "pluggedIn": False}, "2025-09-09T10:01:00Z", True),
+        (
+            {
+                "charging": True,
+                "connectors": [{"connectorStatusType": "AVAILABLE"}],
+            },
+            "2025-09-09T10:01:00Z",
+            True,
+        ),
+        (
+            {
+                "charging": "false",
+                "pluggedIn": "0",
+                "connectors": [{"connectorStatusType": "CHARGING"}],
+            },
+            "2025-09-09T10:01:00Z",
+            False,
+        ),
+        ({}, "2025-09-09T10:01:00Z", False),
+    ],
+)
+async def test_only_a_newer_explicit_idle_report_supersedes_scheduled_charger_power(
+    coordinator_factory, status, reported_at, suppressed
+):
+    from custom_components.enphase_ev.api_models import LiveChargerPower
+    from custom_components.enphase_ev.live_status import LiveStatusRuntime
+    from custom_components.enphase_ev.sensor import EnphasePowerSensor
+
+    coord = coordinator_factory()
+    serial = next(iter(coord.serials))
+    mqtt_received = _dt.datetime(2025, 9, 9, 10, 0, tzinfo=_dt.timezone.utc)
+    server_timestamp = mqtt_received + _dt.timedelta(minutes=2)
+    coord.client._json = AsyncMock(
+        return_value={
+            "data": {"chargers": [{"sn": serial, "lst_rpt_at": reported_at, **status}]},
+            "meta": {"serverTimeStamp": int(server_timestamp.timestamp() * 1000)},
+        }
+    )
+    coord._minimal_setup_refresh_active = True
+    coord.data = await coord._async_update_data()
+
+    sensor = EnphasePowerSensor(coord, serial)
+    power = LiveChargerPower(serial, 7100, mqtt_received)
+    runtime = LiveStatusRuntime()
+    runtime._charger_samples[serial] = power
+    sensor._charger_live_status = runtime
+
+    assert coord.data[serial]["sampled_at_ts"] == server_timestamp.timestamp()
+    assert sensor.native_value == (0 if suppressed else 7100)
+    attributes = sensor.extra_state_attributes
+    if suppressed:
+        assert "source" not in attributes
+    else:
+        assert attributes["source"] == "mqtt_sample"
+
+    runtime._live_chargers[serial] = power
+    assert sensor.native_value == 7100
+    assert sensor.extra_state_attributes["source"] == "live_status"
+
+    restarted = LiveChargerPower(serial, 1000, server_timestamp)
+    del runtime._live_chargers[serial]
+    runtime._charger_samples[serial] = restarted
+    assert sensor.native_value == 1000
+
+
+async def test_wrapped_explicit_idle_flags_do_not_change_existing_control_normalization(
+    coordinator_factory,
+):
+    coord = coordinator_factory()
+    serial = next(iter(coord.serials))
+    coord.client._json = AsyncMock(
+        return_value={
+            "data": {
+                "chargers": [{"sn": serial, "pluggedIn": "0", "charging": "false"}]
+            },
+        }
+    )
+
+    status = (await coord.client.status())["evChargerData"][0]
+    assert status["pluggedIn"] is True
+    assert status["charging"] == "false"
+    assert status["status_plugged"] is False
+    assert status["status_charging"] is False
 
 
 def test_power_restore_data_rejects_invalid_values():

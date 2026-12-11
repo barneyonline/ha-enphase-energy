@@ -145,6 +145,15 @@ def async_setup_services(
         }
     )
     REQUEST_GRID_OTP_SCHEMA = vol.Schema({vol.Required("config_entry_id"): cv.string})
+    LIVE_STATUS_TRIAL_SCHEMA = vol.Schema(
+        {
+            vol.Required("config_entry_id"): cv.string,
+            vol.Optional("mode", default="capture"): vol.In(
+                ("capture", "display", "stop", "status")
+            ),
+            vol.Optional("confirm_display", default=False): cv.boolean,
+        }
+    )
     SET_GRID_MODE_SCHEMA = vol.Schema(
         {
             vol.Required("config_entry_id"): cv.string,
@@ -992,6 +1001,33 @@ def async_setup_services(
             )
         return {"results": results}
 
+    async def _svc_live_status_trial(call: ServiceCall) -> dict[str, object]:
+        runtime = router.runtime_for_entry_id(call.data["config_entry_id"])
+        if runtime is None:
+            _raise_service_validation(
+                "live_status_site_unavailable",
+                message="The selected Enphase site is unavailable. Select a loaded site.",
+            )
+        trial = runtime.live_status
+        mode = call.data["mode"]
+        if mode == "stop":
+            await trial.async_stop()
+            return trial.report()
+        if mode == "status":
+            return trial.report(include_polling=True)
+        coord = runtime.coordinator
+        serial = coord.inventory_view.primary_gateway_serial()
+        if serial is None:
+            return trial.report("gateway_unavailable")
+        if mode == "display":
+            if not trial.has_capture_evidence(serial):
+                return trial.report("capture_required")
+            if not call.data["confirm_display"]:
+                return trial.report("confirmation_required")
+        return trial.start(
+            hass, coord.client.capture_live_status, serial, display=mode == "display"
+        )
+
     async def _svc_request_grid_otp(call: ServiceCall) -> None:
         coord = _get_coordinator_for_entry_id(call.data["config_entry_id"])
         if coord is None:
@@ -1578,6 +1614,14 @@ def async_setup_services(
         hass, DOMAIN, "start_charging", _svc_start, START_SCHEMA
     )
     async_register_admin_service(hass, DOMAIN, "stop_charging", _svc_stop, STOP_SCHEMA)
+    async_register_admin_service(
+        hass,
+        DOMAIN,
+        "live_status_trial",
+        _svc_live_status_trial,
+        LIVE_STATUS_TRIAL_SCHEMA,
+        supports_response=supports_response.OPTIONAL,
+    )
 
     async_register_admin_service(
         hass,
