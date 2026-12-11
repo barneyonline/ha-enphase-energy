@@ -150,6 +150,9 @@ cooldown.
 Export Limit settings and intent changes notify the associated entities.
 The Export Limit sensor also publishes successful readback timestamps for
 freshness consumers. Recorder excludes this timestamp from stored attributes.
+The Export Limit select shows the requested option during preparation and while
+the request is pending. It returns to gateway readback after rejection or when the
+request becomes unconfirmed. A durable unresolved request still blocks writes.
 The guided Export Limit menu uses one Enable Export Limit action for both zero
 and nonzero limits: 0 W requests no grid export, and a positive value sets the
 maximum permitted export power. Both proceed through the same confirmation step.
@@ -540,6 +543,16 @@ Runtime managers keep endpoint-family behavior out of the main coordinator:
   scheduler backoff still applies. Failed or cancelled submissions do not replace
   confirmed device values. Internal Start/Stop mode enforcement uses the same
   guarded confirmation path and cannot overwrite another pending mode request.
+  The next write can use a newer explicit preference from charger status
+  after a scheduler read. The effective charging mode and schedule activity
+  do not replace that preference. Charger preferences use the device's sample
+  time when available, so a repeated sample cannot undo a new confirmation.
+  Conflicting status without newer evidence is verified through the scheduler
+  after its existing lookup cache expires.
+  The System Profile and Charge Mode selects display the requested option while
+  their own control updates are pending. Their read-only sensors continue to
+  show confirmed values. A failed, cancelled, or unconfirmed update returns
+  the select to the confirmed value.
 - `control_updates.py` tracks command progress separately from entity state and
   availability. `control_values.py` defines readback contracts. Runtime command
   decorators cover entity actions and services at the same boundary; related

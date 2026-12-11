@@ -190,7 +190,6 @@ from .evse_runtime import (
     EvseRuntime,
     apply_evse_settings_payload,
     evse_power_is_actively_charging,
-    resolve_charge_mode_solar_choices,
 )
 from .evse_power import (
     EVSE_ACTIVE_POWER_STATUSES,
@@ -533,6 +532,14 @@ def _first_mapping_or_empty(value: object) -> dict[str, Any]:
         if isinstance(first, dict):
             return first
     return {}
+
+
+def _charger_last_report(charger: Mapping[str, object]) -> object:
+    return (
+        charger.get("lst_rpt_at")
+        or charger.get("lastReportedAt")
+        or charger.get("last_reported_at")
+    )
 
 
 def _power_as_float(raw: object) -> float | None:
@@ -1395,8 +1402,8 @@ class EnphaseCoordinator(
         charger_data = {
             serial: {
                 **payload,
-                "charge_mode_solar_modes": resolve_charge_mode_solar_choices(
-                    self.client, serial, payload
+                "charge_mode_solar_modes": self.evse_runtime.resolve_charge_mode_solar_choices(
+                    serial, payload
                 ).effective,
             }
             for serial, payload in data.items()
@@ -1412,6 +1419,10 @@ class EnphaseCoordinator(
             current_power=current_power,
             vpp=self.vpp_runtime.snapshot,
             evse=self.evse_runtime.snapshot,
+            charge_mode_readbacks=tuple(
+                (serial, self.evse_runtime.latest_charge_mode_readback(serial, row=row))
+                for serial, row in sorted(data.items())
+            ),
             evse_control_readiness=self.evse_runtime.cached_evse_control_readiness(
                 data
             ),
@@ -5027,9 +5038,21 @@ class EnphaseCoordinator(
             recorded_serials.add(sn)
             self._ensure_serial_tracked(sn)
             records.append((sn, obj))
-            if self.evse_runtime.charge_mode_readback_pending(
-                sn
-            ) or not self._has_embedded_charge_mode_preference(obj):
+            verify_charge_mode = (
+                status_received_at is not None
+                and sn in (self._status_charger_data_serials or ())
+                and self.evse_runtime.record_charge_mode_status(
+                    sn,
+                    self._embedded_charge_mode_preferences(obj),
+                    status_received_at,
+                    sampled_at=charger_sample_datetime(_charger_last_report(obj)),
+                )
+            )
+            if (
+                verify_charge_mode
+                or self.evse_runtime.charge_mode_readback_pending(sn)
+                or not self._has_embedded_charge_mode_preference(obj)
+            ):
                 charge_mode_candidates.append(sn)
 
         if (
@@ -5125,11 +5148,7 @@ class EnphaseCoordinator(
             smart_ev = obj.get("smartEV")
             if not isinstance(smart_ev, dict):
                 smart_ev = {}
-            last_rpt = (
-                obj.get("lst_rpt_at")
-                or obj.get("lastReportedAt")
-                or obj.get("last_reported_at")
-            )
+            last_rpt = _charger_last_report(obj)
             # Only a charger report can supersede newer MQTT charging watts.
             status_reported_at = obj.get("status_reported_at") or last_rpt
             report_from_envelope = not last_rpt
@@ -6090,14 +6109,20 @@ class EnphaseCoordinator(
 
     def _has_embedded_charge_mode_preference(self, obj: dict[str, object]) -> bool:
         """Check for a preference that can stand in for a scheduler read."""
-        if not isinstance(obj, dict):
-            return False
-        for key in ("chargeMode", "chargingMode", "charge_mode"):
-            if obj.get(key) is not None:
-                return True
+        return isinstance(obj, dict) and any(
+            value is not None for value in self._embedded_charge_mode_preferences(obj)
+        )
+
+    @staticmethod
+    def _embedded_charge_mode_preferences(obj: dict[str, object]) -> tuple[object, ...]:
         # Schedule status and window type describe policy activity, so they
         # cannot replace the selected preference reported by the scheduler.
-        return bool(_mapping_or_empty(obj.get("sch_d")).get("mode"))
+        return (
+            obj.get("chargeMode"),
+            obj.get("chargingMode"),
+            obj.get("charge_mode"),
+            _mapping_or_empty(obj.get("sch_d")).get("mode") or None,
+        )
 
     @staticmethod
     def _coerce_utc_datetime(value: object) -> datetime | None:

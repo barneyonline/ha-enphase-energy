@@ -26,11 +26,14 @@ from .api import (
     SchedulerUnavailable,
     runtime_read_scope,
 )
+from .api_client.common import check_enlighten_read_current, narrow_read_scope
 from .api_client.errors import EnlightenReadSuperseded
+from .api_client.evse_surface import VerifiedChargeModeResult
 from .ev_battery_preferences import preferences_for
 from .control_updates import (
     cached_evse_dispatch_scope,
     control_readback,
+    current_control_value,
     evse_amp_capability_ready,
     evse_control_status_ready,
     require_evse_amp_capability,
@@ -79,7 +82,6 @@ from .summary import (
 )
 
 if TYPE_CHECKING:
-    from .api import EnphaseEVClient
     from .coordinator import EnphaseCoordinator
 
 
@@ -198,32 +200,6 @@ class ChargeModeSolarChoices:
     observed_at: str | None = None
 
 
-def resolve_charge_mode_solar_choices(
-    client: EnphaseEVClient, sn: str, data: Mapping[str, object]
-) -> ChargeModeSolarChoices:
-    """Determine visible scheduler choices without altering the cache."""
-    advertised = getattr(client, "charge_mode_solar_modes", None)
-    modes = advertised(sn) if callable(advertised) else None
-    modes = modes if isinstance(modes, tuple) else None
-    explicit = _observed_charge_mode_preference(data)
-    if explicit not in ("SMART_CHARGING", "GREEN_CHARGING"):
-        return ChargeModeSolarChoices(modes, modes)
-    if modes is None:
-        return ChargeModeSolarChoices(None, (explicit,))
-    if modes and explicit not in modes:
-        # A confirmation can publish old charger data before the poll commits.
-        # Only a newer observation may supersede existing scheduler choices.
-        observed_at = data.get("fetched_at_utc")
-        observed_at = observed_at if isinstance(observed_at, str) else None
-        if client.charge_mode_observation_can_replace_solar_modes(
-            sn, observed_at=observed_at
-        ):
-            return ChargeModeSolarChoices(
-                modes, (explicit,), replaces_advertised=True, observed_at=observed_at
-            )
-    return ChargeModeSolarChoices(modes, modes)
-
-
 @dataclass(slots=True)
 class ChargeModeStartPreferences:
     mode: str | None = None
@@ -255,6 +231,8 @@ class EvseRuntime:
         self._charging_command_tokens: dict[str, object] = {}
         self._charging_command_locks: dict[str, asyncio.Lock] = {}
         self._charge_mode_submitting: set[str] = set()
+        self._charge_mode_scheduler_received_at: dict[str, datetime] = {}
+        self._charge_mode_status_readbacks: dict[str, tuple[str, datetime]] = {}
         self._reload_needs_fresh_status = False
         self._reload_observed_evse_serials: frozenset[str] = frozenset()
         self._reload_read_expires_utc: datetime | None = None
@@ -784,6 +762,12 @@ class EvseRuntime:
         else:
             coord._serial_order = [sn for sn in keep_serials]
         self.state.prune(keep_serials)
+        for readbacks in (
+            self._charge_mode_scheduler_received_at,
+            self._charge_mode_status_readbacks,
+        ):
+            for sn in readbacks.keys() - keep_serials:
+                del readbacks[sn]
         for (_family, serial, _keys), lookup in self._shared_lookups.items():
             if serial not in keep_serials:
                 lookup.task.cancel()
@@ -867,12 +851,13 @@ class EvseRuntime:
             if status_norm != SUSPENDED_EVSE_STATUS:
                 continue
             mode_raw = info.get("charge_mode_pref") or info.get("charge_mode")
-            mode = ""
+            mode: str | None = ""
             if mode_raw is not None:
                 try:
                     mode = str(mode_raw).strip().upper()
                 except Exception:
                     mode = ""
+            mode = self.charge_mode_control_value(sn_str, mode)
             if mode in {"GREEN_CHARGING", "SMART_CHARGING"}:
                 _LOGGER.debug(
                     "Skipping auto-resume for charger %s because mode is %s",
@@ -954,8 +939,10 @@ class EvseRuntime:
                 redact_identifier(sn_str),
             )
             return
-        amps = coord.pick_start_amps(sn_str)
         prefs = coord._charge_mode_start_preferences(sn_str)
+        if prefs.mode in {"GREEN_CHARGING", "SMART_CHARGING"}:
+            return
+        amps = coord.pick_start_amps(sn_str)
         try:
             result = await self.async_issue_start_charging(
                 sn_str,
@@ -980,7 +967,7 @@ class EvseRuntime:
             )
             return
         if prefs.enforce_mode:
-            await coord._ensure_charge_mode(sn_str, prefs.enforce_mode)
+            await self._ensure_unchanged_charge_mode(sn_str, prefs.enforce_mode)
         if not self._charging_command_is_current(sn_str, token):
             return
         _LOGGER.info(
@@ -1178,7 +1165,7 @@ class EvseRuntime:
             coord.set_charging_expectation(sn_str, True, hold_for=hold_seconds)
             coord.kick_fast(int(hold_seconds))
             if prefs.enforce_mode:
-                await coord._ensure_charge_mode(sn_str, prefs.enforce_mode)
+                await self._ensure_unchanged_charge_mode(sn_str, prefs.enforce_mode)
             if not self._charging_command_is_current(sn_str, token):
                 return self._charging_result_after_command_change(result)
             await coord.async_request_refresh()
@@ -1347,7 +1334,7 @@ class EvseRuntime:
             coord.set_charging_expectation(sn_str, False, hold_for=hold_seconds)
             coord.kick_fast(fast_seconds)
             if prefs.enforce_mode == "SCHEDULED_CHARGING":
-                await coord._ensure_charge_mode(sn_str, prefs.enforce_mode)
+                await self._ensure_unchanged_charge_mode(sn_str, prefs.enforce_mode)
             if not self._charging_command_is_current(sn_str, token):
                 return self._charging_result_after_command_change(result)
             await coord.async_request_refresh()
@@ -1874,22 +1861,37 @@ class EvseRuntime:
             cached is not None and not self.charge_mode_confirmation_active(sn)
         ):
             return cached
+        previous_readback = self.state._charge_mode_cache.get(sn)
+        previous_status_readback = self._charge_mode_status_readbacks.get(sn)
+
+        def is_current() -> bool:
+            return (
+                self.coordinator.runtime_active
+                and self.state._charge_mode_pending.get(sn) is pending
+                and self.state._charge_mode_cache.get(sn) is previous_readback
+                and (
+                    self.charge_mode_confirmation_active(sn)
+                    or self._charge_mode_status_readbacks.get(sn)
+                    is previous_status_readback
+                )
+            )
+
         now = time.monotonic()
         try:
-            mode = self.normalize_charge_mode_preference(
-                await self.coordinator.client.charge_mode(sn)
-            )
-        except SchedulerUnavailable as err:
-            self.coordinator.note_scheduler_unavailable(err)
-            return None
+            with narrow_read_scope(is_current=is_current):
+                try:
+                    response = await self.coordinator.client.charge_mode(sn)
+                except SchedulerUnavailable as err:
+                    check_enlighten_read_current()
+                    self.coordinator.note_scheduler_unavailable(err)
+                    return None
+                check_enlighten_read_current()
+                mode = self.normalize_charge_mode_preference(response)
         except Exception:
-            mode = None
-        # A lookup started before a write cannot confirm or overwrite that write.
-        if self.state._charge_mode_pending.get(sn) is not pending:
             return None
         if mode:
+            self._cache_scheduler_charge_mode(sn, mode, now)
             self.coordinator.mark_scheduler_available()
-            self.state._charge_mode_cache[sn] = (mode, now)
             if pending is not None and mode == pending[0]:
                 self.state._charge_mode_pending.pop(sn)
         return mode
@@ -2148,7 +2150,13 @@ class EvseRuntime:
         normalized = self.normalize_charge_mode_preference(mode)
         if normalized is None:
             return
-        self.state._charge_mode_cache[str(sn)] = (normalized, time.monotonic())
+        self._cache_scheduler_charge_mode(str(sn), normalized, time.monotonic())
+
+    def _cache_scheduler_charge_mode(
+        self, sn: str, mode: str, cached_at: float
+    ) -> None:
+        self.state._charge_mode_cache[sn] = (mode, cached_at)
+        self._charge_mode_scheduler_received_at[sn] = dt_util.utcnow()
 
     def set_green_battery_cache(
         self, sn: str, enabled: bool, supported: bool = True
@@ -2263,12 +2271,15 @@ class EvseRuntime:
     ) -> None:
         sn_str = str(sn)
         self._require_charge_mode_control(sn_str)
+        controls = self.coordinator.control_updates
+        key = ("charge_mode", sn_str)
+        update = controls.updates[key]
         self.state._charge_mode_pending[sn_str] = (mode, time.monotonic())
         self._charge_mode_submitting.add(sn_str)
         self.coordinator.publish_runtime_state_update("charge_mode")
         accepted = False
         try:
-            await self.coordinator.client.set_charge_mode(
+            result = await self.coordinator.client.set_charge_mode(
                 sn_str,
                 mode,
                 previous_mode=previous_mode,
@@ -2289,6 +2300,15 @@ class EvseRuntime:
                 self.state._charge_mode_pending.pop(sn_str, None)
                 self.coordinator.publish_runtime_state_update("charge_mode")
         if self.coordinator.runtime_active:
+            if (
+                controls.is_submitting(key, update)
+                and isinstance(result, VerifiedChargeModeResult)
+                and result.get("mode") == mode
+            ):
+                self.set_charge_mode_cache(sn_str, mode)
+                self.state._charge_mode_pending.pop(sn_str, None)
+                controls.observe(*key, {"mode": mode}, controls.read_tokens())
+            controls.finish(key, update)
             self.coordinator.mark_scheduler_available()
             await self.coordinator.async_request_refresh()
 
@@ -2859,8 +2879,140 @@ class EvseRuntime:
         for raw in candidates:
             value = self.normalize_charge_mode_preference(raw)
             if value is not None:
-                return value
+                return self.charge_mode_control_value(sn_str, value)
+        return self.charge_mode_control_value(sn_str, None)
+
+    def charge_mode_control_value(self, sn: str, fallback: str | None) -> str | None:
+        """Resolve the confirmed mode for entities and write admission."""
+        if (
+            readback := self.latest_charge_mode_readback(sn, observed_only=True)
+        ) is not None:
+            return readback
+        return current_control_value(
+            self.coordinator, "charge_mode", "mode", fallback, sn
+        )
+
+    def record_charge_mode_status(
+        self,
+        sn: str,
+        candidates: Iterable[object],
+        received_at: datetime,
+        *,
+        sampled_at: datetime | None = None,
+    ) -> bool:
+        """Record a current charger preference or request scheduler verification."""
+        if sampled_at is not None and sampled_at > received_at:
+            sampled_at = None
+        observed_at = sampled_at or received_at
+        previous = self._charge_mode_status_readbacks.get(sn)
+        scheduler_time = self._charge_mode_scheduler_received_at.get(sn)
+        for candidate in candidates:
+            if mode := self.normalize_charge_mode_preference(candidate):
+                if sampled_at is None and previous is not None and mode == previous[0]:
+                    return mode != self.latest_charge_mode_readback(
+                        sn, observed_only=True
+                    )
+                if (previous is None or observed_at > previous[1]) and (
+                    scheduler_time is None
+                    or (sampled_at is not None and observed_at > scheduler_time)
+                ):
+                    self._charge_mode_status_readbacks[sn] = (mode, observed_at)
+                    self.coordinator.control_updates.record_confirmed_values(
+                        ("charge_mode", sn), {"mode": mode}
+                    )
+                    return False
+                confirmed = self.latest_charge_mode_readback(sn, observed_only=True)
+                return confirmed is not None and mode != confirmed
+        return False
+
+    def _newer_charge_mode_status(self, sn: str) -> tuple[str, datetime] | None:
+        scheduler_time = self._charge_mode_scheduler_received_at.get(sn)
+        status = self._charge_mode_status_readbacks.get(sn)
+        if status is not None and (
+            scheduler_time is None or status[1] > scheduler_time
+        ):
+            return status
         return None
+
+    def _confirmed_scheduler_charge_mode(self, sn: str) -> str | None:
+        cached = self.state._charge_mode_cache.get(sn)
+        if cached is None or sn not in self._charge_mode_scheduler_received_at:
+            return None
+        # Retain a readback that was still valid when the request began, or was
+        # acquired later. A new request does not renew an expired cache entry.
+        update = self.coordinator.control_updates.updates.get(("charge_mode", sn))
+        if update is not None and update.started - cached[1] < CHARGE_MODE_CACHE_TTL:
+            return cached[0]
+        return self.cached_charge_mode_preference(sn)
+
+    def resolve_charge_mode_solar_choices(
+        self, sn: str, data: Mapping[str, object]
+    ) -> ChargeModeSolarChoices:
+        """Determine visible scheduler choices without altering the cache."""
+        client = self.coordinator.client
+        advertised = getattr(client, "charge_mode_solar_modes", None)
+        modes = advertised(sn) if callable(advertised) else None
+        modes = modes if isinstance(modes, tuple) else None
+        status = self._newer_charge_mode_status(sn)
+        explicit: str | None
+        observed_at: str | None
+        if status is not None:
+            explicit, status_observed_at = status
+            observed_at = status_observed_at.isoformat()
+        elif (explicit := self._confirmed_scheduler_charge_mode(sn)) is not None:
+            observed_at = None
+        else:
+            explicit = _observed_charge_mode_preference(data)
+            fetched_at = data.get("fetched_at_utc")
+            observed_at = fetched_at if isinstance(fetched_at, str) else None
+        if explicit not in ("SMART_CHARGING", "GREEN_CHARGING"):
+            return ChargeModeSolarChoices(modes, modes)
+        if modes is None:
+            return ChargeModeSolarChoices(None, (explicit,))
+        if (
+            modes
+            and explicit not in modes
+            and client.charge_mode_observation_can_replace_solar_modes(
+                sn, observed_at=observed_at
+            )
+        ):
+            return ChargeModeSolarChoices(
+                modes, (explicit,), replaces_advertised=True, observed_at=observed_at
+            )
+        return ChargeModeSolarChoices(modes, modes)
+
+    def latest_charge_mode_readback(
+        self,
+        sn: str,
+        *,
+        row: Mapping[str, object] | None = None,
+        observed_only: bool = False,
+    ) -> str | None:
+        """Choose between an explicit charger preference and fresh scheduler readback."""
+        status = self._newer_charge_mode_status(sn)
+        if status is not None:
+            return status[0]
+        if (scheduler := self._confirmed_scheduler_charge_mode(sn)) is not None:
+            return scheduler
+        if observed_only:
+            return None
+        return self.charge_mode_preference_fallback(sn, row=row)
+
+    def charge_mode_preference_fallback(
+        self, sn: str, *, row: Mapping[str, object] | None = None
+    ) -> str | None:
+        """Resolve the normalized row preference or a still-fresh cached value."""
+        if row is None:
+            try:
+                row = (self.coordinator.data or {}).get(sn)
+            except Exception:
+                row = None
+        row = row if isinstance(row, Mapping) else {}
+        return (
+            self.normalize_charge_mode_preference(row.get("charge_mode_pref"))
+            or self.normalize_charge_mode_preference(row.get("charge_mode"))
+            or self.cached_charge_mode_preference(sn)
+        )
 
     def battery_profile_charge_mode_preference(self, sn: str) -> str | None:
         coord = self.coordinator
@@ -2978,6 +3130,12 @@ class EvseRuntime:
             strict=strict,
             enforce_mode=enforce_mode,
         )
+
+    async def _ensure_unchanged_charge_mode(self, sn: str, target_mode: str) -> None:
+        """Skip enforcement if the preference changed during the charging action."""
+        observed = self.latest_charge_mode_readback(sn, observed_only=True)
+        if observed in (None, target_mode):
+            await self.coordinator._ensure_charge_mode(sn, target_mode)
 
     async def async_ensure_charge_mode(self, sn: str, target_mode: str) -> None:
         sn_str = str(sn)

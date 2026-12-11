@@ -15,9 +15,10 @@ import pytest
 from homeassistant.exceptions import ServiceValidationError
 from homeassistant.util import dt as dt_util
 
-from custom_components.enphase_ev.api import SchedulerUnavailable
+from custom_components.enphase_ev.api import SchedulerUnavailable, guarded_read_scope
 from custom_components.enphase_ev.const import AUTH_APP_SETTING, EVSE_STATUS_VALID_UNTIL
 from custom_components.enphase_ev.evse_runtime import (
+    CHARGE_MODE_CONFIRMATION_FAST_S,
     EVSE_LOOKUP_CONCURRENCY,
     FAST_TOGGLE_POLL_HOLD_S,
     ChargeModeResolution,
@@ -28,6 +29,7 @@ from custom_components.enphase_ev.evse_runtime import (
 
 
 from .conftest import confirm_cached_reload_chargers
+from .random_ids import RANDOM_SERIAL
 
 
 @pytest.fixture(autouse=True)
@@ -95,6 +97,91 @@ async def test_charge_mode_waits_for_fresh_readback(coordinator_factory):
     assert not runtime.snapshot.pending_charge_modes
 
 
+@pytest.mark.parametrize(
+    ("previous_mode", "rejected_put", "confirmed"),
+    [
+        (None, False, True),
+        ("", False, True),
+        ("MANUAL_CHARGING", True, True),
+        ("MANUAL_CHARGING", False, False),
+        ("SCHEDULED_CHARGING", False, False),
+    ],
+)
+async def test_charge_mode_uses_exact_readback_from_the_write_helper(
+    coordinator_factory, previous_mode, rejected_put, confirmed
+):
+    from custom_components.enphase_ev.select import ChargeModeSelect
+
+    coord = coordinator_factory()
+    coord.data[RANDOM_SERIAL]["charge_mode_pref"] = "MANUAL_CHARGING"
+    coord.client.charge_mode = AsyncMock(return_value="SCHEDULED_CHARGING")
+    coord.client._json = AsyncMock(
+        return_value={
+            "status": "accepted",
+            "mode": "SCHEDULED_CHARGING",
+            "verified_after_error": True,
+        },
+        side_effect=_client_response_error(400) if rejected_put else None,
+    )
+    coord.async_request_refresh = AsyncMock(side_effect=TimeoutError)
+    select = ChargeModeSelect(coord, RANDOM_SERIAL)
+
+    with pytest.raises(TimeoutError):
+        await coord.evse_runtime.async_set_charge_mode(
+            RANDOM_SERIAL, "SCHEDULED_CHARGING", previous_mode=previous_mode
+        )
+
+    update = coord.control_updates.updates[("charge_mode", RANDOM_SERIAL)]
+    assert update.status == ("confirmed" if confirmed else "pending")
+    assert select.current_option == ("Scheduled" if confirmed else "Manual")
+    assert coord.client.charge_mode.await_count == int(confirmed)
+    assert coord.client._json.await_count == int(previous_mode == "MANUAL_CHARGING")
+
+
+@pytest.mark.parametrize("action", ["start_charging", "stop_charging", "auto_resume"])
+@pytest.mark.parametrize("confirm_during_action", [False, True])
+async def test_charging_does_not_restore_previous_charge_mode(
+    coordinator_factory, action, confirm_during_action
+):
+    coord = coordinator_factory(
+        data={
+            RANDOM_SERIAL: {"plugged": True, "charge_mode_pref": "SCHEDULED_CHARGING"}
+        }
+    )
+    runtime = coord.evse_runtime
+    coord.client.set_charge_mode = AsyncMock(return_value={})
+    coord.client.charge_mode = AsyncMock(return_value="MANUAL_CHARGING")
+    coord.async_request_refresh = AsyncMock()
+    coord.async_start_streaming = AsyncMock()
+
+    async def confirm_manual():
+        await runtime.async_set_charge_mode(RANDOM_SERIAL, "MANUAL_CHARGING")
+        await runtime.async_get_charge_mode(RANDOM_SERIAL)
+        assert (
+            coord.control_updates.updates[("charge_mode", RANDOM_SERIAL)].status
+            == "confirmed"
+        )
+        assert coord.data[RANDOM_SERIAL]["charge_mode_pref"] == "SCHEDULED_CHARGING"
+
+    async def send_charging_action(*_args, **_kwargs):
+        if confirm_during_action:
+            await confirm_manual()
+        return {"status": "ok"}
+
+    send = AsyncMock(side_effect=send_charging_action)
+    provider_action = "start_charging" if action == "auto_resume" else action
+    setattr(coord.client, provider_action, send)
+    if not confirm_during_action:
+        await confirm_manual()
+
+    await getattr(runtime, f"async_{action}")(RANDOM_SERIAL)
+
+    send.assert_awaited_once()
+    coord.client.set_charge_mode.assert_awaited_once_with(
+        RANDOM_SERIAL, "MANUAL_CHARGING", previous_mode=None
+    )
+
+
 async def test_charge_mode_submission_blocks_confirmation(coordinator_factory):
     coord = coordinator_factory(serials=["EV1"])
     runtime = coord.evse_runtime
@@ -160,6 +247,108 @@ async def test_charge_mode_ignores_lookup_started_before_request(coordinator_fac
     assert await lookup is None
     assert runtime.snapshot.pending_charge_modes["EV1"] == "SCHEDULED_CHARGING"
     assert not runtime.snapshot.charge_modes
+
+
+@pytest.mark.parametrize("retired", [False, True])
+@pytest.mark.parametrize("unavailable", [False, True])
+async def test_charge_mode_readback_preserves_enclosing_read_authority(
+    coordinator_factory, retired, unavailable
+):
+    coord = coordinator_factory()
+    runtime = coord.evse_runtime
+    started, release = asyncio.Event(), asyncio.Event()
+    authorized = True
+
+    async def fetch(*_args, **_kwargs):
+        started.set()
+        await release.wait()
+        if unavailable:
+            raise SchedulerUnavailable(
+                "Scheduler was unavailable during the old request"
+            )
+        return {
+            "data": {
+                "modes": {
+                    "smartCharging": {"enabled": True, "chargingMode": "SMART_CHARGING"}
+                }
+            }
+        }
+
+    coord.client._json = AsyncMock(side_effect=fetch)
+    coord.note_scheduler_unavailable = Mock()
+    with guarded_read_scope(lambda: authorized):
+        readback = asyncio.create_task(runtime.async_get_charge_mode(RANDOM_SERIAL))
+    try:
+        await asyncio.wait_for(started.wait(), timeout=5)
+        if retired:
+            coord.mark_runtime_stopped()
+        else:
+            authorized = False
+    finally:
+        release.set()
+        await asyncio.gather(readback, return_exceptions=True)
+
+    assert readback.result() is None
+    assert coord.client.charge_mode_solar_modes(RANDOM_SERIAL) is None
+    assert runtime.cached_charge_mode_preference(RANDOM_SERIAL) is None
+    coord.note_scheduler_unavailable.assert_not_called()
+
+
+@pytest.mark.parametrize("expired_request", [False, True])
+@pytest.mark.parametrize("mode_changed", [False, True])
+async def test_background_scheduler_lookup_preserves_newer_charger_preference(
+    coordinator_factory, expired_request, mode_changed
+):
+    from custom_components.enphase_ev.select import ChargeModeSelect
+
+    coord = coordinator_factory()
+    runtime = coord.evse_runtime
+    if expired_request:
+        expired_at = time.monotonic() - CHARGE_MODE_CONFIRMATION_FAST_S
+        runtime.set_charge_mode_cache(RANDOM_SERIAL, "MANUAL_CHARGING")
+        runtime.state._charge_mode_cache[RANDOM_SERIAL] = (
+            "MANUAL_CHARGING",
+            expired_at,
+        )
+        runtime.state._charge_mode_pending[RANDOM_SERIAL] = (
+            "SMART_CHARGING",
+            expired_at,
+        )
+    if not mode_changed:
+        sampled = datetime.now(UTC)
+        runtime.record_charge_mode_status(
+            RANDOM_SERIAL, ("GREEN_CHARGING",), sampled, sampled_at=sampled
+        )
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def fetch(*_args, **_kwargs):
+        started.set()
+        await release.wait()
+        return {
+            "data": {
+                "modes": {
+                    "smartCharging": {"enabled": True, "chargingMode": "SMART_CHARGING"}
+                }
+            }
+        }
+
+    coord.client._json = AsyncMock(side_effect=fetch)
+    select = ChargeModeSelect(coord, RANDOM_SERIAL)
+    readback = asyncio.create_task(runtime.async_get_charge_mode(RANDOM_SERIAL))
+    try:
+        await asyncio.wait_for(started.wait(), timeout=5)
+        sampled = datetime.now(UTC)
+        runtime.record_charge_mode_status(
+            RANDOM_SERIAL, ("GREEN_CHARGING",), sampled, sampled_at=sampled
+        )
+        assert select.current_option == "Green"
+    finally:
+        release.set()
+        await asyncio.gather(readback, return_exceptions=True)
+
+    assert readback.result() is None
+    assert coord.client.charge_mode_solar_modes(RANDOM_SERIAL) is None
+    assert select.current_option == "Green"
 
 
 def test_charge_mode_confirmation_fast_polling_is_bounded(

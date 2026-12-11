@@ -568,7 +568,8 @@ async def test_incomplete_status_feedback_cannot_override_ai(
 
     await runtime.async_refresh_battery_status(force=True)
     assert coord.control_updates.values[("system_profile", None)]["profile_key"] is None
-    assert SystemProfileSelect(coord).current_option == "AI Optimisation"
+    assert coord.battery_configuration_profile == "ai_optimisation"
+    assert SystemProfileSelect(coord).current_option == "Self-Consumption"
     with pytest.raises(ServiceValidationError):
         await ChargeFromGridSwitch(coord).async_turn_on()
 
@@ -601,7 +602,8 @@ async def test_rejected_profile_feedback_cannot_override_ai(
         coord.client.storm_guard_profile = AsyncMock(return_value=response)
         await runtime.async_refresh_storm_guard_profile(force=True)
 
-    assert SystemProfileSelect(coord).current_option == "AI Optimisation"
+    assert coord.battery_configuration_profile == "ai_optimisation"
+    assert SystemProfileSelect(coord).current_option == "Self-Consumption"
     assert EVBatteryLimitNumber(coord).native_value == 20
     assert BatteryReserveNumber(coord).native_value == 20
 
@@ -657,7 +659,8 @@ def test_manual_readbacks_keep_ai_values_while_tracked_profile_is_ai(
     runtime.apply_battery_settings_readback(manual)
 
     assert not runtime.ai_optimisation_settings.retained_live_profile
-    assert SystemProfileSelect(coord).current_option == "AI Optimisation"
+    assert coord.battery_configuration_profile == "ai_optimisation"
+    assert SystemProfileSelect(coord).current_option == "Self-Consumption"
     assert EVBatteryLimitNumber(coord).native_value == 20
     assert ChargeFromGridSwitch(coord).is_on is True
     assert coord.battery_ai_optimisation_blocks_writes

@@ -551,7 +551,8 @@ async def test_system_profile_mqtt_follows_the_actual_profile_read(
             coord.client.battery_status = AsyncMock(return_value={"storages": []})
             assert await runtime.async_refresh_battery_status(force=True)
             assert coord.battery_live_profile is None
-            assert select.current_option == "Full Backup"
+            assert coord.battery_configuration_profile == "backup_only"
+            assert select.current_option == "Self-Consumption"
 
         release_mqtt.set()
         await asyncio.wait_for(mqtt_delivered.wait(), timeout=5)
@@ -568,9 +569,7 @@ async def test_system_profile_mqtt_follows_the_actual_profile_read(
             if scenario == "live_gap"
             else "cost_savings" if scenario == "partial_before_write" else "backup_only"
         )
-        assert select.current_option == (
-            "Full Backup" if read_timeout else "Self-Consumption"
-        )
+        assert select.current_option == "Self-Consumption"
         update = coord.control_updates.updates[("system_profile", None)]
         assert update.status == ("pending" if read_timeout else "confirmed")
         if not read_timeout:
@@ -681,7 +680,7 @@ async def test_system_profile_rate_limited_ticket_keeps_polling(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("second_write", ["accepted", "failed"])
-async def test_system_profile_select_keeps_last_confirmed_mode(
+async def test_system_profile_select_displays_request_and_preserves_confirmed_mode(
     coordinator_factory, second_write
 ) -> None:
     coord = coordinator_factory()
@@ -710,7 +709,8 @@ async def test_system_profile_select_keeps_last_confirmed_mode(
     assert restrict_discharge.is_on
 
     async def write(*, on_profile_dispatch, **_):
-        assert select.current_option == "Self-Consumption"
+        assert select.current_option == "Full Backup"
+        assert coord.battery_configuration_profile == "self-consumption"
         on_profile_dispatch()
         if second_write == "failed":
             raise RuntimeError("Profile write failed")
@@ -723,7 +723,10 @@ async def test_system_profile_select_keeps_last_confirmed_mode(
             await runtime.async_set_system_profile("backup_only")
     else:
         await runtime.async_set_system_profile("backup_only")
-    assert select.current_option == "Self-Consumption"
+    assert select.current_option == (
+        "Self-Consumption" if second_write == "failed" else "Full Backup"
+    )
+    assert coord.battery_configuration_profile == "self-consumption"
     assert restrict_discharge.is_on
 
 
@@ -774,7 +777,10 @@ async def test_ambiguous_savings_telemetry_does_not_confirm_profile(
     assert await runtime.async_refresh_battery_status(force=True)
     assert await runtime.async_refresh_storm_guard_profile(force=True)
     assert coord.battery_pending_profile == "ai_optimisation"
-    assert select.current_option == "Savings"
+    assert coord.battery_configuration_profile == "cost_savings"
+    assert select.current_option == (
+        "Savings" if failed_replacement else "AI Optimisation"
+    )
     assert select.extra_state_attributes["control_update_status"] == (
         "failed" if failed_replacement else "pending"
     )
@@ -1502,13 +1508,15 @@ async def test_unconfirmed_profile_request_does_not_freeze_other_observed_modes(
     select = SystemProfileSelect(coord)
     assert await runtime.async_refresh_battery_status(force=True)
     await runtime.async_set_system_profile("self-consumption")
-    assert select.current_option == "Full Backup"
+    assert coord.battery_configuration_profile == "backup_only"
+    assert select.current_option == "Self-Consumption"
     if prior_confirmation:
         coord.client.storm_guard_profile = AsyncMock(return_value=_profile_payload())
         assert await runtime.async_refresh_storm_guard_profile(force=True)
         assert select.current_option == "Self-Consumption"
         await runtime.async_set_system_profile("cost_savings")
-        assert select.current_option == "Self-Consumption"
+        assert coord.battery_configuration_profile == "self-consumption"
+        assert select.current_option == "Savings"
 
     coord.control_updates.updates[("system_profile", None)].status = "unconfirmed"
     coord.client.battery_status.return_value = {

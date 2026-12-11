@@ -17,8 +17,74 @@ from custom_components.enphase_ev.integration_snapshot import (
     freeze_charger_data,
 )
 from custom_components.enphase_ev.snapshot_helpers import freeze_snapshot_value
-from custom_components.enphase_ev.const import OPT_VPP_EVENTS_ENABLED
+from custom_components.enphase_ev.const import (
+    OPT_VPP_EVENTS_ENABLED,
+)
+from tests.components.enphase_ev.random_ids import RANDOM_SERIAL
 from custom_components.enphase_ev.vpp_runtime import VppEvent
+
+
+def test_newer_charge_mode_evidence_changes_snapshot_without_clock_churn(
+    coordinator_factory,
+):
+    coord = coordinator_factory()
+    coord.set_charge_mode_cache(RANDOM_SERIAL, "MANUAL_CHARGING")
+    now = datetime.now(UTC)
+    row = {
+        "charge_mode": "SCHEDULED_CHARGING",
+        "charge_mode_source": "explicit_status",
+    }
+    runtime = coord.evse_runtime
+    runtime.record_charge_mode_status(
+        RANDOM_SERIAL, ("SCHEDULED_CHARGING",), now - timedelta(seconds=5)
+    )
+    old = coord._build_integration_snapshot({RANDOM_SERIAL: row})
+    later_sample = now + timedelta(seconds=5)
+    runtime.record_charge_mode_status(
+        RANDOM_SERIAL, ("SCHEDULED_CHARGING",), later_sample, sampled_at=later_sample
+    )
+    new = coord._build_integration_snapshot({RANDOM_SERIAL: row})
+    later_sample = now + timedelta(seconds=10)
+    runtime.record_charge_mode_status(
+        RANDOM_SERIAL, ("SCHEDULED_CHARGING",), later_sample, sampled_at=later_sample
+    )
+    runtime.record_charge_mode_status(
+        RANDOM_SERIAL, ("MANUAL_CHARGING",), now + timedelta(seconds=1)
+    )
+    same_mode = coord._build_integration_snapshot({RANDOM_SERIAL: row})
+
+    assert old.chargers == new.chargers
+    assert old.charge_mode_readbacks == ((RANDOM_SERIAL, "MANUAL_CHARGING"),)
+    assert new.charge_mode_readbacks == ((RANDOM_SERIAL, "SCHEDULED_CHARGING"),)
+    assert old != new
+    assert same_mode == new
+
+    runtime.prune_serial_runtime_state(())
+    assert (
+        runtime.latest_charge_mode_readback(RANDOM_SERIAL, observed_only=True) is None
+    )
+
+
+def test_preserved_scheduler_preference_cannot_inherit_status_timestamp(
+    coordinator_factory,
+):
+    coord = coordinator_factory()
+    coord.set_charge_mode_cache(RANDOM_SERIAL, "MANUAL_CHARGING")
+    row = {
+        "charge_mode": "SMART_CHARGING",
+        "charge_mode_source": "explicit_status",
+        "charge_mode_explicit_solar": True,
+        "charge_mode_pref": "SCHEDULED_CHARGING",
+        "charge_mode_pref_source": "scheduler_endpoint",
+    }
+
+    sampled = datetime.now(UTC) + timedelta(seconds=1)
+    coord.evse_runtime.record_charge_mode_status(
+        RANDOM_SERIAL, ("SMART_CHARGING",), sampled, sampled_at=sampled
+    )
+    readback = coord.evse_runtime.latest_charge_mode_readback(RANDOM_SERIAL, row=row)
+
+    assert readback == "SMART_CHARGING"
 
 
 def _snapshot(

@@ -40,6 +40,7 @@ if TYPE_CHECKING:
     from ..api import EnphaseEVClient
 
 from .common import (
+    check_enlighten_read_current,
     evse_write_readback_scope,
     _LOGGER,
     JsonDict,
@@ -47,6 +48,10 @@ from .common import (
     is_scheduler_unavailable_error,
     validate_ocpp_trigger_message,
 )
+
+
+class VerifiedChargeModeResult(dict[str, Any]):
+    """A write result whose Charge Mode was verified by scheduler readback."""
 
 
 async def status(self: EnphaseEVClient) -> JsonDict:
@@ -624,6 +629,7 @@ async def charge_mode(self: EnphaseEVClient, sn: str) -> str | None:
         if is_scheduler_unavailable_error(err.message, err.status, url):
             raise SchedulerUnavailable(str(err)) from err
         raise
+    check_enlighten_read_current()
     try:
         modes = (data.get("data") or {}).get("modes") or {}
         solar_entries = (
@@ -693,10 +699,11 @@ async def set_charge_mode(
         except (aiohttp.ClientError, asyncio.TimeoutError):
             observed_previous_mode = None
     if observed_previous_mode == normalized_mode:
-        return {
+        result = {
             "status": "already_set",
             "mode": normalized_mode,
         }
+        return VerifiedChargeModeResult(result) if not previous_mode else result
     payload = {"mode": normalized_mode}
     try:
         return cast(
@@ -712,11 +719,9 @@ async def set_charge_mode(
             and _scheduler_error_code(err) != "iqevc_sch_10031"
             and await self._charge_mode_write_landed(sn, normalized_mode)
         ):
-            return {
-                "status": "accepted",
-                "mode": normalized_mode,
-                "verified_after_error": True,
-            }
+            return VerifiedChargeModeResult(
+                status="accepted", mode=normalized_mode, verified_after_error=True
+            )
         raise
 
 

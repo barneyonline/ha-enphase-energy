@@ -23,8 +23,13 @@ from .battery_schedule_editor import (
     battery_schedule_type_options,
     battery_scheduler_enabled,
 )
-from .control_updates import control_request_status, current_control_value
-from .const import DOMAIN, OPT_EXPORT_LIMIT_DEFAULT_WATTS, OPT_EXPORT_LIMIT_SLEW_RATE
+from .control_updates import control_request_status
+from .const import (
+    BATTERY_PROFILE_LABELS,
+    DOMAIN,
+    OPT_EXPORT_LIMIT_DEFAULT_WATTS,
+    OPT_EXPORT_LIMIT_SLEW_RATE,
+)
 from .export_limit_runtime import ExportLimitRuntime, fail
 from .entity import battery_schedule_supported
 from .entity import (
@@ -33,7 +38,6 @@ from .entity import (
 from .coordinator import EnphaseCoordinator
 from .entity import EnphaseBaseEntity
 from .entity_cleanup import prune_managed_entities
-from .evse_runtime import resolve_charge_mode_solar_choices
 from .evse_schedule_editor import (
     EvseScheduleEditorEntity,
     NEW_SCHEDULE_OPTION as EVSE_NEW_SCHEDULE_OPTION,
@@ -84,22 +88,6 @@ def _smart_charging_context(coord: EnphaseCoordinator, sn: str | None = None) ->
         except Exception:
             return False
     return False
-
-
-def _explicit_charge_mode(coord: EnphaseCoordinator, sn: str) -> str | None:
-    try:
-        data = (coord.data or {}).get(sn, {})
-    except Exception:
-        data = {}
-    normalizer = getattr(coord, "_normalize_charge_mode_preference", None)
-    for key in ("charge_mode_pref", "charge_mode"):
-        raw = data.get(key) if isinstance(data, dict) else None
-        value = normalizer(raw) if callable(normalizer) else raw
-        if value is not None:
-            return str(value)
-    cached = getattr(coord, "_cached_charge_mode_preference", None)
-    value = cached(sn) if callable(cached) else None
-    return str(value) if value is not None else None
 
 
 def _english_charge_mode_label(mode: str) -> str | None:
@@ -347,7 +335,11 @@ class ExportLimitSelect(CoordinatorEntity, SelectEntity):  # type: ignore[misc]
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()
         runtime = self._coord.export_limit_runtime
-        self.async_on_remove(runtime.async_add_listener(self.async_write_ha_state))
+        self.async_on_remove(
+            runtime.async_add_listener(
+                self.async_write_ha_state, include_selection=True
+            )
+        )
 
     @property
     def device_info(self) -> DeviceInfo | None:
@@ -365,10 +357,13 @@ class ExportLimitSelect(CoordinatorEntity, SelectEntity):  # type: ignore[misc]
 
     @property
     def current_option(self) -> str | None:
-        snapshot = self._coord.export_limit_runtime.snapshot
+        runtime = cast(ExportLimitRuntime, self._coord.export_limit_runtime)
+        snapshot = runtime.snapshot
         if snapshot is None or not snapshot.supported:
             return None
-        return "enable_limit" if snapshot.enabled else "disable_limit"
+        requested = runtime.requested_limit_enabled
+        enabled = snapshot.enabled if requested is None else requested
+        return "enable_limit" if enabled else "disable_limit"
 
     @property
     def extra_state_attributes(self) -> dict[str, object]:
@@ -403,6 +398,7 @@ class ExportLimitSelect(CoordinatorEntity, SelectEntity):  # type: ignore[misc]
                 if option == "enable_limit"
                 else None
             ),
+            from_select=True,
         )
 
 
@@ -418,11 +414,27 @@ class SystemProfileSelect(CoordinatorEntity, SelectEntity):  # type: ignore[misc
     @property
     def options(self) -> list[str]:
         labels = self._coord.battery_profile_option_labels
-        return [
+        options = [
             labels[key]
             for key in self._coord.battery_profile_option_keys
             if key in labels
         ]
+        if (
+            requested := self._pending_profile_label()
+        ) is not None and requested not in options:
+            options.append(requested)
+        return options
+
+    def _pending_profile_label(self) -> str | None:
+        tracker = getattr(self._coord, "control_updates", None)
+        if tracker is None:
+            return None
+        requested = tracker.pending_requested_option("system_profile", "profile_key")
+        if requested not in BATTERY_PROFILE_LABELS:
+            return None
+        return battery_profile_label(
+            requested, hass=getattr(self, "hass", None) or self._coord.hass
+        )
 
     @property
     def available(self) -> bool:
@@ -446,6 +458,8 @@ class SystemProfileSelect(CoordinatorEntity, SelectEntity):  # type: ignore[misc
 
     @property
     def current_option(self) -> str | None:
+        if (label := self._pending_profile_label()) is not None:
+            return label
         selected = self._coord.battery_configuration_profile
         if not selected:
             return None
@@ -716,8 +730,8 @@ class ChargeModeSelect(EnphaseBaseEntity, SelectEntity):  # type: ignore[misc]
 
     def _solar_modes(self) -> tuple[str, ...]:
         data = (self._coord.data or {}).get(self._sn)
-        choices = resolve_charge_mode_solar_choices(
-            self._coord.client, self._sn, data if isinstance(data, dict) else {}
+        choices = self._coord.evse_runtime.resolve_charge_mode_solar_choices(
+            self._sn, data if isinstance(data, dict) else {}
         )
         modes = choices.effective
         if (
@@ -752,7 +766,10 @@ class ChargeModeSelect(EnphaseBaseEntity, SelectEntity):  # type: ignore[misc]
                 if _smart_charging_context(self._coord, self._sn):
                     self._solar_mode_keys = ("SMART_CHARGING",)
                     self._solar_mode_is_hint = True
-                elif _explicit_charge_mode(self._coord, self._sn) == "GREEN_CHARGING":
+                elif (
+                    self._coord.evse_runtime.charge_mode_preference_fallback(self._sn)
+                    == "GREEN_CHARGING"
+                ):
                     self._solar_mode_keys = ("GREEN_CHARGING",)
                     self._solar_mode_is_hint = True
         # Manual/Scheduled do not establish a different solar mode. Preserve
@@ -766,7 +783,7 @@ class ChargeModeSelect(EnphaseBaseEntity, SelectEntity):  # type: ignore[misc]
     @property
     def options(self) -> list[str]:
         hass = getattr(self, "hass", None) or self._coord.hass
-        return [
+        options = [
             cast(str, charge_mode_label("MANUAL_CHARGING", hass=hass)),
             cast(str, charge_mode_label("SCHEDULED_CHARGING", hass=hass)),
             *(
@@ -774,6 +791,9 @@ class ChargeModeSelect(EnphaseBaseEntity, SelectEntity):  # type: ignore[misc]
                 for mode in self._solar_modes()
             ),
         ]
+        if (current := self.current_option) is not None and current not in options:
+            options.append(current)
+        return options
 
     @property
     def available(self) -> bool:
@@ -783,29 +803,33 @@ class ChargeModeSelect(EnphaseBaseEntity, SelectEntity):  # type: ignore[misc]
 
     @property
     def current_option(self) -> str | None:
-        resolve_pref = getattr(self._coord, "_resolve_charge_mode_pref", None)
-        val = current_control_value(
-            self._coord,
-            "charge_mode",
-            "mode",
-            resolve_pref(self._sn) if callable(resolve_pref) else None,
-            self._sn,
+        requested = self._coord.control_updates.pending_requested_option(
+            "charge_mode", "mode", self._sn
         )
-        if not val:
-            return None
-        if val == "MANUAL_CHARGING":
-            return charge_mode_label(
-                val, hass=getattr(self, "hass", None) or self._coord.hass
-            )
-        if val == "SCHEDULED_CHARGING":
-            return charge_mode_label(
-                val, hass=getattr(self, "hass", None) or self._coord.hass
-            )
-        if val in {"GREEN_CHARGING", "SMART_CHARGING"}:
-            if val in self._solar_modes():
-                return charge_mode_label(
-                    val, hass=getattr(self, "hass", None) or self._coord.hass
+        if (
+            requested is not None
+            and (label := self._mode_option(requested, pending=True)) is not None
+        ):
+            return label
+        resolve_pref = getattr(self._coord, "_resolve_charge_mode_pref", None)
+        val = resolve_pref(self._sn) if callable(resolve_pref) else None
+        return self._mode_option(val)
+
+    def _mode_option(self, val: str | None, *, pending: bool = False) -> str | None:
+        if val in {"MANUAL_CHARGING", "SCHEDULED_CHARGING"} or (
+            val in {"GREEN_CHARGING", "SMART_CHARGING"}
+            and (
+                pending
+                or val in self._solar_modes()
+                or val
+                == self._coord.evse_runtime.latest_charge_mode_readback(
+                    self._sn, observed_only=True
                 )
+            )
+        ):
+            return charge_mode_label(
+                val, hass=getattr(self, "hass", None) or self._coord.hass
+            )
         return None
 
     async def async_select_option(self, option: str) -> None:
@@ -830,7 +854,9 @@ class ChargeModeSelect(EnphaseBaseEntity, SelectEntity):  # type: ignore[misc]
             *((_english_charge_mode_label(mode), mode) for mode in solar_modes),
         ):
             option_map[cast(str, label)] = mode
-        if solar_modes == ("SMART_CHARGING",):
+        if solar_modes == (
+            "SMART_CHARGING",
+        ) and self.current_option != charge_mode_label("GREEN_CHARGING", hass=hass):
             # Preserve the historical Green -> Smart alias only on Smart sites.
             # Smart must never be rewritten to GREEN_CHARGING on a Green site.
             for label in (
@@ -845,8 +871,11 @@ class ChargeModeSelect(EnphaseBaseEntity, SelectEntity):  # type: ignore[misc]
                 translation_domain=DOMAIN,
                 translation_key="charge_mode_invalid_option",
             )
-        previous_mode = _explicit_charge_mode(self._coord, self._sn)
+        previous_mode = self._coord.evse_runtime.charge_mode_control_value(
+            self._sn, self._coord.evse_runtime.charge_mode_preference_fallback(self._sn)
+        )
         if previous_mode == mode:
+            self._coord.control_updates.require_write_idle("charge_mode", self._sn)
             return
         try:
             await self._coord.evse_runtime.async_set_charge_mode(

@@ -112,18 +112,21 @@ def confirmed_control_values(
                 getattr(coord, "battery_profile_pending", False)
             )
         return result
+    if control == "charge_mode":
+        if serial is None:
+            return {"mode": None}
+        data = _serial_data(coord, serial)
+        return {
+            "mode": (
+                coord.evse_runtime.latest_charge_mode_readback(serial)
+                or data.get("charge_mode_pref")
+                or data.get("charge_mode")
+            )
+        }
     if control in EVSE_CACHES:
         state = getattr(coord, "evse_state", None)
         cache = getattr(state, EVSE_CACHES[control], {}).get(serial)
         data = _serial_data(coord, serial)
-        if control == "charge_mode":
-            return {
-                "mode": (
-                    cache[0]
-                    if cache
-                    else data.get("charge_mode_pref") or data.get("charge_mode")
-                )
-            }
         if control == "green_battery":
             return {"enabled": cache[0] if cache else data.get("green_battery_enabled")}
         if control == "app_authentication":

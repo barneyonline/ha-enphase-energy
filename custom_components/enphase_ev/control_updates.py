@@ -42,6 +42,7 @@ class ControlUpdate:
     started: float
     status: str = "pending"
     submitting: bool = True
+    show_requested_option: bool = True
     enphase_reported_success: bool = False
     observed: dict[str, object] | None = None
     cancel_timeout: Callable[[], None] | None = None
@@ -57,6 +58,20 @@ class ControlUpdates:
         self.values: dict[tuple[str, str | None], dict[str, object]] = {}
         self.held_by: dict[tuple[str, str | None], ControlUpdate] = {}
 
+    def require_write_idle(self, group: str, serial: str | None) -> None:
+        """Reject a new write while this control group has an active request."""
+        for (_, other_serial), update in self.updates.items():
+            if (
+                other_serial == serial
+                and update.group == group
+                and (update.submitting or update.status == "pending")
+            ):
+                raise ServiceValidationError(
+                    "A control change is awaiting confirmation. Refresh its status before submitting another change.",
+                    translation_domain=DOMAIN,
+                    translation_key="control_change_pending",
+                )
+
     def begin(
         self,
         control: str,
@@ -68,15 +83,8 @@ class ControlUpdates:
         supersede: bool = False,
     ) -> ControlUpdate:
         group_key = group or control
-        for (_other_control, other_serial), update in self.updates.items():
-            if other_serial != serial or update.group != group_key:
-                continue
-            if not supersede and (update.submitting or update.status == "pending"):
-                raise ServiceValidationError(
-                    "A control change is awaiting confirmation. Refresh its status before submitting another change.",
-                    translation_domain=DOMAIN,
-                    translation_key="control_change_pending",
-                )
+        if not supersede:
+            self.require_write_idle(group_key, serial)
         key = (control, serial)
         previous = self.held_by.get(key) or self.updates.get(key)
         for other_key, older in self.updates.items():
@@ -120,7 +128,13 @@ class ControlUpdates:
         failed: bool = False,
         acknowledged: bool = False,
     ) -> None:
-        if not self.is_submitting(key, update):
+        if self.updates.get(key) is not update:
+            return
+        if not update.submitting:
+            if failed and update.status == "pending" and update.show_requested_option:
+                # The command was accepted, but its caller stopped before readback.
+                update.show_requested_option = False
+                self.publish()
             return
         update.submitting = False
         update.enphase_reported_success = acknowledged
@@ -158,6 +172,12 @@ class ControlUpdates:
             for key, update in {**self.updates, **self.held_by}.items()
         }
 
+    def record_confirmed_values(
+        self, key: tuple[str, str | None], values: dict[str, object]
+    ) -> None:
+        """Store observed values without settling the tracked request."""
+        self.values.setdefault(key, {}).update(deepcopy(values))
+
     def observe(
         self,
         control: str,
@@ -172,7 +192,7 @@ class ControlUpdates:
         owner = self.held_by.get(key) or update
         if (owner.read_token if owner else None) is not tokens.get(key):
             return
-        self.values.setdefault(key, {}).update(deepcopy(values))
+        self.record_confirmed_values(key, values)
         if (
             update is None
             or update is not owner
@@ -230,6 +250,20 @@ class ControlUpdates:
         return update is not None and (
             update.submitting or update.status in {"pending", "unconfirmed"}
         )
+
+    def pending_requested_option(
+        self, control: str, field: str, serial: str | None = None
+    ) -> str | None:
+        """Return a requested option while its confirmation is pending."""
+        update = self.updates.get((control, serial))
+        if (
+            update is None
+            or update.status != "pending"
+            or not update.show_requested_option
+        ):
+            return None
+        requested = update.requested.get(field)
+        return requested if isinstance(requested, str) else None
 
     def attributes(self, serial: str | None = None) -> dict[str, object]:
         return {
@@ -542,15 +576,20 @@ def control_readback(
                     )
                 )
             ):
-                values = confirmed_control_values(coord, evse_control, serial)
-                # During confirmation, empty default-current feedback cannot
-                # erase the last numeric value. Ended commands accept unset reads.
-                if (
-                    evse_control != "default_charge_level"
-                    or values["amps"] is not None
-                    or not runtime.pending(evse_control, serial)
-                ):
-                    runtime.observe(evse_control, serial, values, tokens)
+                if evse_control == "charge_mode":
+                    # Only the scheduler response can confirm a mode request.
+                    if result is not None:
+                        runtime.observe(evse_control, serial, {"mode": result}, tokens)
+                else:
+                    values = confirmed_control_values(coord, evse_control, serial)
+                    # During confirmation, empty default-current feedback cannot
+                    # erase the last numeric value. Ended commands accept unset reads.
+                    if (
+                        evse_control != "default_charge_level"
+                        or values["amps"] is not None
+                        or not runtime.pending(evse_control, serial)
+                    ):
+                        runtime.observe(evse_control, serial, values, tokens)
             if (
                 runtime
                 and not evse_control
