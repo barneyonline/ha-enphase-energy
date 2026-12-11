@@ -10,13 +10,14 @@ All notable changes to this project will be documented in this file.
 - Show PowerMatch and battery microinverter counts from the shared MQTT frame on the Live Power card, alongside the existing system profile, grid mode, and vehicle connection states.
 - Use IQ EV Charger MQTT charging watts for the existing Power sensor and Live Power card when available, with the energy-based estimate as fallback.
 
-### 🐛 Bug fixes
-
-- Prevent IQ EV Charger auto-resume from starting a session outside its Enphase Scheduled Charging window. Explicit **Start Charging** actions remain available. (#1051)
-
 ### 🔧 Improvements
 
 - Show requested Export Limit, System Profile, and Charge Mode selections while changes are pending. The read-only sensors continue to report confirmed values.
+
+### 🐛 Bug fixes
+
+- Require confirmed Manual Charging for IQ EV Charger auto-resume to prevent overriding Enphase schedules. Explicit **Start Charging** actions remain available. (#1051)
+- Keep Current Import Rate and Current Export Rate available for seasonal time-of-use tariffs whose seasons also include an off-peak value, such as PG&E EV2-A. The season's off-peak value now applies only when no day-group period covers the current time. (#1053)
 
 ## v5.7.3 - 2026-12-05
 

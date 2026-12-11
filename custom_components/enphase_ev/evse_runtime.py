@@ -28,7 +28,10 @@ from .api import (
 )
 from .api_client.common import check_enlighten_read_current, narrow_read_scope
 from .api_client.errors import EnlightenReadSuperseded
-from .api_client.evse_surface import VerifiedChargeModeResult
+from .api_client.evse_surface import (
+    STATUS_CHARGE_MODE_PREFERENCE_FIELDS,
+    VerifiedChargeModeResult,
+)
 from .ev_battery_preferences import preferences_for
 from .control_updates import (
     cached_evse_dispatch_scope,
@@ -74,8 +77,17 @@ from .evse_state import EVSEState, EvseControlSnapshot
 from .log_redaction import redact_identifier, redact_text
 from .request_metrics import request_metrics_scope
 from .runtime_helpers import coerce_int, normalize_poll_intervals
+from .scalar_helpers import (
+    charger_connector_status_value,
+    charger_status_reported_at,
+    coerce_binary_bool,
+    coerce_device_serial,
+    first_mapping_or_empty,
+    mapping_or_empty,
+)
 from .session_history import MIN_SESSION_HISTORY_CACHE_TTL
 from .summary import (
+    charger_sample_datetime,
     evse_amp_evidence_ready,
     read_deadline_active,
     summary_read_available,
@@ -119,7 +131,7 @@ EFFECTIVE_CHARGE_MODE_VALUES: frozenset[str] = frozenset(
         "IMMEDIATE",
     }
 )
-AUTO_RESUME_BLOCKED_MODES = frozenset(
+ENPHASE_MANAGED_CHARGE_MODES = frozenset(
     {"GREEN_CHARGING", "SCHEDULED_CHARGING", "SMART_CHARGING"}
 )
 AMP_RESTART_DELAY_S = 30.0
@@ -135,6 +147,31 @@ class _SharedLookup:
 
 class _ChargingCommandSuperseded(Exception):
     """Stop dispatch when a newer charging command owns the charger."""
+
+
+class _AutoResumeBlocked(Exception):
+    """Stop an automatic start when the selected charge mode disallows it."""
+
+
+@dataclass(frozen=True, slots=True)
+class _ManagedPreferenceEvidence:
+    sampled_at: datetime | None
+
+
+@dataclass(frozen=True, slots=True)
+class _AutoResumeEvidence:
+    sampled_at: datetime | None
+    managed_suspension: bool
+    managed_preference: _ManagedPreferenceEvidence | None
+    managed_window_end: datetime | None
+
+
+def charger_connector_status(
+    charger: Mapping[str, object], connector: Mapping[str, object]
+) -> tuple[object, str | None]:
+    """Return the reported connector status and its normalized form."""
+    raw = charger_connector_status_value(charger, connector)
+    return raw, raw.strip().upper() if isinstance(raw, str) else None
 
 
 def apply_evse_settings_payload(
@@ -236,6 +273,8 @@ class EvseRuntime:
         self._charge_mode_submitting: set[str] = set()
         self._charge_mode_scheduler_received_at: dict[str, datetime] = {}
         self._charge_mode_status_readbacks: dict[str, tuple[str, datetime]] = {}
+        self._auto_resume_evidence: dict[str, _AutoResumeEvidence] = {}
+        self._auto_resume_status_revision = object()
         self._reload_needs_fresh_status = False
         self._reload_observed_evse_serials: frozenset[str] = frozenset()
         self._reload_read_expires_utc: datetime | None = None
@@ -766,6 +805,7 @@ class EvseRuntime:
             coord._serial_order = [sn for sn in keep_serials]
         self.state.prune(keep_serials)
         for readbacks in (
+            self._auto_resume_evidence,
             self._charge_mode_scheduler_received_at,
             self._charge_mode_status_readbacks,
         ):
@@ -830,6 +870,170 @@ class EvseRuntime:
         if callable(prune_timeseries):
             prune_timeseries(active_serials=keep_serials)
 
+    @staticmethod
+    def _embedded_charge_mode_fields(
+        charger: Mapping[str, object],
+    ) -> tuple[tuple[object, ...], object]:
+        aliases = tuple(
+            charger.get(key) for key in STATUS_CHARGE_MODE_PREFERENCE_FIELDS
+        )
+        schedule_mode = mapping_or_empty(charger.get("sch_d")).get("mode")
+        return aliases, schedule_mode
+
+    def embedded_charge_mode_preferences(
+        self, charger: Mapping[str, object]
+    ) -> tuple[object, ...]:
+        # The effective mode and schedule activity do not select a preference.
+        aliases, schedule_mode = self._embedded_charge_mode_fields(charger)
+        return (*aliases, schedule_mode or None)
+
+    def effective_charge_mode_candidates(
+        self, charger: Mapping[str, object]
+    ) -> tuple[object, ...]:
+        aliases, schedule_mode = self._embedded_charge_mode_fields(charger)
+        return (charger.get("mode"), *aliases, schedule_mode)
+
+    def _auto_resume_managed_window_end(
+        self, charger: Mapping[str, object], connector: Mapping[str, object]
+    ) -> datetime | None:
+        _, status = charger_connector_status(charger, connector)
+        if status != SUSPENDED_EVSE_STATUS:
+            return None
+        schedule = mapping_or_empty(charger.get("sch_d"))
+        if coerce_binary_bool(schedule.get("status")) is not True:
+            return None
+        info = schedule.get("info")
+        slots = info if isinstance(info, list) else [info]
+        ends: list[datetime] = []
+        for slot in slots:
+            if not isinstance(slot, dict):
+                continue
+            slot_type = slot.get("type")
+            mode = self.schedule_type_charge_mode_preference(
+                slot_type
+            ) or self.normalize_charge_mode_preference(slot_type)
+            if mode in ENPHASE_MANAGED_CHARGE_MODES:
+                ends.append(
+                    charger_sample_datetime(slot.get("endTime"))
+                    or datetime.max.replace(tzinfo=_tz.utc)
+                )
+        return max(ends, default=None)
+
+    def record_auto_resume_status(
+        self, rows: Iterable[object], *, authoritative: bool
+    ) -> None:
+        """Record suspension evidence before the coordinator enriches the status."""
+        self._auto_resume_status_revision = object()
+        previous = self._auto_resume_evidence
+        observations = {} if authoritative else previous.copy()
+        received_at = dt_util.utcnow()
+        for charger in rows:
+            if not isinstance(charger, dict):
+                continue
+            serial = coerce_device_serial(charger.get("sn"))
+            if serial is None:
+                continue
+            sampled_at = charger_sample_datetime(charger_status_reported_at(charger))
+            if sampled_at is not None and sampled_at > received_at:
+                sampled_at = None
+            old = observations.get(serial) or previous.get(serial)
+            if (
+                old is not None
+                and old.sampled_at is not None
+                and sampled_at is not None
+                and sampled_at < old.sampled_at
+            ):
+                observations[serial] = old
+                continue
+            connector = first_mapping_or_empty(charger.get("connectors"))
+            managed_suspension = (
+                connector.get("connectorStatusReason") == "INSUFFICIENT_SOLAR"
+                or self.normalize_effective_charge_mode(charger.get("mode"))
+                in ENPHASE_MANAGED_CHARGE_MODES
+            )
+            managed_preference = (
+                _ManagedPreferenceEvidence(sampled_at)
+                if any(
+                    self.normalize_effective_charge_mode(mode)
+                    in ENPHASE_MANAGED_CHARGE_MODES
+                    for mode in self.embedded_charge_mode_preferences(charger)
+                )
+                else None
+            )
+            managed_window_end = self._auto_resume_managed_window_end(
+                charger, connector
+            )
+            if old is not None and (
+                not authoritative
+                or (
+                    old.sampled_at is not None
+                    and (sampled_at is None or sampled_at == old.sampled_at)
+                )
+            ):
+                # Incomplete or repeated evidence can add protection without clearing it.
+                if (
+                    not managed_suspension
+                    and not managed_preference
+                    and managed_window_end is None
+                ):
+                    observations[serial] = old
+                    continue
+                sampled_at = sampled_at or old.sampled_at
+                managed_suspension |= old.managed_suspension
+                managed_preference = managed_preference or old.managed_preference
+                managed_window_end = max(
+                    (
+                        end
+                        for end in (managed_window_end, old.managed_window_end)
+                        if end is not None
+                    ),
+                    default=None,
+                )
+            observations[serial] = _AutoResumeEvidence(
+                sampled_at, managed_suspension, managed_preference, managed_window_end
+            )
+        self._auto_resume_evidence = observations
+
+    def _auto_resume_blocked(self, sn: str) -> bool:
+        if self.coordinator.scheduler_backoff_active():
+            return True
+        evidence = self._auto_resume_evidence.get(sn)
+        cached = self.cached_charge_mode_preference(sn)
+        if evidence is not None:
+            if evidence.managed_suspension or (
+                evidence.managed_window_end is not None
+                and dt_util.utcnow() < evidence.managed_window_end
+            ):
+                return True
+            if evidence.managed_preference is not None:
+                preference_sample = evidence.managed_preference.sampled_at
+                scheduler_time = self._charge_mode_scheduler_received_at.get(sn)
+                last_confirmation = self.state._charge_mode_cache.get(sn)
+                # Older preferences cannot block verification of newer Manual intent.
+                if not (
+                    last_confirmation is not None
+                    and last_confirmation[0] == "MANUAL_CHARGING"
+                    and scheduler_time is not None
+                    and preference_sample is not None
+                    and preference_sample < scheduler_time
+                ):
+                    return True
+        pending = self.state._charge_mode_pending.get(sn)
+        if (
+            pending is not None
+            and pending[0] in ENPHASE_MANAGED_CHARGE_MODES
+            and (
+                sn in self._charge_mode_submitting
+                or self.charge_mode_confirmation_active(sn)
+            )
+        ):
+            return True
+        return (
+            cached in ENPHASE_MANAGED_CHARGE_MODES
+            and self.latest_charge_mode_readback(sn, observed_only=True)
+            != "MANUAL_CHARGING"
+        )
+
     def sync_desired_charging(self, data: dict[str, dict[str, object]]) -> None:
         if not data:
             return
@@ -853,19 +1057,10 @@ class EvseRuntime:
                 status_norm = status_raw.strip().upper()
             if status_norm != SUSPENDED_EVSE_STATUS:
                 continue
-            mode_raw = info.get("charge_mode_pref") or info.get("charge_mode")
-            mode: str | None = ""
-            if mode_raw is not None:
-                try:
-                    mode = str(mode_raw).strip().upper()
-                except Exception:
-                    mode = ""
-            mode = self.charge_mode_control_value(sn_str, mode)
-            if mode in AUTO_RESUME_BLOCKED_MODES:
+            if self._auto_resume_blocked(sn_str):
                 _LOGGER.debug(
-                    "Skipping auto-resume for charger %s because mode is %s",
+                    "Skipping auto-resume verification for charger %s",
                     redact_identifier(sn_str),
-                    mode,
                 )
                 continue
             last_attempt = self.state._auto_resume_attempts.get(sn_str)
@@ -879,6 +1074,7 @@ class EvseRuntime:
                 status_norm or "unknown",
             )
             snapshot = dict(info)
+            status_revision = self._auto_resume_status_revision
             auto_resume_tasks = getattr(coord, "_auto_resume_tasks", None)
             if not isinstance(auto_resume_tasks, dict):
                 auto_resume_tasks = {}
@@ -889,11 +1085,16 @@ class EvseRuntime:
             task_name = f"enphase_ev_auto_resume_{redact_identifier(sn_str)}"
             try:
                 task = coord.hass.async_create_task(
-                    self.async_auto_resume(sn_str, snapshot), name=task_name
+                    self.async_auto_resume(
+                        sn_str, snapshot, expected_status_revision=status_revision
+                    ),
+                    name=task_name,
                 )
             except TypeError:
                 task = coord.hass.async_create_task(
-                    self.async_auto_resume(sn_str, snapshot)
+                    self.async_auto_resume(
+                        sn_str, snapshot, expected_status_revision=status_revision
+                    )
                 )
             if not isinstance(task, asyncio.Future):
                 continue
@@ -906,45 +1107,68 @@ class EvseRuntime:
             task.add_done_callback(_clear)
 
     async def async_auto_resume(
-        self, sn: str, snapshot: dict[str, object] | None = None
+        self,
+        sn: str,
+        snapshot: dict[str, object] | None = None,
+        *,
+        expected_status_revision: object | None = None,
     ) -> None:
         sn_str = str(sn)
         token = self.charging_command_token(sn_str)
-        with request_metrics_scope("write_followup"):
-            async with self._charging_command_lock(sn_str):
-                if (
-                    not self._charging_command_is_current(sn_str, token)
-                    or self.get_desired_charging(sn_str) is False
-                    or not evse_control_status_ready(self.coordinator, sn_str)
-                ):
-                    return
-                await self._async_auto_resume_impl(sn_str, snapshot)
+        status_revision = (
+            self._auto_resume_status_revision
+            if expected_status_revision is None
+            else expected_status_revision
+        )
+        coord = self.coordinator
+        lock = self._charging_command_lock(sn_str)
 
-    async def _async_auto_resume_impl(
-        self, sn: str, snapshot: dict[str, object] | None = None
+        def is_current() -> bool:
+            return (
+                self._charging_command_is_current(sn_str, token)
+                and self.get_desired_charging(sn_str) is not False
+                and status_revision is self._auto_resume_status_revision
+                and evse_control_status_ready(coord, sn_str)
+            )
+
+        with request_metrics_scope("write_followup"):
+            async with lock:
+                if not is_current() or self._auto_resume_blocked(sn_str):
+                    return
+                try:
+                    current = (coord.data or {}).get(sn_str, {})
+                except (AttributeError, TypeError):
+                    current = {}
+                plugged_snapshot = (
+                    snapshot.get("plugged") if isinstance(snapshot, dict) else None
+                )
+                plugged = (
+                    plugged_snapshot
+                    if plugged_snapshot is not None
+                    else current.get("plugged")
+                )
+                if not plugged:
+                    _LOGGER.debug(
+                        "Auto-resume aborted for charger %s because it is not plugged in",
+                        redact_identifier(sn_str),
+                    )
+                    return
+
+            # The optional cloud read must not hold up an explicit Start or Stop.
+            with narrow_read_scope(is_current=is_current):
+                mode = await self.async_get_charge_mode(sn_str, force_read=True)
+            if mode != "MANUAL_CHARGING":
+                return
+            async with lock:
+                if not is_current() or self._auto_resume_blocked(sn_str):
+                    return
+                await self._async_dispatch_auto_resume(sn_str, token, status_revision)
+
+    async def _async_dispatch_auto_resume(
+        self, sn_str: str, token: object, status_revision: object
     ) -> None:
         coord = self.coordinator
-        sn_str = str(sn)
-        token = self.charging_command_token(sn_str)
-        try:
-            current = (coord.data or {}).get(sn_str, {})
-        except Exception:  # noqa: BLE001
-            current = {}
-        plugged_snapshot = (
-            snapshot.get("plugged") if isinstance(snapshot, dict) else None
-        )
-        plugged = (
-            plugged_snapshot if plugged_snapshot is not None else current.get("plugged")
-        )
-        if not plugged:
-            _LOGGER.debug(
-                "Auto-resume aborted for charger %s because it is not plugged in",
-                redact_identifier(sn_str),
-            )
-            return
-        prefs = coord._charge_mode_start_preferences(sn_str)
-        if prefs.mode in AUTO_RESUME_BLOCKED_MODES:
-            return
+        prefs = self.charge_mode_start_preferences(sn_str)
         amps = coord.pick_start_amps(sn_str)
         try:
             result = await self.async_issue_start_charging(
@@ -953,7 +1177,10 @@ class EvseRuntime:
                 prefs,
                 requested_amps=None,
                 expected_token=token,
+                expected_status_revision=status_revision,
             )
+        except _AutoResumeBlocked:
+            return
         except Exception as err:  # noqa: BLE001
             _LOGGER.debug(
                 "Auto-resume start_charging failed for charger %s: %s",
@@ -968,10 +1195,6 @@ class EvseRuntime:
                 "Auto-resume start_charging for charger %s returned not_ready; will retry later",
                 redact_identifier(sn_str),
             )
-            return
-        if prefs.enforce_mode:
-            await self._ensure_unchanged_charge_mode(sn_str, prefs.enforce_mode)
-        if not self._charging_command_is_current(sn_str, token):
             return
         _LOGGER.info(
             "Auto-resume start_charging issued for charger %s after suspension",
@@ -1183,6 +1406,7 @@ class EvseRuntime:
         connector_id: int | None = 1,
         requested_amps: int | float | str | None = None,
         expected_token: object | None = None,
+        expected_status_revision: object | None = None,
     ) -> object:
         coord = self.coordinator
         sn_str = str(sn)
@@ -1213,13 +1437,23 @@ class EvseRuntime:
         def authorize(has_level: bool) -> None:
             nonlocal level_dispatched
             self._authorize_charging_dispatch(sn_str, expected_token)
+            if expected_status_revision is not None and (
+                expected_status_revision is not self._auto_resume_status_revision
+                or self._auto_resume_blocked(sn_str)
+                or self.cached_charge_mode_preference(sn_str) != "MANUAL_CHARGING"
+            ):
+                raise _AutoResumeBlocked
             require_evse_control_status(coord, sn_str)
             if has_level:
                 require_evse_amp_capability(coord, sn_str)
             level_dispatched = has_level
 
         async def dispatch(include_level: bool | None, strict: bool) -> object:
-            kwargs: dict[str, Any] = {"on_dispatch": authorize} if cached_reload else {}
+            kwargs: dict[str, Any] = (
+                {"on_dispatch": authorize}
+                if cached_reload or expected_status_revision is not None
+                else {}
+            )
             try:
                 return await coord.client.start_charging(
                     sn_str,
@@ -1857,11 +2091,17 @@ class EvseRuntime:
         )
 
     @control_readback("evse:charge_mode")
-    async def async_get_charge_mode(self, sn: str) -> str | None:
+    async def async_get_charge_mode(
+        self, sn: str, *, force_read: bool = False
+    ) -> str | None:
         pending = self.state._charge_mode_pending.get(sn)
         cached = self.cached_charge_mode_preference(sn)
-        if sn in self._charge_mode_submitting or (
-            cached is not None and not self.charge_mode_confirmation_active(sn)
+        if sn in self._charge_mode_submitting:
+            return None if force_read else cached
+        if (
+            not force_read
+            and cached is not None
+            and not self.charge_mode_confirmation_active(sn)
         ):
             return cached
         previous_readback = self.state._charge_mode_cache.get(sn)
@@ -3109,7 +3349,10 @@ class EvseRuntime:
         if not normalized:
             return None
         if normalized.isdecimal():
-            return EFFECTIVE_CHARGE_MODE_INTEGER_MAP.get(int(normalized))
+            try:
+                return EFFECTIVE_CHARGE_MODE_INTEGER_MAP.get(int(normalized))
+            except ValueError:
+                return None
         if normalized in EFFECTIVE_CHARGE_MODE_VALUES:
             return normalized
         return None

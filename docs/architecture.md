@@ -548,7 +548,9 @@ Runtime managers keep endpoint-family behavior out of the main coordinator:
   do not replace that preference. Charger preferences use the device's sample
   time when available, so a repeated sample cannot undo a new confirmation.
   Conflicting status without newer evidence is verified through the scheduler
-  after its existing lookup cache expires.
+  after its existing lookup cache expires. Automatic resume bypasses the cache
+  and requires a fresh Manual Charging readback before dispatch. A newer
+  charger-status response invalidates an automatic start that is still pending.
   The System Profile and Charge Mode selects display the requested option while
   their own control updates are pending. Their read-only sensors continue to
   show confirmed values. A failed, cancelled, or unconfirmed update returns
