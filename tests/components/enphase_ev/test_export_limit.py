@@ -1846,7 +1846,7 @@ async def test_export_limit_select(runtime, hass):
         await entity.async_select_option("invalid")
     with patch.object(runtime, "async_apply", new_callable=AsyncMock) as apply:
         await entity.async_select_option("enable_limit")
-        apply.assert_awaited_with(0, confirm=True, slew_rate=None)
+        apply.assert_awaited_with(0, confirm=True, slew_rate=None, from_select=True)
         hass.config_entries.async_update_entry(
             coord.config_entry,
             options={
@@ -1856,14 +1856,314 @@ async def test_export_limit_select(runtime, hass):
             },
         )
         await entity.async_select_option("enable_limit")
-        apply.assert_awaited_with(2000, confirm=True, slew_rate=80)
+        apply.assert_awaited_with(2000, confirm=True, slew_rate=80, from_select=True)
         assert entity.extra_state_attributes == {
             "default_limit_watts": 2000,
             "default_slew_rate": 80,
             "slew_rate_source": "saved_override",
         }
         await entity.async_select_option("disable_limit")
-        apply.assert_awaited_with(None, confirm=True, slew_rate=None)
+        apply.assert_awaited_with(None, confirm=True, slew_rate=None, from_select=True)
+
+
+@pytest.mark.parametrize(
+    "outcome", ["confirmed", "unconfirmed", "preflight_failed", "cancelled", "no_op"]
+)
+async def test_export_limit_select_publishes_request(
+    runtime, hass, select_component, outcome
+):
+    from custom_components.enphase_ev.select import ExportLimitSelect
+
+    coord = runtime.coordinator
+    coord.async_add_listener = MagicMock(return_value=lambda: None)
+    client = coord.client
+    if outcome == "no_op":
+        hass.config_entries.async_update_entry(
+            coord.config_entry,
+            options={
+                **coord.config_entry.options,
+                OPT_EXPORT_LIMIT_DEFAULT_WATTS: 5000,
+            },
+        )
+    await runtime.async_refresh()
+    sensor = EnphaseExportLimitSensor(coord)
+    entity = ExportLimitSelect(coord)
+    entity.entity_id = "select.export_limit_under_test"
+    select_component._platforms["select"].config_entry = coord.config_entry
+    await select_component.async_add_entities([entity])
+
+    form_requested = asyncio.Event()
+    release_form = asyncio.Event()
+    gateway_requested = asyncio.Event()
+    release_gateway = asyncio.Event()
+
+    async def read_gateway(_device_type):
+        gateway_requested.set()
+        await release_gateway.wait()
+        return client.devices_details.return_value
+
+    client.devices_details.side_effect = read_gateway
+
+    async def load_form():
+        form_requested.set()
+        await release_form.wait()
+        if outcome == "preflight_failed":
+            raise TimeoutError
+        return parse_form(form(), "123")
+
+    client.async_get_export_limit_form.side_effect = load_form
+
+    async def choose(option):
+        await hass.services.async_call(
+            "select",
+            "select_option",
+            {"entity_id": entity.entity_id, "option": option},
+            blocking=True,
+        )
+
+    assert hass.states.get(entity.entity_id).state == "enable_limit"
+    option = "enable_limit" if outcome == "no_op" else "disable_limit"
+    task = asyncio.create_task(choose(option))
+    try:
+        await asyncio.wait_for(gateway_requested.wait(), timeout=5)
+        # Other coordinator updates can arrive while the gateway read is in flight.
+        entity.async_write_ha_state()
+        assert hass.states.get(entity.entity_id).state == option
+        release_gateway.set()
+        await asyncio.wait_for(form_requested.wait(), timeout=5)
+        assert hass.states.get(entity.entity_id).state == option
+        assert sensor.native_value == "limited"
+        with pytest.raises(ServiceValidationError) as err:
+            await choose("disable_limit" if outcome == "no_op" else "enable_limit")
+        assert err.value.translation_key == "export_limit_pending"
+        client.async_set_export_limit.assert_not_awaited()
+    except BaseException:
+        task.cancel()
+        raise
+    finally:
+        if outcome == "cancelled":
+            task.cancel()
+        release_gateway.set()
+        release_form.set()
+        await asyncio.gather(task, return_exceptions=True)
+
+    if outcome in {"preflight_failed", "cancelled", "no_op"}:
+        if outcome == "no_op":
+            await task
+        else:
+            exception = (
+                asyncio.CancelledError
+                if outcome == "cancelled"
+                else ServiceValidationError
+            )
+            with pytest.raises(exception):
+                await task
+        assert hass.states.get(entity.entity_id).state == "enable_limit"
+        assert runtime.requested_limit_enabled is None
+        client.async_set_export_limit.assert_not_awaited()
+        return
+
+    await task
+    client.async_set_export_limit.assert_awaited_once()
+    assert hass.states.get(entity.entity_id).state == "disable_limit"
+    assert sensor.native_value == "limited"
+    if outcome == "unconfirmed":
+        runtime.pending["started"] -= 601
+        reading = asyncio.Event()
+        read = asyncio.Event()
+
+        async def delayed_read():
+            reading.set()
+            await read.wait()
+            return payload()
+
+        client.async_get_export_limit_settings.side_effect = delayed_read
+        refresh = asyncio.create_task(runtime.async_refresh())
+        try:
+            await asyncio.wait_for(reading.wait(), timeout=5)
+            assert hass.states.get(entity.entity_id).state == "enable_limit"
+            with pytest.raises(ServiceValidationError) as err:
+                await choose("disable_limit")
+            assert err.value.translation_key == "export_limit_pending"
+            client.async_set_export_limit.assert_awaited_once()
+        finally:
+            read.set()
+            await refresh
+            client.async_get_export_limit_settings.side_effect = None
+
+    client.async_get_export_limit_settings.return_value = payload(enable=False)
+    await runtime.async_refresh()
+    assert sensor.native_value == "disabled"
+    assert hass.states.get(entity.entity_id).state == "disable_limit"
+    assert runtime.pending is None
+
+
+@pytest.mark.parametrize("from_select", [False, True])
+async def test_export_limit_select_hands_off_to_saved_intent(runtime, from_select):
+    from custom_components.enphase_ev.select import ExportLimitSelect
+
+    coord = runtime.coordinator
+    await runtime.async_refresh()
+    entity = ExportLimitSelect(coord)
+    sensor = EnphaseExportLimitSensor(coord)
+    saving = asyncio.Event()
+    saved = asyncio.Event()
+    submitting = asyncio.Event()
+    submitted = asyncio.Event()
+
+    async def save(_data):
+        saving.set()
+        await saved.wait()
+
+    async def submit(_fields, _watts, _slew, *, before_write):
+        before_write()
+        submitting.set()
+        await submitted.wait()
+
+    runtime._store.async_save.side_effect = save
+    coord.client.async_set_export_limit.side_effect = submit
+    task = asyncio.create_task(
+        runtime.async_apply(None, confirm=True, from_select=from_select)
+    )
+    try:
+        await asyncio.wait_for(saving.wait(), timeout=5)
+        assert entity.current_option == (
+            "disable_limit" if from_select else "enable_limit"
+        )
+        assert sensor.extra_state_attributes["pending"] is False
+        assert sensor.extra_state_attributes["request_status"] == "idle"
+        coord.client.async_set_export_limit.assert_not_awaited()
+        saved.set()
+        await asyncio.wait_for(submitting.wait(), timeout=5)
+        assert entity.current_option == "disable_limit"
+        assert runtime.snapshot.enabled is True
+    finally:
+        saved.set()
+        submitted.set()
+        await task
+    coord.client.async_set_export_limit.assert_awaited_once()
+
+
+@pytest.mark.parametrize("reject_stage", ["save", "submit"])
+async def test_export_limit_select_reverts_before_rejected_intent_cleanup(
+    runtime, reject_stage
+):
+    from custom_components.enphase_ev.select import ExportLimitSelect
+
+    await runtime.async_refresh()
+    coord = runtime.coordinator
+    entity = ExportLimitSelect(coord)
+    sensor = EnphaseExportLimitSensor(coord)
+    options = []
+    remove_listener = runtime.async_add_listener(
+        lambda: options.append(entity.current_option), include_selection=True
+    )
+    request_statuses = []
+    remove_status_listener = runtime.async_add_listener(
+        lambda: request_statuses.append(runtime.request_status)
+    )
+    cleanup_started = asyncio.Event()
+    finish_cleanup = asyncio.Event()
+
+    async def save(data):
+        if data["pending"] is None:
+            cleanup_started.set()
+            await finish_cleanup.wait()
+        elif reject_stage == "save":
+            raise OSError("Store rejected the intent")
+
+    async def reject(_fields, _watts, _slew, *, before_write):
+        before_write()
+        assert entity.current_option == "disable_limit"
+        raise aiohttp.ClientResponseError(MagicMock(), (), status=422)
+
+    runtime._store.async_save.side_effect = save
+    coord.client.async_set_export_limit.side_effect = reject
+    task = asyncio.create_task(entity.async_select_option("disable_limit"))
+    try:
+        await asyncio.wait_for(cleanup_started.wait(), timeout=5)
+        assert sensor.extra_state_attributes["pending"] == (reject_stage == "submit")
+        assert sensor.extra_state_attributes["request_status"] == (
+            "pending" if reject_stage == "submit" else "idle"
+        )
+        assert options[-1] == "enable_limit"
+        assert request_statuses == (["pending"] if reject_stage == "submit" else [])
+        with pytest.raises(ServiceValidationError) as exc:
+            await entity.async_select_option("enable_limit")
+        assert exc.value.translation_key == "export_limit_pending"
+    finally:
+        finish_cleanup.set()
+        remove_listener()
+        with pytest.raises(ServiceValidationError):
+            await task
+    assert runtime.request_status == "rejected"
+    assert runtime.pending is None
+    assert request_statuses[-1] == "rejected"
+    remove_status_listener()
+
+
+async def test_export_limit_select_waits_for_unsent_storage_cleanup(runtime):
+    from custom_components.enphase_ev.select import ExportLimitSelect
+
+    await runtime.async_refresh()
+    entity = ExportLimitSelect(runtime.coordinator)
+    runtime._store.async_save.side_effect = OSError("Store is unavailable")
+    with pytest.raises(ServiceValidationError) as err:
+        await entity.async_select_option("disable_limit")
+    assert err.value.translation_key == "export_limit_unavailable"
+    assert runtime.pending is None
+    assert entity.current_option == "enable_limit"
+    assert runtime._unsent_cleanup_key in runtime.coordinator.hass.data
+
+    with pytest.raises(ServiceValidationError) as err:
+        await entity.async_select_option("disable_limit")
+    assert err.value.translation_key == "export_limit_pending"
+    runtime.coordinator.client.async_set_export_limit.assert_not_awaited()
+
+    runtime._store.async_save.side_effect = None
+    await runtime.async_refresh()
+    await entity.async_select_option("disable_limit")
+    runtime.coordinator.client.async_set_export_limit.assert_awaited_once()
+
+
+async def test_export_limit_select_reverts_before_unconfirmed_retry_save(runtime):
+    from custom_components.enphase_ev.select import ExportLimitSelect
+
+    await runtime.async_refresh()
+    coord = runtime.coordinator
+    entity = ExportLimitSelect(coord)
+    options = []
+    remove_listener = runtime.async_add_listener(
+        lambda: options.append(entity.current_option), include_selection=True
+    )
+    saving_retry = asyncio.Event()
+    saved_retry = asyncio.Event()
+
+    async def save(data):
+        if "retry_at_utc" in data["pending"]:
+            saving_retry.set()
+            await saved_retry.wait()
+
+    async def fail_after_dispatch(_fields, _watts, _slew, *, before_write):
+        before_write()
+        assert entity.current_option == "disable_limit"
+        raise aiohttp.ClientResponseError(
+            MagicMock(), (), status=503, headers={"Retry-After": "180"}
+        )
+
+    runtime._store.async_save.side_effect = save
+    coord.client.async_set_export_limit.side_effect = fail_after_dispatch
+    task = asyncio.create_task(entity.async_select_option("disable_limit"))
+    try:
+        await asyncio.wait_for(saving_retry.wait(), timeout=5)
+        assert runtime.request_status == "unconfirmed"
+        assert options[-1] == "enable_limit"
+    finally:
+        saved_retry.set()
+        remove_listener()
+        await task
+    assert runtime.pending is not None
+    coord.client.async_set_export_limit.assert_awaited_once()
 
 
 async def test_export_limit_select_setup(runtime, hass):
@@ -1890,6 +2190,8 @@ async def test_export_limit_select_setup(runtime, hass):
 async def test_sensor_pending_until_matching_readback(runtime, watts, final_state):
     from datetime import datetime, timezone
 
+    from custom_components.enphase_ev.select import ExportLimitSelect
+
     coord = runtime.coordinator
     coord.last_update_success = True
     coord.last_success_utc = None
@@ -1903,6 +2205,9 @@ async def test_sensor_pending_until_matching_readback(runtime, watts, final_stat
         assert sensor.extra_state_attributes["pending_requested_at"] is None
         await runtime.async_apply(watts, confirm=True, slew_rate=250)
         assert sensor.native_value == "limited"
+        assert ExportLimitSelect(coord).current_option == (
+            "disable_limit" if watts is None else "enable_limit"
+        )
         assert sensor.available
         attrs = sensor.extra_state_attributes
         assert attrs["pending"] is True
@@ -2330,7 +2635,10 @@ async def test_retiring_after_export_limit_send_skips_immediate_readback(runtime
 async def test_export_limit_readback_cancellation_retains_submitted_intent(
     runtime, retire
 ):
+    from custom_components.enphase_ev.select import ExportLimitSelect
+
     client = runtime.coordinator.client
+    entity = ExportLimitSelect(runtime.coordinator)
     readback_started = asyncio.Event()
 
     async def read_settings():
@@ -2340,23 +2648,25 @@ async def test_export_limit_readback_cancellation_retains_submitted_intent(
         await asyncio.Future()
 
     client.async_get_export_limit_settings.side_effect = read_settings
-    applying = asyncio.create_task(runtime.async_apply(0, confirm=True))
+    applying = asyncio.create_task(runtime.async_apply(None, confirm=True))
     try:
         await asyncio.wait_for(readback_started.wait(), timeout=2)
+        assert entity.current_option == "disable_limit"
         if retire:
             runtime.stop()
     finally:
         applying.cancel()
         if retire:
             result = await applying
-            assert result["requested_watts"] == 0
+            assert result["requested_watts"] is None
             assert result["request_status"] == "pending"
         else:
             with pytest.raises(asyncio.CancelledError):
                 await applying
 
-    assert runtime.pending["watts"] == 0
+    assert runtime.pending["watts"] is None
     assert runtime.request_status == "pending"
+    assert entity.current_option == "enable_limit"
     client.async_set_export_limit.assert_awaited_once()
     assert client.devices_details.await_args_list == [call("envoy")] * 2
     runtime._store.async_save.assert_awaited_once_with({"pending": runtime.pending})

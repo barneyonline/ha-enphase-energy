@@ -1,9 +1,10 @@
 """Control progress must never replace confirmed device values or connectivity."""
 
-from datetime import time as dt_time
+from datetime import UTC, datetime, timedelta, time as dt_time
 from types import SimpleNamespace
 from unittest.mock import ANY, AsyncMock, Mock
 import asyncio
+import time
 
 import pytest
 from homeassistant.exceptions import ServiceValidationError
@@ -36,6 +37,8 @@ from custom_components.enphase_ev.sensor_control_updates import (
     EnphaseDeviceUpdateStatusSensor,
 )
 from custom_components.enphase_ev.switch import GreenBatterySwitch, ChargingSwitch
+
+from .random_ids import RANDOM_SERIAL
 
 
 @pytest.mark.parametrize(
@@ -148,6 +151,26 @@ def test_cancelling_one_control_group_preserves_other_devices(tracker):
     runtime.cancel_group(first.group, "one")
     assert first.status == "cancelled"
     assert other.status == "pending"
+
+
+def test_failed_followup_hides_option_without_cancelling_accepted_request(tracker):
+    coord, runtime, _timers = tracker
+    key = ("system_profile", None)
+    update = runtime.begin(*key, {"profile_key": "backup_only"}, {})
+    runtime.finish(key, update)
+    coord.publish_runtime_state_update.reset_mock()
+
+    runtime.finish(key, update, failed=True)
+    runtime.finish(key, update, failed=True)
+    assert runtime.pending_requested_option("system_profile", "profile_key") is None
+    coord.publish_runtime_state_update.assert_called_once()
+    assert runtime.status() == "pending"
+
+    runtime.observe(*key, {"profile_key": "backup_only"}, runtime.read_tokens())
+    assert update.status == "confirmed"
+    coord.publish_runtime_state_update.reset_mock()
+    runtime.finish(key, update, failed=True)
+    coord.publish_runtime_state_update.assert_not_called()
 
 
 def test_confirmation_timeout_retry_failure_and_supersession(tracker):
@@ -288,26 +311,22 @@ def test_scalar_confirmed_contracts(tracker, control):
         assert confirmed_control_values(coord, control)[field] is None
 
 
-@pytest.mark.parametrize("control", EVSE_CACHES)
+@pytest.mark.parametrize(
+    "control", [key for key in EVSE_CACHES if key != "charge_mode"]
+)
 def test_evse_confirmed_contracts(tracker, control):
     coord, _runtime, _timers = tracker
     field = {
-        "charge_mode": "mode",
         "green_battery": "enabled",
         "app_authentication": "enabled",
         "default_charge_level": "amps",
     }[control]
     data_field = {
-        "charge_mode": "charge_mode",
         "green_battery": "green_battery_enabled",
         "app_authentication": "app_auth_enabled",
         "default_charge_level": "default_charge_level",
     }[control]
-    value = (
-        "MANUAL_CHARGING"
-        if control == "charge_mode"
-        else 32 if control == "default_charge_level" else True
-    )
+    value = 32 if control == "default_charge_level" else True
     coord.data = {"EV1": {data_field: value}}
     assert confirmed_control_values(coord, control, "EV1") == {field: value}
     cache_value = (
@@ -322,6 +341,108 @@ def test_evse_confirmed_contracts(tracker, control):
     if control == "default_charge_level":
         cache_value[DEFAULT_CHARGE_LEVEL_SETTING] = "invalid"
         assert confirmed_control_values(coord, control, "EV1") == {field: None}
+
+
+async def test_confirmed_charge_mode_preserves_last_scheduler_readback(
+    coordinator_factory, monkeypatch
+):
+    from custom_components.enphase_ev import evse_runtime
+
+    coord = coordinator_factory()
+    row = coord.data[RANDOM_SERIAL]
+    row["charge_mode_pref"] = "SCHEDULED_CHARGING"
+    coord.evse_runtime.record_charge_mode_status(
+        RANDOM_SERIAL, ("SCHEDULED_CHARGING",), datetime.now(UTC) - timedelta(seconds=1)
+    )
+    coord.set_charge_mode_cache(RANDOM_SERIAL, "MANUAL_CHARGING")
+    assert confirmed_control_values(coord, "charge_mode", RANDOM_SERIAL) == {
+        "mode": "MANUAL_CHARGING"
+    }
+    coord.client.set_charge_mode = AsyncMock(return_value={})
+    coord.async_request_refresh = AsyncMock()
+    await coord.evse_runtime.async_set_charge_mode(RANDOM_SERIAL, "SCHEDULED_CHARGING")
+    expired_now = time.monotonic() + evse_runtime.CHARGE_MODE_CACHE_TTL
+    monkeypatch.setattr(
+        evse_runtime, "time", SimpleNamespace(monotonic=lambda: expired_now)
+    )
+    assert coord.evse_runtime.cached_charge_mode_preference(RANDOM_SERIAL) is None
+    assert confirmed_control_values(coord, "charge_mode", RANDOM_SERIAL) == {
+        "mode": "MANUAL_CHARGING"
+    }
+    newer_sample = datetime.now(UTC) + timedelta(seconds=1)
+    coord.evse_runtime.record_charge_mode_status(
+        RANDOM_SERIAL, ("SCHEDULED_CHARGING",), newer_sample, sampled_at=newer_sample
+    )
+    assert confirmed_control_values(coord, "charge_mode", RANDOM_SERIAL) == {
+        "mode": "SCHEDULED_CHARGING"
+    }
+    assert confirmed_control_values(coord, "charge_mode") == {"mode": None}
+
+
+@pytest.mark.parametrize(
+    ("timestamp", "pref_source", "effective_mode", "status_preference", "expected"),
+    [
+        ("older", "scheduler_endpoint", None, "SCHEDULED_CHARGING", "MANUAL_CHARGING"),
+        (
+            "newer",
+            "scheduler_endpoint",
+            None,
+            "SCHEDULED_CHARGING",
+            "SCHEDULED_CHARGING",
+        ),
+        ("newer", "battery_profile_fallback", None, None, "MANUAL_CHARGING"),
+        (
+            "newer",
+            "schedule_type_fallback",
+            "GREEN_CHARGING",
+            "GREEN_CHARGING",
+            "GREEN_CHARGING",
+        ),
+        ("newer", "schedule_type_fallback", "GREEN_CHARGING", None, "MANUAL_CHARGING"),
+        ("newer", "scheduler_endpoint", "SCHEDULED_CHARGING", None, "MANUAL_CHARGING"),
+        ("stale_status", "scheduler_endpoint", None, None, "MANUAL_CHARGING"),
+        (
+            "no_scheduler_timestamp",
+            "scheduler_endpoint",
+            None,
+            None,
+            "SCHEDULED_CHARGING",
+        ),
+    ],
+)
+def test_charge_mode_readback_orders_conflicting_observations(
+    coordinator_factory,
+    timestamp,
+    pref_source,
+    effective_mode,
+    status_preference,
+    expected,
+):
+    coord = coordinator_factory()
+    coord.set_charge_mode_cache(RANDOM_SERIAL, "MANUAL_CHARGING")
+    now = datetime.now(UTC)
+    if timestamp == "no_scheduler_timestamp":
+        coord.evse_runtime._charge_mode_scheduler_received_at.clear()
+    fetched_at = {
+        "older": now - timedelta(seconds=10),
+        "newer": now + timedelta(seconds=10),
+    }.get(timestamp)
+    if fetched_at is not None:
+        coord.evse_runtime.record_charge_mode_status(
+            RANDOM_SERIAL, (status_preference,), fetched_at, sampled_at=fetched_at
+        )
+    coord.data[RANDOM_SERIAL].update(
+        {
+            "charge_mode_pref": "SCHEDULED_CHARGING",
+            "charge_mode_pref_source": pref_source,
+            "charge_mode": effective_mode,
+            "charge_mode_source": "explicit_status" if effective_mode else None,
+            "fetched_at_utc": (now + timedelta(seconds=10)).isoformat(),
+        }
+    )
+    assert confirmed_control_values(coord, "charge_mode", RANDOM_SERIAL) == {
+        "mode": expected
+    }
 
 
 def test_other_confirmed_contracts(tracker):
@@ -984,7 +1105,7 @@ async def test_profile_echo_never_becomes_confirmed_entity_state(coordinator_fac
     coord.async_request_refresh = AsyncMock()
     await coord.battery_runtime.async_set_system_profile("backup_only")
     assert coord.control_updates.status() == "pending"
-    assert SystemProfileSelect(coord).current_option == "Self-Consumption"
+    assert SystemProfileSelect(coord).current_option == "Full Backup"
     sensor = EnphaseSystemProfileStatusSensor(coord)
     assert sensor.native_value == "Self-Consumption"
     assert sensor.extra_state_attributes["configured_profile"] == "self-consumption"

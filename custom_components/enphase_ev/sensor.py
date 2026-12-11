@@ -2739,13 +2739,8 @@ class EnphaseChargeModeSensor(EnphaseBaseEntity, SensorEntity):  # type: ignore[
     @property
     def native_value(self) -> Any:
         d = self.data
-        # Prefer scheduler preference when available for consistency with selector
-        return current_control_value(
-            self._coord,
-            "charge_mode",
-            "mode",
-            d.get("charge_mode_pref") or d.get("charge_mode"),
-            self._sn,
+        return self._coord.evse_runtime.charge_mode_control_value(
+            self._sn, d.get("charge_mode_pref") or d.get("charge_mode")
         )
 
     @property
