@@ -4,7 +4,7 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
-## v5.8.0 - 2026-12-11
+## v5.8.0b1 - 2026-12-11
 
 ### ✨ New features
 
