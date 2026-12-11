@@ -504,18 +504,8 @@ def _time_window_is_constrained(start_time: object, end_time: object) -> bool:
     return start is not None and end is not None and start != end
 
 
-def _tariff_rate_scope_key(attrs: dict[str, object]) -> tuple[object, ...]:
-    days = attrs.get("days")
-    days_key: tuple[object, ...] | None = None
-    if isinstance(days, list):
-        days_key = tuple(days)
-    return (
-        attrs.get("season_id"),
-        attrs.get("start_month"),
-        attrs.get("end_month"),
-        attrs.get("day_group_id"),
-        days_key,
-    )
+def _tariff_rate_scope_key(spec: dict[str, object]) -> tuple[object, object]:
+    return spec["season_index"], spec["day_index"]
 
 
 def _without_shadowed_season_fallbacks(
@@ -600,12 +590,9 @@ def current_tariff_rate_sensor_spec(
             )
         ]
         if len(constrained_matches) == 1:
-            constrained_attrs = _tariff_spec_attributes(constrained_matches[0])
-            constrained_scope = _tariff_rate_scope_key(constrained_attrs)
+            constrained_scope = _tariff_rate_scope_key(constrained_matches[0])
             if all(
-                _tariff_rate_scope_key(_tariff_spec_attributes(spec))
-                == constrained_scope
-                for spec in matches
+                _tariff_rate_scope_key(spec) == constrained_scope for spec in matches
             ):
                 return constrained_matches[0]
         return None
@@ -677,6 +664,7 @@ def tariff_rate_sensor_specs(
         *,
         season_index: int,
         rate_origin: str,
+        day_index: int | None = None,
     ) -> None:
         key = base_key
         index = 2
@@ -693,6 +681,7 @@ def tariff_rate_sensor_specs(
                 "attributes": attrs,
                 "season_index": season_index,
                 "rate_origin": rate_origin,
+                "day_index": day_index,
             }
         )
 
@@ -803,6 +792,7 @@ def tariff_rate_sensor_specs(
                     {attr: value for attr, value in attrs.items() if value is not None},
                     season_index=season_index,
                     rate_origin="day_group_period",
+                    day_index=day_index,
                 )
         tiers = season.get("tiers")
         if not isinstance(tiers, list):
