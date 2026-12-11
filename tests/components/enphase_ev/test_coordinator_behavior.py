@@ -6069,7 +6069,42 @@ async def test_dynamic_poll_switch(hass, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_auto_resume_when_evse_suspended(monkeypatch, hass):
+@pytest.mark.parametrize(
+    ("preference", "effective", "reason", "scheduler_readback", "embedded_mode"),
+    [
+        (None, None, None, None, None),
+        (None, 0, None, "SCHEDULED_CHARGING", ""),
+        ("MANUAL_CHARGING", None, None, "MANUAL_CHARGING", None),
+        ("MANUAL_CHARGING", 0, None, "MANUAL_CHARGING", "9" * 5000),
+        ("MANUAL_CHARGING", 0, None, "MANUAL_CHARGING", "SCHEDULED_CHARGING"),
+        ("SCHEDULED_CHARGING", 0, None, "MANUAL_CHARGING", "MANUAL_CHARGING"),
+        ("MANUAL_CHARGING", 0, None, "SCHEDULED_CHARGING", None),
+        ("MANUAL_CHARGING", "GREEN_CHARGING", None, "MANUAL_CHARGING", None),
+        ("MANUAL_CHARGING", 0, "INSUFFICIENT_SOLAR", "MANUAL_CHARGING", None),
+        ("SCHEDULED_CHARGING", "GREEN_CHARGING", None, "SCHEDULED_CHARGING", None),
+    ],
+    ids=[
+        "unknown-mode",
+        "cold-start-with-empty-preference-alias",
+        "manual-mode",
+        "manual-with-malformed-mode-alias",
+        "manual-with-embedded-scheduled-mode",
+        "scheduled-cache-with-newer-manual-preference",
+        "manual-cache-before-native-schedule-change",
+        "manual-with-green-status",
+        "manual-with-insufficient-solar",
+        "scheduled-with-green-status",
+    ],
+)
+async def test_auto_resume_when_evse_suspended(
+    monkeypatch,
+    hass,
+    preference,
+    effective,
+    reason,
+    scheduler_readback,
+    embedded_mode,
+):
     from custom_components.enphase_ev.const import (
         CONF_COOKIE,
         CONF_EAUTH,
@@ -6092,52 +6127,98 @@ async def test_auto_resume_when_evse_suspended(monkeypatch, hass):
         coord_mod, "async_get_clientsession", lambda *args, **kwargs: object()
     )
 
-    coord = EnphaseCoordinator(hass, cfg)
+    entry = MockConfigEntry(
+        domain=DOMAIN, data=cfg, options={OPT_SCHEDULE_SYNC_ENABLED: False}
+    )
+    entry.add_to_hass(hass)
+    coord = EnphaseCoordinator(hass, cfg, config_entry=entry)
+    if preference is not None:
+        cached_at = dt_util.utcnow() - timedelta(seconds=2)
+        with patch.object(dt_util, "utcnow", return_value=cached_at):
+            coord.evse_runtime.set_charge_mode_cache(RANDOM_SERIAL, preference)
+    coord._ensure_charge_mode = AsyncMock()
+    coord.async_start_streaming = AsyncMock()
 
-    class StubClient:
-        def __init__(self):
-            self.payload = {
-                "evChargerData": [
-                    {
-                        "sn": RANDOM_SERIAL,
-                        "name": "Garage EV",
-                        "charging": False,
-                        "pluggedIn": True,
-                        "connectors": [{"connectorStatusType": "SUSPENDED_EVSE"}],
-                    }
-                ]
-            }
-            self.start_calls: list[tuple[str, int, int]] = []
-
-        async def status(self):
-            return self.payload
-
-        async def summary_v2(self):
-            return []
-
-        async def start_charging(
-            self,
-            sn,
-            amps,
-            connector_id=1,
-            *,
-            include_level=None,
-            strict_preference=False,
-        ):
-            self.start_calls.append((sn, amps, connector_id))
-            return {"status": "ok"}
-
-    client = StubClient()
-    coord.client = client
+    raw_charger = {
+        "sn": RANDOM_SERIAL,
+        "name": "Garage EV",
+        "charging": False,
+        "pluggedIn": False,
+        "connectors": [{"connectorStatusType": "AVAILABLE"}],
+    }
+    if embedded_mode == "":
+        raw_charger.update(mode=0, chargeMode=embedded_mode)
+    coord.client._json = AsyncMock(return_value={"data": {"chargers": [raw_charger]}})
+    coord.client.summary_v2 = AsyncMock(return_value=[])
+    start_charging = AsyncMock(return_value={"status": "ok"})
+    coord.client.start_charging = start_charging
+    coord.client.charge_mode = AsyncMock(return_value=scheduler_readback)
     coord.async_request_refresh = AsyncMock()
+    coord.data = await coord._async_update_data()
+    coord.client.charge_mode.reset_mock()
+    assert coord.data[RANDOM_SERIAL]["connector_status"] == "AVAILABLE"
+    start_charging.assert_not_awaited()
 
     coord.set_desired_charging(RANDOM_SERIAL, True)
-    coord._auto_resume_attempts.clear()
+    raw_charger["pluggedIn"] = True
+    raw_charger["connectors"][0]["connectorStatusType"] = "SUSPENDED_EVSE"
+    if effective is not None:
+        raw_charger["mode"] = effective
+    if embedded_mode is not None:
+        raw_charger["lastReportedAt"] = dt_util.utcnow().isoformat()
+        raw_charger["chargeMode"] = embedded_mode
+    if reason is not None:
+        raw_charger["connectors"][0]["connectorStatusReason"] = reason
 
-    await coord._async_update_data()
+    coord.data = await coord._async_update_data()
     await hass.async_block_till_done()
+    assert coord.data[RANDOM_SERIAL]["connector_status"] == "SUSPENDED_EVSE"
 
-    assert client.start_calls == [(RANDOM_SERIAL, 32, 1)]
+    if preference == "SCHEDULED_CHARGING" and effective == "GREEN_CHARGING":
+        charger = coord.data[RANDOM_SERIAL]
+        assert charger["charge_mode"] == "GREEN_CHARGING"
+        assert charger["charge_mode_source"] == "explicit_status"
+        assert charger["charge_mode_pref"] == "SCHEDULED_CHARGING"
+        assert charger["charge_mode_pref_source"] == "cache"
+        start_charging.assert_not_awaited()
+        assert RANDOM_SERIAL not in coord._auto_resume_attempts
+
+        assert await coord.async_start_charging(RANDOM_SERIAL) == {"status": "ok"}
+        start_charging.assert_awaited_once()
+        assert start_charging.await_args.args == (RANDOM_SERIAL, 32, 1)
+        return
+
+    if embedded_mode == "":
+        coord.client.charge_mode.assert_awaited_once_with(RANDOM_SERIAL)
+        assert RANDOM_SERIAL not in coord._auto_resume_attempts
+        assert (
+            coord.evse_runtime.resolve_charge_mode_pref(RANDOM_SERIAL)
+            == "SCHEDULED_CHARGING"
+        )
+        start_charging.assert_not_awaited()
+        assert await coord.async_start_charging(RANDOM_SERIAL) == {"status": "ok"}
+        start_charging.assert_awaited_once()
+        coord._ensure_charge_mode.assert_awaited_once_with(
+            RANDOM_SERIAL, "SCHEDULED_CHARGING"
+        )
+        return
+    if scheduler_readback == "SCHEDULED_CHARGING":
+        coord.client.charge_mode.assert_awaited_once_with(RANDOM_SERIAL)
+        start_charging.assert_not_awaited()
+        return
+    if embedded_mode == "SCHEDULED_CHARGING":
+        assert (
+            coord.evse_runtime.resolve_charge_mode_pref(RANDOM_SERIAL)
+            == "SCHEDULED_CHARGING"
+        )
+        coord.client.charge_mode.assert_not_awaited()
+        start_charging.assert_not_awaited()
+        return
+    if preference is None or effective == "GREEN_CHARGING" or reason is not None:
+        start_charging.assert_not_awaited()
+        return
+    start_charging.assert_awaited_once()
+    assert start_charging.await_args.args == (RANDOM_SERIAL, 32, 1)
     assert coord.async_request_refresh.await_count >= 1
 
 
@@ -7543,7 +7624,8 @@ async def test_update_data_normal_ignores_optional_refresh_failures(
                 {
                     "sn": RANDOM_SERIAL,
                     "name": "Garage EV",
-                    "chargeMode": "IMMEDIATE",
+                    "mode": "IMMEDIATE",
+                    "chargeMode": "MANUAL_CHARGING",
                     "connectors": [{}],
                     "session_d": {},
                     "sch_d": {},
@@ -7587,7 +7669,7 @@ async def test_update_data_normal_ignores_optional_refresh_failures(
     coord._async_refresh_heatpump_power = AsyncMock(  # noqa: SLF001
         side_effect=aiohttp.ClientError("heatpump")
     )
-    coord._get_charge_mode = AsyncMock(return_value="IMMEDIATE")  # type: ignore[assignment]  # noqa: SLF001
+    coord._get_charge_mode = AsyncMock(return_value="MANUAL_CHARGING")  # type: ignore[assignment]  # noqa: SLF001
     coord.evse_runtime.async_resolve_green_battery_settings = AsyncMock(  # type: ignore[method-assign]
         return_value={}
     )  # noqa: SLF001
@@ -7624,7 +7706,8 @@ async def test_update_data_normal_ignores_merge_charger_payload_failures(
                 {
                     "sn": RANDOM_SERIAL,
                     "name": "Garage EV",
-                    "chargeMode": "IMMEDIATE",
+                    "mode": "IMMEDIATE",
+                    "chargeMode": "MANUAL_CHARGING",
                     "connectors": [{}],
                     "session_d": {},
                     "sch_d": {},
@@ -7655,7 +7738,7 @@ async def test_update_data_normal_ignores_merge_charger_payload_failures(
     coord._async_refresh_inverters = AsyncMock()  # noqa: SLF001
     coord._async_refresh_current_power_consumption = AsyncMock()  # noqa: SLF001
     coord._async_refresh_heatpump_power = AsyncMock()  # noqa: SLF001
-    coord._get_charge_mode = AsyncMock(return_value="IMMEDIATE")  # type: ignore[assignment]  # noqa: SLF001
+    coord._get_charge_mode = AsyncMock(return_value="MANUAL_CHARGING")  # type: ignore[assignment]  # noqa: SLF001
     coord.evse_runtime.async_resolve_green_battery_settings = AsyncMock(  # type: ignore[method-assign]
         return_value={}
     )  # noqa: SLF001

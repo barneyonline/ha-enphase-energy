@@ -1414,6 +1414,7 @@ async def test_async_update_data_handles_invalid_global_timestamp(coordinator_fa
 def test_sync_desired_charging_handles_auto_resume_typeerror(coordinator_factory):
     coord = coordinator_factory()
     sn = RANDOM_SERIAL
+    coord.evse_runtime.set_charge_mode_cache(sn, "MANUAL_CHARGING")
     coord._desired_charging[sn] = True
 
     def fake_create_task(coro, *, name=None):
@@ -1448,6 +1449,7 @@ def test_sync_desired_charging_skips_auto_resume_for_green_mode(coordinator_fact
     coord = coordinator_factory()
     sn = RANDOM_SERIAL
     coord._desired_charging[sn] = True
+    coord.evse_runtime.set_charge_mode_cache(sn, "GREEN_CHARGING")
     coord.hass.async_create_task = MagicMock()
     coord._sync_desired_charging(
         {
@@ -1455,38 +1457,10 @@ def test_sync_desired_charging_skips_auto_resume_for_green_mode(coordinator_fact
                 "charging": False,
                 "plugged": True,
                 "connector_status": "SUSPENDED_EVSE",
-                "charge_mode_pref": "GREEN_CHARGING",
             }
         }
     )
     coord.hass.async_create_task.assert_not_called()
-
-
-def test_sync_desired_charging_handles_unstringable_mode(coordinator_factory):
-    coord = coordinator_factory()
-    sn = RANDOM_SERIAL
-    coord._desired_charging[sn] = True
-
-    class BadMode:
-        def __str__(self):
-            raise ValueError("bad mode")
-
-    def _fake_create_task(coro, *, name=None):
-        coro.close()
-        return None
-
-    coord.hass.async_create_task = MagicMock(side_effect=_fake_create_task)
-    coord._sync_desired_charging(
-        {
-            sn: {
-                "charging": False,
-                "plugged": True,
-                "connector_status": "SUSPENDED_EVSE",
-                "charge_mode_pref": BadMode(),
-            }
-        }
-    )
-    coord.hass.async_create_task.assert_called_once()
 
 
 @pytest.mark.asyncio
@@ -1550,10 +1524,14 @@ async def test_async_update_data_covers_remaining_branches(
 @pytest.mark.asyncio
 async def test_async_auto_resume_handles_snapshot_and_state(coordinator_factory):
     coord = coordinator_factory()
+    coord.client.charge_mode = AsyncMock(return_value="MANUAL_CHARGING")
+    coord.evse_runtime.set_charge_mode_cache(RANDOM_SERIAL, "MANUAL_CHARGING")
     coord.data = object()
     coord.async_request_refresh = AsyncMock()
     coord.pick_start_amps = lambda *args, **kwargs: 16
-    coord._charge_mode_start_preferences = lambda sn: ChargeModeStartPreferences()
+    coord.evse_runtime.charge_mode_start_preferences = (
+        lambda _: ChargeModeStartPreferences()
+    )
     coord.client.start_charging = AsyncMock(return_value={"status": "ok"})
     snapshot = {"plugged": True}
     await coord._async_auto_resume(RANDOM_SERIAL, snapshot)

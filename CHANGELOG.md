@@ -16,6 +16,7 @@ All notable changes to this project will be documented in this file.
 
 ### 🐛 Bug fixes
 
+- Require confirmed Manual Charging for IQ EV Charger auto-resume to prevent overriding Enphase schedules. Explicit **Start Charging** actions remain available. (#1051)
 - Keep Current Import Rate and Current Export Rate available for seasonal time-of-use tariffs whose seasons also include an off-peak value, such as PG&E EV2-A. The season's off-peak value now applies only when no day-group period covers the current time. (#1053)
 
 ## v5.7.3 - 2026-12-05

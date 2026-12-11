@@ -189,6 +189,7 @@ from .evse_runtime import (
     ChargeModeStartPreferences,
     EvseRuntime,
     apply_evse_settings_payload,
+    charger_connector_status,
     evse_power_is_actively_charging,
 )
 from .evse_power import (
@@ -296,8 +297,12 @@ from .cloud_metadata import CloudMetadataRuntime
 from .feature_snapshot import capture_feature_snapshot
 from .runtime_data import EnphaseRuntimeData
 from .scalar_helpers import (
+    charger_last_report,
+    charger_status_reported_at,
     coerce_binary_bool,
     coerce_snapshot_bool,
+    first_mapping_or_empty as _first_mapping_or_empty,
+    mapping_or_empty as _mapping_or_empty,
     snapshot_compatible_value,
     sum_optional_values,
 )
@@ -514,32 +519,6 @@ def _coerce_int_list(value: object) -> list[int] | None:
         if coerced is not None:
             parsed.append(coerced)
     return parsed or None
-
-
-def _mapping_or_empty(value: object) -> dict[str, Any]:
-    """Return a mapping payload, or an empty mapping for malformed nested data."""
-
-    return value if isinstance(value, dict) else {}
-
-
-def _first_mapping_or_empty(value: object) -> dict[str, Any]:
-    """Return the first mapping from a nested list/dict payload."""
-
-    if isinstance(value, dict):
-        return value
-    if isinstance(value, list) and value:
-        first = value[0]
-        if isinstance(first, dict):
-            return first
-    return {}
-
-
-def _charger_last_report(charger: Mapping[str, object]) -> object:
-    return (
-        charger.get("lst_rpt_at")
-        or charger.get("lastReportedAt")
-        or charger.get("last_reported_at")
-    )
 
 
 def _power_as_float(raw: object) -> float | None:
@@ -4663,6 +4642,11 @@ class EnphaseCoordinator(
                             break
                         seen_serials.add(serial)
                         status_charger_data_serials.append(serial)
+                    self.evse_runtime.record_auto_resume_status(
+                        raw_charger_data,
+                        authoritative=status_charger_data_authoritative
+                        and bool(status_charger_data_serials),
+                    )
                     if (
                         status_charger_data_authoritative
                         and not status_charger_data_serials
@@ -5043,9 +5027,9 @@ class EnphaseCoordinator(
                 and sn in (self._status_charger_data_serials or ())
                 and self.evse_runtime.record_charge_mode_status(
                     sn,
-                    self._embedded_charge_mode_preferences(obj),
+                    self.evse_runtime.embedded_charge_mode_preferences(obj),
                     status_received_at,
-                    sampled_at=charger_sample_datetime(_charger_last_report(obj)),
+                    sampled_at=charger_sample_datetime(charger_status_reported_at(obj)),
                 )
             )
             if (
@@ -5148,9 +5132,9 @@ class EnphaseCoordinator(
             smart_ev = obj.get("smartEV")
             if not isinstance(smart_ev, dict):
                 smart_ev = {}
-            last_rpt = _charger_last_report(obj)
+            last_rpt = charger_last_report(obj)
             # Only a charger report can supersede newer MQTT charging watts.
-            status_reported_at = obj.get("status_reported_at") or last_rpt
+            status_reported_at = charger_status_reported_at(obj)
             report_from_envelope = not last_rpt
             sampled_at = charger_sample_datetime(
                 data_ts if report_from_envelope else last_rpt
@@ -5165,14 +5149,11 @@ class EnphaseCoordinator(
                     "commissioned"
                 )
 
-            connector_status = obj.get("connectorStatusType") or conn0.get(
-                "connectorStatusType"
+            connector_status, connector_status_norm = charger_connector_status(
+                obj, conn0
             )
             connector_status_info = conn0.get("connectorStatusInfo")
-            connector_status_norm = None
             suspended_by_evse = False
-            if isinstance(connector_status, str):
-                connector_status_norm = connector_status.strip().upper()
             reported_charging_flag = coerce_snapshot_bool(obj.get("charging"))
             charging_now_flag = reported_charging_flag is True
             if connector_status_norm == SUSPENDED_EVSE_STATUS:
@@ -5281,13 +5262,9 @@ class EnphaseCoordinator(
             charge_mode_source = None
             charge_mode = None
             charge_mode_explicit_solar = False
-            for charge_mode_candidate in (
-                obj.get("mode"),
-                obj.get("chargeMode"),
-                obj.get("chargingMode"),
-                obj.get("charge_mode"),
-                sch.get("mode"),
-            ):
+            for (
+                charge_mode_candidate
+            ) in self.evse_runtime.effective_charge_mode_candidates(obj):
                 charge_mode = self._normalize_effective_charge_mode(
                     charge_mode_candidate
                 )
@@ -6090,13 +6067,14 @@ class EnphaseCoordinator(
         """Check whether the status payload already exposes a charge mode."""
         if not isinstance(obj, dict):
             return False
-        for key in ("mode", "chargeMode", "chargingMode", "charge_mode"):
-            val = obj.get(key)
-            if val is not None:
-                return True
+        if obj.get("mode") is not None or any(
+            value is not None
+            for value in self.evse_runtime.embedded_charge_mode_preferences(obj)
+        ):
+            return True
         sch = obj.get("sch_d")
         if isinstance(sch, dict):
-            if sch.get("mode") or sch.get("status"):
+            if sch.get("status"):
                 return True
             info = sch.get("info")
             if isinstance(info, list):
@@ -6110,18 +6088,8 @@ class EnphaseCoordinator(
     def _has_embedded_charge_mode_preference(self, obj: dict[str, object]) -> bool:
         """Check for a preference that can stand in for a scheduler read."""
         return isinstance(obj, dict) and any(
-            value is not None for value in self._embedded_charge_mode_preferences(obj)
-        )
-
-    @staticmethod
-    def _embedded_charge_mode_preferences(obj: dict[str, object]) -> tuple[object, ...]:
-        # Schedule status and window type describe policy activity, so they
-        # cannot replace the selected preference reported by the scheduler.
-        return (
-            obj.get("chargeMode"),
-            obj.get("chargingMode"),
-            obj.get("charge_mode"),
-            _mapping_or_empty(obj.get("sch_d")).get("mode") or None,
+            self._normalize_charge_mode_preference(value) is not None
+            for value in self.evse_runtime.embedded_charge_mode_preferences(obj)
         )
 
     @staticmethod

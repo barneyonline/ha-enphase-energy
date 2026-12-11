@@ -3212,6 +3212,22 @@ async def test_status_preserves_missing_charger_connection() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "key", ["lst_rpt_at", "lastReportedAt", "last_reported_at", "status_reported_at"]
+)
+async def test_status_preserves_charger_report_timestamp(key) -> None:
+    client = _make_client()
+    sampled_at = "2026-11-03T21:34:00+00:00"
+    client._json = _RequestMock(
+        return_value={"data": {"chargers": [{"sn": "EV123", key: sampled_at}]}}
+    )
+
+    data = await client.status()
+
+    assert data["evChargerData"][0]["status_reported_at"] == sampled_at
+
+
+@pytest.mark.asyncio
 async def test_status_normalizes_start_time_variants() -> None:
     client = _make_client()
     huge = 1_700_000_000_123
@@ -4221,6 +4237,33 @@ async def test_charge_mode_returns_none_when_no_enabled() -> None:
             }
         }
     )
+    assert await client.charge_mode("SN") is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "modes",
+    [
+        {"manualCharging": {"enabled": "false", "chargingMode": "MANUAL_CHARGING"}},
+        {"scheduledCharging": {"enabled": True, "chargingMode": "MANUAL_CHARGING"}},
+        {
+            "scheduledCharging": {"enabled": 2, "chargingMode": "SCHEDULED_CHARGING"},
+            "manualCharging": {"enabled": True, "chargingMode": "MANUAL_CHARGING"},
+        },
+        {
+            "scheduledCharging": "invalid",
+            "manualCharging": {"enabled": True, "chargingMode": "MANUAL_CHARGING"},
+        },
+        {
+            "scheduledCharging": {"chargingMode": "SCHEDULED_CHARGING"},
+            "manualCharging": {"enabled": True, "chargingMode": "MANUAL_CHARGING"},
+        },
+    ],
+)
+async def test_charge_mode_rejects_unconfirmed_manual_mode(modes) -> None:
+    client = _make_client()
+    client._json = _RequestMock(return_value={"data": {"modes": modes}})
+
     assert await client.charge_mode("SN") is None
 
 

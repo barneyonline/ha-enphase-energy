@@ -2,8 +2,47 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from datetime import datetime
 import math
+from typing import Any
+
+
+def mapping_or_empty(value: object) -> dict[str, Any]:
+    """Return a mapping payload, or an empty mapping for malformed nested data."""
+
+    return value if isinstance(value, dict) else {}
+
+
+def first_mapping_or_empty(value: object) -> dict[str, Any]:
+    """Return the first mapping from a nested list/dict payload."""
+
+    if isinstance(value, dict):
+        return value
+    if isinstance(value, list) and value:
+        first = value[0]
+        if isinstance(first, dict):
+            return first
+    return {}
+
+
+def charger_connector_status_value(
+    charger: Mapping[str, object], connector: Mapping[str, object]
+) -> object:
+    """Return the charger-level status with the connector as fallback."""
+    return charger.get("connectorStatusType") or connector.get("connectorStatusType")
+
+
+def charger_last_report(charger: Mapping[str, object]) -> object:
+    return (
+        charger.get("lst_rpt_at")
+        or charger.get("lastReportedAt")
+        or charger.get("last_reported_at")
+    )
+
+
+def charger_status_reported_at(charger: Mapping[str, object]) -> object:
+    return charger.get("status_reported_at") or charger_last_report(charger)
 
 
 def coerce_device_serial(value: object) -> str | None:
