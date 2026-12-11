@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from hashlib import sha256
@@ -219,6 +220,9 @@ class ExportLimitRuntime:
         self.last_readback: float | None = None
         self.pending: dict[str, Any] | None = None
         self.request_status = "idle"
+        self._applies_in_progress = 0
+        self._select_preflight_enabled: bool | None = None
+        self._show_pending_selection = False
         self._loaded = False
         self._wake = asyncio.Event()
         self._task: asyncio.Task[None] | None = None
@@ -230,7 +234,7 @@ class ExportLimitRuntime:
         self._portal_summary_pending = True
         self._portal_summary: str | None = None
         self._portal_summary_task: asyncio.Task[None] | None = None
-        self._listeners: dict[Callable[[], None], bool] = {}
+        self._listeners: dict[Callable[[], None], tuple[bool, bool]] = {}
         self._published_state: tuple[object, ...] | None = None
         self._published_readback: float | None = None
         self._pending_issue_visible: bool | None = None
@@ -267,6 +271,31 @@ class ExportLimitRuntime:
             or self._form_denied_revision != self._credential_revision()
         )
 
+    @property
+    def requested_limit_enabled(self) -> bool | None:
+        """Return the enable state to display while preparing or confirming a write."""
+        if self._select_preflight_enabled is not None:
+            return self._select_preflight_enabled
+        if (
+            self._show_pending_selection
+            and self.request_status == "pending"
+            and self.pending is not None
+            and self.snapshot is not None
+            and self.snapshot.gateway == self.pending["gateway"]
+            and self._unsent_cleanup_key not in self.coordinator.hass.data
+        ):
+            return self.pending["watts"] is not None
+        return None
+
+    def _hide_pending_selection(self) -> None:
+        if self._show_pending_selection:
+            self._show_pending_selection = False
+            self._publish(selection_only=True)
+
+    def _mark_unconfirmed(self) -> None:
+        self.request_status = "unconfirmed"
+        self._hide_pending_selection()
+
     def _submit_denied(self) -> bool:
         denied = self.coordinator.hass.data.get(self._submit_denied_key)
         return (
@@ -293,32 +322,45 @@ class ExportLimitRuntime:
             fail("export_limit_disabled")
 
     def async_add_listener(
-        self, listener: Callable[[], None], *, include_readback: bool = False
+        self,
+        listener: Callable[[], None],
+        *,
+        include_readback: bool = False,
+        include_selection: bool = False,
     ) -> Callable[[], None]:
         """Subscribe to this runtime's settings and request state."""
-        self._listeners[listener] = include_readback
+        self._listeners[listener] = (include_readback, include_selection)
 
         def remove() -> None:
             self._listeners.pop(listener, None)
 
         return remove
 
-    def _publish(self) -> None:
-        self._sync_pending_issue()
+    def _publish(self, *, selection_only: bool = False) -> None:
+        if not selection_only:
+            self._sync_pending_issue()
         if self._stopped or not getattr(self.coordinator, "runtime_active", True):
             return
-        state = (
-            self.snapshot,
-            self.write_access_available,
-            self.request_status,
-            self.pending and dict(self.pending),
-        )
-        changed = state != self._published_state
-        readback_changed = self.last_readback != self._published_readback
-        self._published_state = state
-        self._published_readback = self.last_readback
-        for listener, include_readback in tuple(self._listeners.items()):
-            if changed or (include_readback and readback_changed):
+        changed = readback_changed = False
+        if not selection_only:
+            state = (
+                self.snapshot,
+                self.write_access_available,
+                self.request_status,
+                self.pending and dict(self.pending),
+            )
+            changed = state != self._published_state
+            readback_changed = self.last_readback != self._published_readback
+            self._published_state = state
+            self._published_readback = self.last_readback
+        for listener, (include_readback, include_selection) in tuple(
+            self._listeners.items()
+        ):
+            if (
+                include_selection
+                if selection_only
+                else changed or (include_readback and readback_changed)
+            ):
                 try:
                     listener()
                 except Exception:  # noqa: BLE001 - subscribers are independent
@@ -490,12 +532,10 @@ class ExportLimitRuntime:
             self._retry_at = max(self._retry_at, self._write_retry_at)
         return True
 
-    async def _save(self) -> None:
-        await self._store.async_save({"pending": self.pending})
-
     async def _clear_unsent_intent(self) -> None:
         """Keep rejected intent blocked until its removal is acknowledged."""
         self.coordinator.hass.data[self._unsent_cleanup_key] = True
+        self._publish(selection_only=True)
         try:
             await self._clear_intent("rejected")
         except BaseException:
@@ -514,6 +554,7 @@ class ExportLimitRuntime:
             saved["retry_at_utc"] = retry_at_utc
         await self._store.async_save(saved)
         self.pending = None
+        self._show_pending_selection = False
         self.coordinator.hass.data.pop(self._unsent_cleanup_key, None)
         self.coordinator.hass.data.pop(self._retry_deadline_key, None)
         self.request_status = status
@@ -563,14 +604,15 @@ class ExportLimitRuntime:
             self.snapshot = None
             self._publish()
             raise
-        self.snapshot = None
         # Even a single settings row can belong to a replaced gateway. Polls
         # and installer preparation can settle requests without a write.
         try:
             gateway_id = await self._active_gateway_id()
         except Exception:
+            self.snapshot = None
             self._publish()
             raise
+        self.snapshot = None
         if gateway_id is not None:
             self.snapshot = parse_settings(
                 payload, str(self.coordinator.site_id), gateway_id=gateway_id
@@ -597,7 +639,7 @@ class ExportLimitRuntime:
             if matches:
                 await self._clear_intent("confirmed")
             elif time.time() - pending["started"] >= OBSERVATION_SECONDS:
-                self.request_status = "unconfirmed"
+                self._mark_unconfirmed()
         self._publish()
 
     async def async_refresh(self, *, background: bool = False) -> dict[str, object]:
@@ -621,7 +663,7 @@ class ExportLimitRuntime:
             self.pending
             and time.time() - self.pending["started"] >= OBSERVATION_SECONDS
         ):
-            self.request_status = "unconfirmed"
+            self._mark_unconfirmed()
         if self._write_retry_active() or (
             background and time.monotonic() < self._retry_at
         ):
@@ -751,7 +793,7 @@ class ExportLimitRuntime:
 
     async def _save_retry_deadline(self) -> None:
         try:
-            await self._save()
+            await self._store.async_save({"pending": self.pending})
         except OSError:
             _LOGGER.warning("Could not save the Export Limit retry deadline")
         else:
@@ -848,6 +890,32 @@ class ExportLimitRuntime:
         except _READ_FAILURES as err:
             self._reject_read(err)
 
+    @asynccontextmanager
+    async def _serialize_write(
+        self, watts: int | None, *, from_select: bool
+    ) -> AsyncIterator[None]:
+        if from_select:
+            self._require_enabled()
+            self._require_write_admission()
+            if (
+                self._applies_in_progress
+                or self.pending is not None
+                or self._unsent_cleanup_key in self.coordinator.hass.data
+            ):
+                fail("export_limit_pending")
+        self._applies_in_progress += 1
+        try:
+            if from_select:
+                self._select_preflight_enabled = watts is not None
+                self._publish(selection_only=True)
+            async with self._lock:
+                yield
+        finally:
+            self._applies_in_progress -= 1
+            if from_select and self._select_preflight_enabled is not None:
+                self._select_preflight_enabled = None
+                self._publish(selection_only=True)
+
     async def async_apply(
         self,
         watts: int | None,
@@ -857,6 +925,7 @@ class ExportLimitRuntime:
         expected_gateway: str | None = None,
         slew_rate: float | None = None,
         before_write: Callable[[], None] | None = None,
+        from_select: bool = False,
     ) -> dict[str, object]:
         if confirm is not True:
             fail("export_limit_confirmation")
@@ -864,7 +933,7 @@ class ExportLimitRuntime:
             watts = validate_watts(watts)
         if slew_rate is not None:
             slew_rate = validate_slew_rate(slew_rate)
-        async with self._lock:
+        async with self._serialize_write(watts, from_select=from_select):
             self._require_enabled()
             await self._load()
             self._require_write_admission()
@@ -908,20 +977,21 @@ class ExportLimitRuntime:
                 fields, form_revision = await self._read_or_reject(self._read_form())
                 if not _form_matches_snapshot(fields, snapshot, allow_zero_slew=True):
                     fail("export_limit_mismatch")
-            self.pending = {
+            pending = {
                 "gateway": snapshot.gateway,
                 "watts": watts,
                 "slew": requested_slew,
                 "started": time.time(),
             }
-            self.request_status = "pending"
             try:
-                await self._save()
+                await self._store.async_save({"pending": pending})
             except asyncio.CancelledError:
+                self._select_preflight_enabled = None
                 await self._clear_unsent_intent()
                 raise
             except Exception as err:
                 # Nothing has been sent when durable intent cannot be recorded.
+                self._select_preflight_enabled = None
                 await self._retire_rejected_intent()
                 if before_write is not None:
                     raise
@@ -929,6 +999,10 @@ class ExportLimitRuntime:
                     translation_domain=DOMAIN,
                     translation_key="export_limit_unavailable",
                 ) from err
+            self.pending = pending
+            self.request_status = "pending"
+            self._show_pending_selection = True
+            self._select_preflight_enabled = None
             self._publish()
             dispatched = False
             submitted_credentials: bytes | None = None
@@ -965,7 +1039,7 @@ class ExportLimitRuntime:
                         self._record_rejected_write_retry(response, dispatched=True)
                         await self._retire_rejected_intent()
                     else:
-                        self.request_status = "unconfirmed"
+                        self._mark_unconfirmed()
                         if isinstance(response, aiohttp.ClientResponseError):
                             await self._record_write_retry(response)
                 else:
@@ -973,7 +1047,7 @@ class ExportLimitRuntime:
                 raise
             except ServiceValidationError:
                 if dispatched:
-                    self.request_status = "unconfirmed"
+                    self._mark_unconfirmed()
                 else:
                     await self._retire_rejected_intent()
                 raise
@@ -1015,7 +1089,7 @@ class ExportLimitRuntime:
                         )
                         self._publish()
                     await self._reject_write("export_limit_unavailable", err)
-                self.request_status = "unconfirmed"
+                self._mark_unconfirmed()
                 await self._record_write_retry(err)
                 if time.monotonic() < self._retry_at:
                     return self.attributes()
@@ -1023,7 +1097,7 @@ class ExportLimitRuntime:
                 if not dispatched:
                     await self._retire_rejected_intent()
                     raise
-                self.request_status = "unconfirmed"
+                self._mark_unconfirmed()
             finally:
                 self._publish()
                 if self._task is not None:
@@ -1034,10 +1108,11 @@ class ExportLimitRuntime:
                     await self._read()
             except asyncio.CancelledError:
                 if self._is_active():
+                    self._hide_pending_selection()
                     raise
             except Exception as err:
                 self._record_read_failure(err)
-                self.request_status = "unconfirmed"
+                self._mark_unconfirmed()
                 if self._session_expired(err):
                     request_session_reauthentication(
                         self.coordinator, is_active=self._is_active
@@ -1083,6 +1158,8 @@ class ExportLimitRuntime:
 
     def stop(self) -> asyncio.Task[None] | None:
         self._stopped = True
+        self._select_preflight_enabled = None
+        self._show_pending_selection = False
         self._sync_pending_issue()
         if self._portal_summary_task is not None:
             self._portal_summary_pending = True
