@@ -10,6 +10,10 @@ All notable changes to this project will be documented in this file.
 - Show PowerMatch and battery microinverter counts from the shared MQTT frame on the Live Power card, alongside the existing system profile, grid mode, and vehicle connection states.
 - Use IQ EV Charger MQTT charging watts for the existing Power sensor and Live Power card when available, with the energy-based estimate as fallback.
 
+### 🔧 Improvements
+
+- Show requested Export Limit, System Profile, and Charge Mode selections while changes are pending. The read-only sensors continue to report confirmed values.
+
 ## v5.7.3 - 2026-12-05
 
 ### 🚧 Breaking changes

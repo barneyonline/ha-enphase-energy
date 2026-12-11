@@ -62,6 +62,16 @@ FIXTURE_DIR = Path(__file__).parent / "fixtures"
 _LIFECYCLE_LOGS = pytest.StashKey[logging.Handler]()
 
 
+@pytest.fixture
+async def select_component(hass):
+    """Register Home Assistant's real select actions for entity tests."""
+    from homeassistant.components import select
+    from homeassistant.setup import async_setup_component
+
+    assert await async_setup_component(hass, "select", {})
+    return hass.data[select.DATA_COMPONENT]
+
+
 class _LifecycleLogCapture(logging.Handler):
     """Retain unexpected HA lifecycle and malformed transport errors through teardown."""
 

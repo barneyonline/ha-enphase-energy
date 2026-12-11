@@ -166,6 +166,7 @@ class IntegrationSnapshot:
     current_power: CurrentPowerSample = field(compare=False)
     vpp: VppSnapshot = field(default_factory=VppSnapshot)
     evse: EvseControlSnapshot = field(default_factory=EvseControlSnapshot)
+    charge_mode_readbacks: tuple[tuple[str, str | None], ...] = ()
     evse_control_readiness: frozenset[tuple[str, str]] = frozenset()
     evse_summary_readiness: frozenset[tuple[str, str]] = frozenset()
     ev_battery_preference: EVBatteryPreferenceSnapshot = field(
