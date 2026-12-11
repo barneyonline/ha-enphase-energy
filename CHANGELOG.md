@@ -14,6 +14,10 @@ All notable changes to this project will be documented in this file.
 
 - Show requested Export Limit, System Profile, and Charge Mode selections while changes are pending. The read-only sensors continue to report confirmed values.
 
+### 🐛 Bug fixes
+
+- Keep Current Import Rate and Current Export Rate available for seasonal time-of-use tariffs whose seasons also include an off-peak value, such as PG&E EV2-A. The season's off-peak value now applies only when no day-group period covers the current time. (#1053)
+
 ## v5.7.3 - 2026-12-05
 
 ### 🚧 Breaking changes
