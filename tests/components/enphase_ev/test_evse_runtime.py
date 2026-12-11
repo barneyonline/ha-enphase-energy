@@ -138,8 +138,17 @@ async def test_charge_mode_uses_exact_readback_from_the_write_helper(
     assert coord.client._json.await_count == int(previous_mode == "MANUAL_CHARGING")
 
 
-@pytest.mark.parametrize("action", ["start_charging", "stop_charging", "auto_resume"])
-@pytest.mark.parametrize("confirm_during_action", [False, True])
+@pytest.mark.parametrize(
+    ("action", "confirm_during_action"),
+    [
+        ("start_charging", False),
+        ("start_charging", True),
+        ("stop_charging", False),
+        ("stop_charging", True),
+        # Scheduled Charging must give way to Manual before auto-resume can start.
+        ("auto_resume", False),
+    ],
+)
 async def test_charging_does_not_restore_previous_charge_mode(
     coordinator_factory, action, confirm_during_action
 ):
@@ -856,6 +865,7 @@ async def test_evse_runtime_start_stop_and_auto_resume_use_coordinator_hooks(
 
     await runtime.async_start_charging("EV1", fallback_amps=24)
     await runtime.async_stop_charging("EV1")
+    coord.data["EV1"]["charge_mode_pref"] = "MANUAL_CHARGING"
     await runtime.async_auto_resume("EV1", {"plugged": True})
 
     assert coord.pick_start_amps.call_count == 2
@@ -1709,6 +1719,32 @@ async def test_cancelled_waiter_keeps_other_command_lock_and_other_chargers_free
     release.set()
     await owner
     assert not coord.evse_runtime._charging_command_lock("EV1").locked()
+
+
+async def test_queued_auto_resume_rechecks_scheduled_charging(coordinator_factory):
+    coord = coordinator_factory()
+    serial = RANDOM_SERIAL
+    coord.data[serial].update(
+        plugged=True,
+        charging=False,
+        connector_status="SUSPENDED_EVSE",
+        charge_mode_pref="MANUAL_CHARGING",
+    )
+    coord.set_desired_charging(serial, True)
+    coord.client.start_charging = AsyncMock(return_value={"status": "ok"})
+    coord.async_request_refresh = AsyncMock()
+    coord._ensure_charge_mode = AsyncMock()
+    runtime = coord.evse_runtime
+
+    async with runtime._charging_command_lock(serial):
+        coord._sync_desired_charging(coord.data)
+        resume = coord._auto_resume_tasks[serial]
+        coord.data[serial]["charge_mode_pref"] = "SCHEDULED_CHARGING"
+
+    await resume
+
+    coord.client.start_charging.assert_not_awaited()
+    coord._ensure_charge_mode.assert_not_awaited()
 
 
 async def test_auto_resume_mode_completion_cannot_override_newer_stop(

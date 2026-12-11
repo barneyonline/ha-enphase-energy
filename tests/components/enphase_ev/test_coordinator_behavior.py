@@ -6069,7 +6069,10 @@ async def test_dynamic_poll_switch(hass, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_auto_resume_when_evse_suspended(monkeypatch, hass):
+@pytest.mark.parametrize(
+    "scheduled", [False, True], ids=["unknown-mode", "scheduled-with-green-status"]
+)
+async def test_auto_resume_when_evse_suspended(monkeypatch, hass, scheduled):
     from custom_components.enphase_ev.const import (
         CONF_COOKIE,
         CONF_EAUTH,
@@ -6092,7 +6095,15 @@ async def test_auto_resume_when_evse_suspended(monkeypatch, hass):
         coord_mod, "async_get_clientsession", lambda *args, **kwargs: object()
     )
 
-    coord = EnphaseCoordinator(hass, cfg)
+    entry = MockConfigEntry(
+        domain=DOMAIN, data=cfg, options={OPT_SCHEDULE_SYNC_ENABLED: False}
+    )
+    entry.add_to_hass(hass)
+    coord = EnphaseCoordinator(hass, cfg, config_entry=entry)
+    if scheduled:
+        coord.evse_runtime.set_charge_mode_cache(RANDOM_SERIAL, "SCHEDULED_CHARGING")
+        coord._ensure_charge_mode = AsyncMock()
+        coord.async_start_streaming = AsyncMock()
 
     class StubClient:
         def __init__(self):
@@ -6128,14 +6139,29 @@ async def test_auto_resume_when_evse_suspended(monkeypatch, hass):
             return {"status": "ok"}
 
     client = StubClient()
+    if scheduled:
+        client.payload["evChargerData"][0]["mode"] = "GREEN_CHARGING"
     coord.client = client
     coord.async_request_refresh = AsyncMock()
 
     coord.set_desired_charging(RANDOM_SERIAL, True)
     coord._auto_resume_attempts.clear()
 
-    await coord._async_update_data()
+    coord.data = await coord._async_update_data()
     await hass.async_block_till_done()
+
+    if scheduled:
+        charger = coord.data[RANDOM_SERIAL]
+        assert charger["charge_mode"] == "GREEN_CHARGING"
+        assert charger["charge_mode_source"] == "explicit_status"
+        assert charger["charge_mode_pref"] == "SCHEDULED_CHARGING"
+        assert charger["charge_mode_pref_source"] == "cache"
+        assert client.start_calls == []
+        assert RANDOM_SERIAL not in coord._auto_resume_attempts
+
+        assert await coord.async_start_charging(RANDOM_SERIAL) == {"status": "ok"}
+        assert client.start_calls == [(RANDOM_SERIAL, 32, 1)]
+        return
 
     assert client.start_calls == [(RANDOM_SERIAL, 32, 1)]
     assert coord.async_request_refresh.await_count >= 1

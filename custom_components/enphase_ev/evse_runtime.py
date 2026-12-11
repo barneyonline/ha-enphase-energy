@@ -119,6 +119,9 @@ EFFECTIVE_CHARGE_MODE_VALUES: frozenset[str] = frozenset(
         "IMMEDIATE",
     }
 )
+AUTO_RESUME_BLOCKED_MODES = frozenset(
+    {"GREEN_CHARGING", "SCHEDULED_CHARGING", "SMART_CHARGING"}
+)
 AMP_RESTART_DELAY_S = 30.0
 STREAMING_DEFAULT_DURATION_S = 900.0
 _MISSING_CHARGER_CONFIG_VALUE = object()
@@ -858,7 +861,7 @@ class EvseRuntime:
                 except Exception:
                     mode = ""
             mode = self.charge_mode_control_value(sn_str, mode)
-            if mode in {"GREEN_CHARGING", "SMART_CHARGING"}:
+            if mode in AUTO_RESUME_BLOCKED_MODES:
                 _LOGGER.debug(
                     "Skipping auto-resume for charger %s because mode is %s",
                     redact_identifier(sn_str),
@@ -940,7 +943,7 @@ class EvseRuntime:
             )
             return
         prefs = coord._charge_mode_start_preferences(sn_str)
-        if prefs.mode in {"GREEN_CHARGING", "SMART_CHARGING"}:
+        if prefs.mode in AUTO_RESUME_BLOCKED_MODES:
             return
         amps = coord.pick_start_amps(sn_str)
         try:

@@ -2212,10 +2212,9 @@ async def test_async_auto_resume_respects_preferences(coordinator_factory, monke
     coord.client.start_charging = AsyncMock(return_value={"status": "ok"})
     coord.pick_start_amps = MagicMock(return_value=24)
     prefs = ChargeModeStartPreferences(
-        mode="SCHEDULED_CHARGING",
+        mode="MANUAL_CHARGING",
         include_level=True,
         strict=True,
-        enforce_mode="SCHEDULED_CHARGING",
     )
     coord._charge_mode_start_preferences = MagicMock(return_value=prefs)
     coord._ensure_charge_mode = AsyncMock()
@@ -2227,7 +2226,7 @@ async def test_async_auto_resume_respects_preferences(coordinator_factory, monke
     coord.client.start_charging.assert_awaited_once_with(
         sn, 24, 1, include_level=True, strict_preference=True
     )
-    coord._ensure_charge_mode.assert_awaited_once_with(sn, "SCHEDULED_CHARGING")
+    coord._ensure_charge_mode.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -2249,10 +2248,9 @@ async def test_async_auto_resume_not_ready_breaks_loop(coordinator_factory):
     coord.pick_start_amps = MagicMock(return_value=32)
     coord._charge_mode_start_preferences = MagicMock(
         return_value=ChargeModeStartPreferences(
-            mode="SCHEDULED_CHARGING",
+            mode="MANUAL_CHARGING",
             include_level=True,
             strict=True,
-            enforce_mode="SCHEDULED_CHARGING",
         )
     )
     await coord._async_auto_resume(sn, {"plugged": True})
