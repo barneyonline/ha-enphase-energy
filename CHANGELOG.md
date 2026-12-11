@@ -10,6 +10,10 @@ All notable changes to this project will be documented in this file.
 - Show PowerMatch and battery microinverter counts from the shared MQTT frame on the Live Power card, alongside the existing system profile, grid mode, and vehicle connection states.
 - Use IQ EV Charger MQTT charging watts for the existing Power sensor and Live Power card when available, with the energy-based estimate as fallback.
 
+### 🐛 Bug fixes
+
+- Keep Current Import Rate and Current Export Rate available for seasonal time-of-use tariffs whose seasons also include an off-peak value, such as PG&E EV2-A. The season's off-peak value now applies only when no day-group period covers the current time. (#1053)
+
 ## v5.7.3 - 2026-12-05
 
 ### 🚧 Breaking changes

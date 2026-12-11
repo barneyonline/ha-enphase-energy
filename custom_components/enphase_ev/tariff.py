@@ -518,6 +518,32 @@ def _tariff_rate_scope_key(attrs: dict[str, object]) -> tuple[object, ...]:
     )
 
 
+def _without_shadowed_season_fallbacks(
+    matches: list[dict[str, object]],
+) -> list[dict[str, object]]:
+    """Drop season-level off-peak fallbacks covered by a day-group match.
+
+    Enphase stores a season's off-peak rate both as the season ``offPeak`` value
+    and as an untimed off-peak period inside the season's day group. The
+    season-level value only applies when no day-group period of the same season
+    entry covers the moment. Rates are classified by where they came from in the
+    payload and seasons are matched by position, since day-group IDs, day lists,
+    season IDs and month bounds are all optional.
+    """
+
+    day_group_seasons = {
+        spec.get("season_index")
+        for spec in matches
+        if spec.get("rate_origin") == "day_group_period"
+    }
+    return [
+        spec
+        for spec in matches
+        if spec.get("rate_origin") != "season_off_peak"
+        or spec.get("season_index") not in day_group_seasons
+    ]
+
+
 def _tariff_spec_attributes(spec: dict[str, object]) -> dict[str, object]:
     attrs = spec.get("attributes")
     return attrs if isinstance(attrs, dict) else {}
@@ -562,6 +588,8 @@ def current_tariff_rate_sensor_spec(
         ):
             continue
         matches.append(spec)
+    if len(matches) > 1:
+        matches = _without_shadowed_season_fallbacks(matches)
     if len(matches) != 1:
         constrained_matches = [
             spec
@@ -642,7 +670,13 @@ def tariff_rate_sensor_specs(
     used_keys: set[str] = set()
 
     def _append_spec(
-        base_key: str, name: str, state: float, attrs: dict[str, object]
+        base_key: str,
+        name: str,
+        state: float,
+        attrs: dict[str, object],
+        *,
+        season_index: int,
+        rate_origin: str,
     ) -> None:
         key = base_key
         index = 2
@@ -657,6 +691,8 @@ def tariff_rate_sensor_specs(
                 "state": state,
                 "unit": _rate_unit(snapshot.currency),
                 "attributes": attrs,
+                "season_index": season_index,
+                "rate_origin": rate_origin,
             }
         )
 
@@ -703,6 +739,8 @@ def tariff_rate_sensor_specs(
                 "Off-Peak",
                 off_peak_state,
                 {attr: value for attr, value in attrs.items() if value is not None},
+                season_index=season_index,
+                rate_origin="season_off_peak",
             )
         day_groups = season.get("days")
         if not isinstance(day_groups, list):
@@ -763,6 +801,8 @@ def tariff_rate_sensor_specs(
                     name,
                     state,
                     {attr: value for attr, value in attrs.items() if value is not None},
+                    season_index=season_index,
+                    rate_origin="day_group_period",
                 )
         tiers = season.get("tiers")
         if not isinstance(tiers, list):
@@ -804,6 +844,8 @@ def tariff_rate_sensor_specs(
                 name,
                 state,
                 {attr: value for attr, value in attrs.items() if value is not None},
+                season_index=season_index,
+                rate_origin="tier",
             )
     return tuple(specs)
 

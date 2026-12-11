@@ -698,6 +698,236 @@ def test_current_tariff_rate_sensor_spec_prefers_timed_period_over_fallback() ->
     assert off_peak["state"] == 0.18
 
 
+def _seasonal_tou_with_season_off_peak() -> dict[str, object]:
+    """A two-season TOU tariff where each season also carries ``offPeak``.
+
+    This mirrors utility plans such as PG&E EV2-A as Enlighten returns them: the
+    off-peak rate appears both as the season value and as an untimed off-peak
+    period in the season's all-week day group.
+    """
+
+    def season(
+        season_id: str, start: str, end: str, peak: str, mid: str
+    ) -> dict[str, object]:
+        return {
+            "id": season_id,
+            "startMonth": start,
+            "endMonth": end,
+            "offPeak": "0.22558",
+            "days": [
+                {
+                    "id": "week",
+                    "days": [1, 2, 3, 4, 5, 6, 7],
+                    "periods": [
+                        {
+                            "id": "off-peak",
+                            "type": "off-peak",
+                            "rate": "0.22558",
+                            "startTime": "",
+                            "endTime": "",
+                        },
+                        {
+                            "id": "peak-1",
+                            "type": "peak",
+                            "rate": peak,
+                            "startTime": "960",
+                            "endTime": "1259",
+                        },
+                        {
+                            "id": "mid-peak-1",
+                            "type": "mid-peak",
+                            "rate": mid,
+                            "startTime": "1260",
+                            "endTime": "1439",
+                        },
+                        {
+                            "id": "mid-peak-2",
+                            "type": "mid-peak",
+                            "rate": mid,
+                            "startTime": "900",
+                            "endTime": "959",
+                        },
+                    ],
+                }
+            ],
+        }
+
+    return {
+        "currency": "$",
+        "purchase": {
+            "typeKind": "seasonal",
+            "typeId": "tou",
+            "source": "manual",
+            "seasons": [
+                season("summer", "6", "9", "0.53809", "0.4276"),
+                season("winter", "10", "5", "0.41099", "0.39428"),
+            ],
+        },
+    }
+
+
+def test_current_tariff_rate_sensor_spec_ignores_shadowed_season_off_peak() -> None:
+    snapshot = parse_tariff_rate(_seasonal_tou_with_season_off_peak(), "purchase")
+
+    def current(month: int, hour: int, minute: int) -> dict[str, object] | None:
+        return current_tariff_rate_sensor_spec(
+            snapshot,
+            datetime(2026, month, 10, hour, minute, tzinfo=timezone.utc),
+        )
+
+    winter_peak = current(12, 20, 13)
+    winter_mid = current(12, 15, 30)
+    winter_off = current(12, 9, 0)
+    summer_peak = current(7, 17, 0)
+    summer_late = current(7, 22, 0)
+
+    assert winter_peak is not None
+    assert (winter_peak["name"], winter_peak["state"]) == ("Peak", 0.41099)
+    assert winter_mid is not None
+    assert (winter_mid["name"], winter_mid["state"]) == ("Mid-Peak", 0.39428)
+    assert winter_off is not None
+    assert (winter_off["name"], winter_off["state"]) == ("Off-Peak", 0.22558)
+    assert "day_group_id" in winter_off["attributes"]
+    assert summer_peak is not None
+    assert (summer_peak["name"], summer_peak["state"]) == ("Peak", 0.53809)
+    assert summer_late is not None
+    assert (summer_late["name"], summer_late["state"]) == ("Mid-Peak", 0.4276)
+    assert next_tariff_rate_change(
+        snapshot, datetime(2026, 12, 10, 20, 13, tzinfo=timezone.utc)
+    ) == datetime(2026, 12, 10, 20, 59, tzinfo=timezone.utc)
+
+
+def test_current_tariff_rate_sensor_spec_uses_season_off_peak_outside_day_groups() -> (
+    None
+):
+    payload = _seasonal_tou_with_season_off_peak()
+    for season in payload["purchase"]["seasons"]:  # type: ignore[index]
+        season["days"][0]["days"] = [1, 2, 3, 4, 5]
+
+    snapshot = parse_tariff_rate(payload, "purchase")
+    # 2026-12-12 is a Saturday: no weekday group applies, only the season value.
+    weekend = current_tariff_rate_sensor_spec(
+        snapshot,
+        datetime(2026, 12, 12, 20, 13, tzinfo=timezone.utc),
+    )
+
+    assert weekend is not None
+    assert (weekend["name"], weekend["state"]) == ("Off-Peak", 0.22558)
+    assert "day_group_id" not in weekend["attributes"]
+
+
+def test_current_tariff_rate_sensor_spec_shadows_fallback_for_unscoped_day_group() -> (
+    None
+):
+    snapshot = parse_tariff_rate(
+        {
+            "currency": "$",
+            "purchase": {
+                "typeKind": "single",
+                "typeId": "tou",
+                "seasons": [
+                    {
+                        "id": "default",
+                        "startMonth": "1",
+                        "endMonth": "12",
+                        "offPeak": "0.18",
+                        "days": [
+                            {
+                                # No day-group id and no day list: applies daily.
+                                "periods": [
+                                    {
+                                        "type": "off-peak",
+                                        "rate": "0.18",
+                                        "startTime": "",
+                                        "endTime": "",
+                                    },
+                                    {
+                                        "type": "peak",
+                                        "rate": "0.31",
+                                        "startTime": "840",
+                                        "endTime": "1260",
+                                    },
+                                ],
+                            }
+                        ],
+                    }
+                ],
+            },
+        },
+        "purchase",
+    )
+
+    off_peak = current_tariff_rate_sensor_spec(
+        snapshot,
+        datetime(2026, 5, 1, 9, 0, tzinfo=timezone.utc),
+    )
+    peak = current_tariff_rate_sensor_spec(
+        snapshot,
+        datetime(2026, 5, 1, 15, 30, tzinfo=timezone.utc),
+    )
+
+    assert off_peak is not None
+    assert (off_peak["name"], off_peak["state"]) == ("Off-Peak", 0.18)
+    assert off_peak["rate_origin"] == "day_group_period"
+    assert peak is not None
+    assert (peak["name"], peak["state"]) == ("Peak", 0.31)
+
+
+def test_current_tariff_rate_sensor_spec_keeps_unnamed_season_fallbacks_distinct() -> (
+    None
+):
+    snapshot = parse_tariff_rate(
+        {
+            "currency": "$",
+            "purchase": {
+                "typeKind": "seasonal",
+                "typeId": "tou",
+                "seasons": [
+                    {
+                        "startMonth": "1",
+                        "endMonth": "12",
+                        "days": [
+                            {
+                                "days": [1, 2, 3, 4, 5, 6, 7],
+                                "periods": [
+                                    {
+                                        "type": "peak",
+                                        "rate": "0.31",
+                                        "startTime": "840",
+                                        "endTime": "1260",
+                                    }
+                                ],
+                            }
+                        ],
+                    },
+                    {
+                        "startMonth": "1",
+                        "endMonth": "12",
+                        "offPeak": "0.18",
+                    },
+                ],
+            },
+        },
+        "purchase",
+    )
+
+    # Both season entries match at 15:30; the second season's off-peak value is
+    # not shadowed by the first season's day group, so the moment is ambiguous.
+    assert (
+        current_tariff_rate_sensor_spec(
+            snapshot,
+            datetime(2026, 5, 1, 15, 30, tzinfo=timezone.utc),
+        )
+        is None
+    )
+    outside_peak = current_tariff_rate_sensor_spec(
+        snapshot,
+        datetime(2026, 5, 1, 9, 0, tzinfo=timezone.utc),
+    )
+    assert outside_peak is not None
+    assert outside_peak["state"] == 0.18
+
+
 def test_current_tariff_rate_sensor_spec_rejects_overlapping_timed_periods() -> None:
     snapshot = parse_tariff_rate(
         {
