@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 import time
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, Mock, call
 
@@ -18,6 +18,7 @@ from homeassistant.util import dt as dt_util
 from custom_components.enphase_ev.api import SchedulerUnavailable, guarded_read_scope
 from custom_components.enphase_ev.const import AUTH_APP_SETTING, EVSE_STATUS_VALID_UNTIL
 from custom_components.enphase_ev.evse_runtime import (
+    CHARGE_MODE_CACHE_TTL,
     CHARGE_MODE_CONFIRMATION_FAST_S,
     EVSE_LOOKUP_CONCURRENCY,
     FAST_TOGGLE_POLL_HOLD_S,
@@ -138,8 +139,17 @@ async def test_charge_mode_uses_exact_readback_from_the_write_helper(
     assert coord.client._json.await_count == int(previous_mode == "MANUAL_CHARGING")
 
 
-@pytest.mark.parametrize("action", ["start_charging", "stop_charging", "auto_resume"])
-@pytest.mark.parametrize("confirm_during_action", [False, True])
+@pytest.mark.parametrize(
+    ("action", "confirm_during_action"),
+    [
+        ("start_charging", False),
+        ("start_charging", True),
+        ("stop_charging", False),
+        ("stop_charging", True),
+        # Scheduled Charging must give way to Manual before auto-resume can start.
+        ("auto_resume", False),
+    ],
+)
 async def test_charging_does_not_restore_previous_charge_mode(
     coordinator_factory, action, confirm_during_action
 ):
@@ -199,6 +209,7 @@ async def test_charge_mode_submission_blocks_confirmation(coordinator_factory):
     )
     await entered.wait()
     assert await runtime.async_get_charge_mode("EV1") is None
+    assert await runtime.async_get_charge_mode("EV1", force_read=True) is None
     coord.client.charge_mode.assert_not_awaited()
     assert runtime.snapshot.pending_charge_modes["EV1"] == "SCHEDULED_CHARGING"
     release.set()
@@ -834,6 +845,7 @@ async def test_evse_runtime_start_stop_and_auto_resume_use_coordinator_hooks(
     coordinator_factory,
 ) -> None:
     coord = coordinator_factory(serials=["EV1"])
+    coord.client.charge_mode = AsyncMock(return_value="MANUAL_CHARGING")
     runtime = coord.evse_runtime
     coord.data = {
         "EV1": {
@@ -856,6 +868,7 @@ async def test_evse_runtime_start_stop_and_auto_resume_use_coordinator_hooks(
 
     await runtime.async_start_charging("EV1", fallback_amps=24)
     await runtime.async_stop_charging("EV1")
+    runtime.set_charge_mode_cache("EV1", "MANUAL_CHARGING")
     await runtime.async_auto_resume("EV1", {"plugged": True})
 
     assert coord.pick_start_amps.call_count == 2
@@ -1600,10 +1613,12 @@ async def test_newer_command_waits_for_inflight_io_and_owns_side_effects(
 async def test_newer_stop_prevents_start_fallback_retry(coordinator_factory, automatic):
     """A failed old Start must never retry after Stop takes ownership."""
     coord = coordinator_factory(serials=["EV1"])
+    coord.client.charge_mode = AsyncMock(return_value="MANUAL_CHARGING")
+    coord.evse_runtime.set_charge_mode_cache("EV1", "MANUAL_CHARGING")
     coord.data = {"EV1": {"plugged": True, "charging": False}}
     coord.set_desired_charging("EV1", True)
-    coord._charge_mode_start_preferences = lambda _sn: ChargeModeStartPreferences(
-        include_level=True
+    coord.evse_runtime.charge_mode_start_preferences = (
+        lambda _sn: ChargeModeStartPreferences(include_level=True)
     )
     coord.async_start_streaming = AsyncMock()
     coord.async_request_refresh = AsyncMock()
@@ -1653,6 +1668,7 @@ async def test_newer_intent_supersedes_queued_command(coordinator_factory, queue
     """A queued operation rechecks intent only after acquiring its own lock."""
     coord = coordinator_factory(serials=["EV1"])
     coord.data = {"EV1": {"plugged": True, "charging": False}}
+    coord.evse_runtime.set_charge_mode_cache("EV1", "MANUAL_CHARGING")
     coord.set_desired_charging("EV1", True)
     coord.client.start_charging = AsyncMock(return_value={"status": "ok"})
     coord.client.stop_charging = AsyncMock(return_value={"status": "ok"})
@@ -1711,37 +1727,480 @@ async def test_cancelled_waiter_keeps_other_command_lock_and_other_chargers_free
     assert not coord.evse_runtime._charging_command_lock("EV1").locked()
 
 
-async def test_auto_resume_mode_completion_cannot_override_newer_stop(
+@pytest.mark.parametrize("cached_reload", [False, True])
+@pytest.mark.parametrize("manual_confirmed", [False, True])
+async def test_auto_resume_requires_new_mode_after_scheduled_cache_loss(
+    coordinator_factory, hass, cached_reload, manual_confirmed
+):
+    coord = coordinator_factory()
+    coord.client.charge_mode = AsyncMock(
+        return_value="MANUAL_CHARGING" if manual_confirmed else None
+    )
+    serial = RANDOM_SERIAL
+    runtime = coord.evse_runtime
+    coord.data[serial].update(
+        plugged=True,
+        charging=False,
+        connector_status="SUSPENDED_EVSE",
+        charge_mode="IDLE",
+    )
+    if cached_reload:
+        coord.begin_cached_reload(None)
+        confirm_cached_reload_chargers(coord, serial)
+        coord.data[serial]["charge_mode_pref"] = "SCHEDULED_CHARGING"
+    else:
+        runtime._cache_scheduler_charge_mode(
+            serial,
+            "SCHEDULED_CHARGING",
+            time.monotonic() - CHARGE_MODE_CACHE_TTL - 1,
+        )
+    if manual_confirmed:
+        observed = datetime.now(UTC)
+        runtime.record_charge_mode_status(
+            serial, ("MANUAL_CHARGING",), observed, sampled_at=observed
+        )
+    coord.set_desired_charging(serial, True)
+    coord.client.start_charging = AsyncMock(return_value={"status": "ok"})
+    coord.async_request_refresh = AsyncMock()
+
+    coord._sync_desired_charging(coord.data)
+    await hass.async_block_till_done()
+
+    if manual_confirmed:
+        coord.client.start_charging.assert_awaited_once()
+    else:
+        await runtime.async_auto_resume(serial)
+        coord.client.start_charging.assert_not_awaited()
+
+
+async def test_queued_auto_resume_rechecks_scheduled_charging(coordinator_factory):
+    coord = coordinator_factory()
+    serial = RANDOM_SERIAL
+    coord.data[serial].update(
+        plugged=True,
+        charging=False,
+        connector_status="SUSPENDED_EVSE",
+        charge_mode_pref="MANUAL_CHARGING",
+    )
+    coord.set_desired_charging(serial, True)
+    coord.client.start_charging = AsyncMock(return_value={"status": "ok"})
+    coord.async_request_refresh = AsyncMock()
+    coord._ensure_charge_mode = AsyncMock()
+    runtime = coord.evse_runtime
+    runtime.set_charge_mode_cache(serial, "MANUAL_CHARGING")
+
+    async with runtime._charging_command_lock(serial):
+        coord._sync_desired_charging(coord.data)
+        resume = coord._auto_resume_tasks[serial]
+        await asyncio.sleep(0)
+        runtime.set_charge_mode_cache(serial, "SCHEDULED_CHARGING")
+
+    await resume
+
+    coord.client.start_charging.assert_not_awaited()
+    coord._ensure_charge_mode.assert_not_awaited()
+
+
+async def test_new_charger_status_invalidates_auto_resume_waiting_for_lock(
     coordinator_factory,
 ):
-    coord = coordinator_factory(serials=["EV1"])
-    coord.data = {"EV1": {"plugged": True, "charging": False}}
-    coord.set_desired_charging("EV1", True)
-    coord._charge_mode_start_preferences = lambda _sn: ChargeModeStartPreferences(
-        enforce_mode="SCHEDULED_CHARGING"
+    coord = coordinator_factory()
+    serial = RANDOM_SERIAL
+    runtime = coord.evse_runtime
+    coord.data[serial].update(
+        plugged=True, charging=False, connector_status="SUSPENDED_EVSE"
     )
+    coord.set_desired_charging(serial, True)
+    runtime.set_charge_mode_cache(serial, "MANUAL_CHARGING")
+    coord.client.charge_mode = AsyncMock(return_value="MANUAL_CHARGING")
     coord.client.start_charging = AsyncMock(return_value={"status": "ok"})
-    coord.client.stop_charging = AsyncMock(return_value={"status": "ok"})
+
+    async with runtime._charging_command_lock(serial):
+        coord._sync_desired_charging(coord.data)
+        resume = coord._auto_resume_tasks[serial]
+        await asyncio.sleep(0)
+        runtime.record_auto_resume_status(
+            [
+                {
+                    "sn": serial,
+                    "mode": 0,
+                    "pluggedIn": False,
+                    "connectorStatusType": "AVAILABLE",
+                }
+            ],
+            authoritative=True,
+        )
+        coord.data[serial].update(plugged=False, connector_status="AVAILABLE")
+
+    await resume
+
+    coord.client.charge_mode.assert_not_awaited()
+    coord.client.start_charging.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ("next_report_offset", "partial", "can_resume"),
+    [
+        (-1, False, False),
+        (0, False, False),
+        (None, False, False),
+        (999, False, False),
+        (1, True, False),
+        (1, False, True),
+    ],
+)
+async def test_auto_resume_keeps_current_managed_suspension(
+    coordinator_factory, next_report_offset, partial, can_resume
+):
+    coord = coordinator_factory()
+    serial = RANDOM_SERIAL
+    runtime = coord.evse_runtime
+    coord.data[serial]["plugged"] = True
+    coord.set_desired_charging(serial, True)
+    runtime.set_charge_mode_cache(serial, "MANUAL_CHARGING")
+    coord.client.charge_mode = AsyncMock(return_value="MANUAL_CHARGING")
+    coord.client.start_charging = AsyncMock(return_value={"status": "ok"})
+    coord.async_request_refresh = AsyncMock()
+    reported = dt_util.utcnow() - timedelta(seconds=10)
+    charger = {"sn": serial, "mode": 0, "lst_rpt_at": reported.isoformat()}
+    runtime.record_auto_resume_status(
+        [{**charger, "connectors": [{"connectorStatusReason": "INSUFFICIENT_SOLAR"}]}],
+        authoritative=True,
+    )
+    next_sample = (
+        (reported + timedelta(seconds=next_report_offset)).isoformat()
+        if next_report_offset is not None
+        else None
+    )
+    runtime.record_auto_resume_status(
+        [{**charger, "lst_rpt_at": next_sample}],
+        authoritative=not partial,
+    )
+
+    await runtime.async_auto_resume(serial)
+
+    assert coord.client.charge_mode.await_count == int(can_resume)
+    assert coord.client.start_charging.await_count == int(can_resume)
+
+
+@pytest.mark.parametrize(
+    "window", ["active", "ended", "ends_after_first_report", "second_window_active"]
+)
+async def test_auto_resume_ignores_only_ended_native_window(
+    coordinator_factory, monkeypatch, window
+):
+    coord = coordinator_factory()
+    serial = RANDOM_SERIAL
+    runtime = coord.evse_runtime
+    coord.data[serial]["plugged"] = True
+    coord.set_desired_charging(serial, True)
+    runtime.set_charge_mode_cache(serial, "MANUAL_CHARGING")
+    coord.client.charge_mode = AsyncMock(return_value="MANUAL_CHARGING")
+    coord.client.start_charging = AsyncMock(return_value={"status": "ok"})
+    coord.async_request_refresh = AsyncMock()
+
+    reported = dt_util.utcnow() - timedelta(seconds=10)
+    ends_at = reported + timedelta(minutes=-10 if window == "ended" else 10)
+    slot = {"type": "greencharging", "endTime": ends_at.timestamp()}
+    info = (
+        [None, {"type": "greencharging", "endTime": reported.timestamp()}, slot]
+        if window == "second_window_active"
+        else slot
+    )
+    charger = {
+        "sn": serial,
+        "mode": 0,
+        "lst_rpt_at": reported.isoformat(),
+        "connectorStatusType": "SUSPENDED_EVSE",
+        "sch_d": {"status": 1, "info": info},
+    }
+    runtime.record_auto_resume_status([charger], authoritative=True)
+    if window == "ends_after_first_report":
+        await runtime.async_auto_resume(serial)
+        coord.client.start_charging.assert_not_awaited()
+        monkeypatch.setattr(dt_util, "utcnow", lambda: ends_at + timedelta(seconds=1))
+        runtime.record_auto_resume_status([charger], authoritative=True)
+
+    await runtime.async_auto_resume(serial)
+
+    window_ended = window in {"ended", "ends_after_first_report"}
+    assert coord.client.charge_mode.await_count == int(window_ended)
+    assert coord.client.start_charging.await_count == int(window_ended)
+
+
+@pytest.mark.parametrize("new_partial_window", [False, True])
+async def test_auto_resume_verifies_manual_despite_older_scheduled_preference(
+    coordinator_factory, new_partial_window
+):
+    coord = coordinator_factory()
+    serial = RANDOM_SERIAL
+    runtime = coord.evse_runtime
+    coord.data[serial]["plugged"] = True
+    coord.set_desired_charging(serial, True)
+    coord.client.charge_mode = AsyncMock(return_value="MANUAL_CHARGING")
+    coord.client.start_charging = AsyncMock(return_value={"status": "ok"})
+    coord.async_request_refresh = AsyncMock()
+
+    reported = dt_util.utcnow() - timedelta(seconds=10)
+    runtime.record_auto_resume_status(
+        [
+            {
+                "sn": serial,
+                "mode": 0,
+                "chargeMode": "SCHEDULED_CHARGING",
+                "status_reported_at": reported.isoformat(),
+            }
+        ],
+        authoritative=True,
+    )
+    await runtime.async_auto_resume(serial)
+    coord.client.start_charging.assert_not_awaited()
+
+    runtime.set_charge_mode_cache(serial, "MANUAL_CHARGING")
+    if new_partial_window:
+        runtime.record_auto_resume_status(
+            [
+                {
+                    "sn": serial,
+                    "mode": 0,
+                    "status_reported_at": dt_util.utcnow().isoformat(),
+                    "connectorStatusType": "SUSPENDED_EVSE",
+                    "sch_d": {
+                        "status": 1,
+                        "info": {
+                            "type": "greencharging",
+                            "endTime": reported.timestamp(),
+                        },
+                    },
+                },
+            ],
+            authoritative=False,
+        )
+    await runtime.async_auto_resume(serial)
+
+    coord.client.charge_mode.assert_awaited_once_with(serial)
+    coord.client.start_charging.assert_awaited_once()
+
+
+async def test_explicit_start_does_not_wait_for_auto_resume_verification(
+    coordinator_factory,
+):
+    coord = coordinator_factory()
+    serial = RANDOM_SERIAL
+    coord.data[serial]["plugged"] = True
+    coord.set_desired_charging(serial, True)
+    coord.evse_runtime.set_charge_mode_cache(serial, "MANUAL_CHARGING")
+    coord.client.start_charging = AsyncMock(return_value={"status": "ok"})
     coord.async_start_streaming = AsyncMock()
     coord.async_request_refresh = AsyncMock()
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def read_mode(_serial):
+        started.set()
+        await release.wait()
+        return "MANUAL_CHARGING"
+
+    coord.client.charge_mode = AsyncMock(side_effect=read_mode)
+    resume = asyncio.create_task(coord.evse_runtime.async_auto_resume(serial))
+    try:
+        await asyncio.wait_for(started.wait(), 5)
+        assert await asyncio.wait_for(coord.async_start_charging(serial), 5) == {
+            "status": "ok",
+        }
+        coord.client.start_charging.assert_awaited_once()
+    finally:
+        release.set()
+        await resume
+    coord.client.start_charging.assert_awaited_once()
+
+
+async def test_auto_resume_rechecks_status_after_verifying_manual(coordinator_factory):
+    coord = coordinator_factory()
+    serial = RANDOM_SERIAL
+    runtime = coord.evse_runtime
+    coord.data[serial]["plugged"] = True
+    coord.set_desired_charging(serial, True)
+    coord.client.start_charging = AsyncMock()
     entered = asyncio.Event()
     release = asyncio.Event()
 
-    async def mode(*_args, **_kwargs):
-        if not entered.is_set():
-            entered.set()
-            await release.wait()
+    async def read_mode(_serial):
+        entered.set()
+        await release.wait()
+        return "MANUAL_CHARGING"
 
-    coord._ensure_charge_mode = AsyncMock(side_effect=mode)
-    first = asyncio.create_task(coord.evse_runtime.async_auto_resume("EV1"))
-    await asyncio.wait_for(entered.wait(), 1)
-    latest = asyncio.create_task(coord.async_stop_charging("EV1"))
-    await asyncio.sleep(0)
-    release.set()
-    await first
-    await latest
-    assert coord.get_desired_charging("EV1") is False
-    coord.async_request_refresh.assert_awaited_once()
+    coord.client.charge_mode = AsyncMock(side_effect=read_mode)
+    resume = asyncio.create_task(runtime.async_auto_resume(serial))
+    try:
+        await asyncio.wait_for(entered.wait(), 5)
+        async with asyncio.timeout(5), runtime._charging_command_lock(serial):
+            release.set()
+            await asyncio.sleep(0)
+            assert runtime.cached_charge_mode_preference(serial) == "MANUAL_CHARGING"
+            assert not resume.done()
+            runtime.record_auto_resume_status(
+                [{"sn": serial, "connectorStatusType": "AVAILABLE"}],
+                authoritative=True,
+            )
+            coord.data[serial].update(plugged=False, connector_status="AVAILABLE")
+    finally:
+        release.set()
+        await resume
+
+    coord.client.start_charging.assert_not_awaited()
+
+
+@pytest.mark.parametrize("superseded", [False, True])
+async def test_auto_resume_rechecks_admission_after_scheduler_read(
+    coordinator_factory, superseded
+):
+    coord = coordinator_factory()
+    serial = RANDOM_SERIAL
+    runtime = coord.evse_runtime
+    coord.data[serial]["plugged"] = True
+    runtime.set_charge_mode_cache(serial, "MANUAL_CHARGING")
+    coord.client.start_charging = AsyncMock()
+
+    async def read_mode(_serial):
+        if superseded:
+            runtime._begin_charging_command(serial)
+        else:
+            runtime.record_auto_resume_status(
+                [{"sn": serial, "mode": "SCHEDULED_CHARGING"}], authoritative=True
+            )
+            runtime.record_auto_resume_status([{"sn": serial}], authoritative=True)
+        return "MANUAL_CHARGING"
+
+    coord.client.charge_mode = AsyncMock(side_effect=read_mode)
+    await runtime.async_auto_resume(serial)
+
+    coord.client.charge_mode.assert_awaited_once_with(serial)
+    coord.client.start_charging.assert_not_awaited()
+
+
+async def test_scheduler_backoff_blocks_auto_resume_and_preserves_explicit_start(
+    coordinator_factory,
+):
+    coord = coordinator_factory()
+    serial = RANDOM_SERIAL
+    runtime = coord.evse_runtime
+    coord.data[serial]["plugged"] = True
+    runtime.set_charge_mode_cache(serial, "MANUAL_CHARGING")
+    coord.note_scheduler_unavailable("Scheduler unavailable")
+    coord.client.charge_mode = AsyncMock(return_value="MANUAL_CHARGING")
+    coord.client.start_charging = AsyncMock(return_value={"status": "ok"})
+    coord.async_start_streaming = AsyncMock()
+    coord.async_request_refresh = AsyncMock()
+
+    await runtime.async_auto_resume(serial)
+    coord.client.charge_mode.assert_not_awaited()
+    coord.client.start_charging.assert_not_awaited()
+
+    assert await coord.async_start_charging(serial) == {"status": "ok"}
+    coord.client.start_charging.assert_awaited_once()
+    coord.client.charge_mode.assert_not_awaited()
+
+
+async def test_auto_resume_transport_failure_does_not_publish_charging(
+    coordinator_factory,
+):
+    coord = coordinator_factory()
+    serial = RANDOM_SERIAL
+    runtime = coord.evse_runtime
+    coord.data[serial]["plugged"] = True
+    runtime.set_charge_mode_cache(serial, "MANUAL_CHARGING")
+    coord.client.charge_mode = AsyncMock(return_value="MANUAL_CHARGING")
+    coord.client.start_charging = AsyncMock(side_effect=RuntimeError("offline"))
+    coord.async_request_refresh = AsyncMock()
+
+    await runtime.async_auto_resume(serial)
+
+    coord.client.start_charging.assert_awaited_once()
+    coord.async_request_refresh.assert_not_awaited()
+
+
+async def test_auto_resume_reads_manual_when_an_old_scheduler_cache_expires(
+    coordinator_factory,
+):
+    coord = coordinator_factory()
+    serial = RANDOM_SERIAL
+    runtime = coord.evse_runtime
+    coord.data[serial]["plugged"] = True
+    runtime._cache_scheduler_charge_mode(
+        serial, "MANUAL_CHARGING", time.monotonic() - CHARGE_MODE_CACHE_TTL - 1
+    )
+    runtime.record_charge_mode_status(serial, ("MANUAL_CHARGING",), dt_util.utcnow())
+    assert runtime.latest_charge_mode_readback(serial, observed_only=True) is None
+    coord.client.charge_mode = AsyncMock(return_value="MANUAL_CHARGING")
+    coord.client.start_charging = AsyncMock(return_value={"status": "ok"})
+    coord.async_request_refresh = AsyncMock()
+
+    await runtime.async_auto_resume(serial)
+
+    coord.client.charge_mode.assert_awaited_once_with(serial)
+    coord.client.start_charging.assert_awaited_once()
+
+
+async def test_auto_resume_verifies_manual_after_solar_suspension_clears(
+    coordinator_factory,
+):
+    coord = coordinator_factory()
+    serial = RANDOM_SERIAL
+    runtime = coord.evse_runtime
+    coord.data[serial]["plugged"] = True
+    runtime.set_charge_mode_cache(serial, "MANUAL_CHARGING")
+    coord.client.charge_mode = AsyncMock(return_value="MANUAL_CHARGING")
+    coord.client.start_charging = AsyncMock(return_value={"status": "ok"})
+    coord.async_request_refresh = AsyncMock()
+    runtime.record_auto_resume_status(
+        [
+            {
+                "sn": serial,
+                "connectors": [{"connectorStatusReason": "INSUFFICIENT_SOLAR"}],
+            }
+        ],
+        authoritative=True,
+    )
+    runtime.record_auto_resume_status([{"sn": serial}], authoritative=False)
+
+    await runtime.async_auto_resume(serial)
+    coord.client.charge_mode.assert_not_awaited()
+    coord.client.start_charging.assert_not_awaited()
+
+    runtime.record_auto_resume_status([{"sn": serial}], authoritative=True)
+    await runtime.async_auto_resume(serial)
+    coord.client.charge_mode.assert_awaited_once_with(serial)
+    coord.client.start_charging.assert_awaited_once()
+
+
+async def test_auto_resume_verifies_manual_after_scheduled_confirmation_expires(
+    coordinator_factory,
+):
+    coord = coordinator_factory()
+    serial = RANDOM_SERIAL
+    runtime = coord.evse_runtime
+    coord.data[serial]["plugged"] = True
+    runtime.set_charge_mode_cache(serial, "MANUAL_CHARGING")
+    coord.client.set_charge_mode = AsyncMock(return_value={})
+    coord.client.charge_mode = AsyncMock(return_value="SCHEDULED_CHARGING")
+    coord.client.start_charging = AsyncMock(return_value={"status": "ok"})
+    coord.async_request_refresh = AsyncMock()
+
+    await runtime.async_set_charge_mode(serial, "SCHEDULED_CHARGING")
+    await runtime.async_auto_resume(serial)
+    coord.client.charge_mode.assert_not_awaited()
+
+    expired = time.monotonic() - CHARGE_MODE_CONFIRMATION_FAST_S - 1
+    runtime.state._charge_mode_pending[serial] = ("SCHEDULED_CHARGING", expired)
+    await runtime.async_auto_resume(serial)
+    coord.client.charge_mode.assert_awaited_once_with(serial)
+    coord.client.start_charging.assert_not_awaited()
+
+    runtime._cache_scheduler_charge_mode(serial, "SCHEDULED_CHARGING", expired)
+    coord.client.charge_mode.return_value = "MANUAL_CHARGING"
+    await runtime.async_auto_resume(serial)
+    coord.client.start_charging.assert_awaited_once()
 
 
 async def test_start_after_completed_stop_ignores_stale_charging_telemetry(
@@ -1957,9 +2416,12 @@ async def test_reload_auto_resume_does_not_cache_a_level_it_did_not_send(
     coordinator_factory, monkeypatch
 ):
     coord = coordinator_factory()
+    coord.client.charge_mode = AsyncMock(return_value="MANUAL_CHARGING")
     serial = coord.iter_serials()[0]
     coord.begin_cached_reload(None)
     confirm_cached_reload_chargers(coord, serial)
+
+    coord.evse_runtime.set_charge_mode_cache(serial, "MANUAL_CHARGING")
 
     async def read_capability_during_start(*args, **kwargs):
         coord.data[serial].update(charging_amps_supported=True, charging_level=12)
@@ -2139,6 +2601,120 @@ async def test_reload_start_transport_rechecks_authority_for_each_variant(
                 await coord.async_start_charging(serial, allow_unplugged=True)
     assert requests == [{"chargingLevel": 32, "connectorId": 1}]
     assert refresh_auth.await_count == int(revoked == "auth_replay")
+
+
+@pytest.mark.parametrize("cached_reload", [False, True])
+@pytest.mark.parametrize(
+    ("mode", "confirmed"),
+    [
+        ("SCHEDULED_CHARGING", False),
+        ("SCHEDULED_CHARGING", True),
+        ("GREEN_CHARGING", False),
+        ("SMART_CHARGING", False),
+    ],
+)
+@pytest.mark.usefixtures("loopback_sockets")
+async def test_auto_resume_rechecks_managed_mode_before_http_retry(
+    coordinator_factory, monkeypatch, cached_reload, mode, confirmed
+):
+    coord = coordinator_factory()
+    coord.client.charge_mode = AsyncMock(return_value="MANUAL_CHARGING")
+    serial = RANDOM_SERIAL
+    if cached_reload:
+        coord.begin_cached_reload(None)
+        confirm_cached_reload_chargers(coord, serial)
+    coord.data[serial].update(
+        plugged=True,
+        charging_amps_supported=True,
+        charge_mode_pref="MANUAL_CHARGING",
+    )
+    runtime = coord.evse_runtime
+    runtime.set_charge_mode_cache(serial, "MANUAL_CHARGING")
+    coord.set_desired_charging(serial, True)
+    coord.client.set_charge_mode = AsyncMock(return_value={})
+    coord.async_request_refresh = AsyncMock()
+    requests = []
+
+    async def reject_variant(request):
+        requests.append(await request.json())
+        if len(requests) == 1:
+            if confirmed:
+                runtime.set_charge_mode_cache(serial, mode)
+            else:
+                await runtime.async_set_charge_mode(serial, mode)
+                assert runtime.resolve_charge_mode_pref(serial) == "MANUAL_CHARGING"
+                coord.async_request_refresh.reset_mock()
+            return web.json_response({}, status=405)
+        return web.json_response({"status": "ok"})
+
+    async with _serve_guarded_charger_requests(coord, monkeypatch, reject_variant):
+        await runtime.async_auto_resume(serial)
+
+    assert requests == [{"chargingLevel": 32, "connectorId": 1}]
+    assert serial not in coord.last_set_amps
+    coord.async_request_refresh.assert_not_awaited()
+
+
+@pytest.mark.parametrize("malformed", [False, True])
+@pytest.mark.parametrize("window_type", [None, "greencharging", "scheduled"])
+@pytest.mark.usefixtures("loopback_sockets")
+async def test_auto_resume_retry_observes_status_before_refresh_publication(
+    coordinator_factory, monkeypatch, malformed, window_type
+):
+    coord = coordinator_factory()
+    coord.client.charge_mode = AsyncMock(return_value="MANUAL_CHARGING")
+    serial = RANDOM_SERIAL
+    runtime = coord.evse_runtime
+    coord.data[serial]["plugged"] = True
+    runtime.set_charge_mode_cache(serial, "MANUAL_CHARGING")
+    coord.set_desired_charging(serial, True)
+    coord.async_request_refresh = AsyncMock()
+    updated = {
+        "sn": serial,
+        "pluggedIn": True,
+        "connectors": [{"connectorStatusType": "SUSPENDED_EVSE"}],
+    }
+    if window_type is not None:
+        updated["mode"] = 0
+        updated["sch_d"] = {"status": 1, "info": [{"type": window_type}]}
+    else:
+        updated["mode"] = "SCHEDULED_CHARGING"
+    enriching = asyncio.Event()
+    refresh = None
+    requests = []
+
+    async def hold_enrichment(_context):
+        enriching.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(
+        coord, "_async_run_post_status_refresh_pipeline", hold_enrichment
+    )
+
+    async def reject_variant(request):
+        nonlocal refresh
+        if request.path.endswith("/ev_chargers/status"):
+            rows = [None, updated] if malformed else [updated]
+            return web.json_response({"data": {"chargers": rows}})
+        requests.append(await request.json())
+        if len(requests) == 1:
+            refresh = asyncio.create_task(coord._async_update_data())
+            await asyncio.wait_for(enriching.wait(), 5)
+            return web.json_response({}, status=405)
+        return web.json_response({"status": "ok"})
+
+    try:
+        async with _serve_guarded_charger_requests(coord, monkeypatch, reject_variant):
+            await runtime.async_auto_resume(serial)
+    finally:
+        if refresh is not None:
+            refresh.cancel()
+            await asyncio.gather(refresh, return_exceptions=True)
+
+    assert enriching.is_set()
+    assert requests == [{"chargingLevel": 32, "connectorId": 1}]
+    assert "charge_mode" not in coord.data[serial]
+    coord.async_request_refresh.assert_not_awaited()
 
 
 @pytest.mark.parametrize("include_level", [False, True])

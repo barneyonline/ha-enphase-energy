@@ -322,7 +322,7 @@ async def test_completed_evse_task_does_not_remove_its_replacement(
     entered = asyncio.Event()
     release = asyncio.Event()
 
-    async def wait(*args):
+    async def wait(*args, **kwargs):
         entered.set()
         await release.wait()
 
@@ -333,6 +333,7 @@ async def test_completed_evse_task_does_not_remove_its_replacement(
     else:
         monkeypatch.setattr(runtime, "async_auto_resume", wait)
         runtime.state._desired_charging["EV"] = True
+        runtime.set_charge_mode_cache("EV", "MANUAL_CHARGING")
         runtime.sync_desired_charging(
             {
                 "EV": {

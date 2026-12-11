@@ -23,7 +23,13 @@ from ..log_redaction import (
     redact_identifier,
     redact_text,
 )
-from ..scalar_helpers import coerce_binary_bool
+from ..scalar_helpers import (
+    charger_connector_status_value,
+    charger_status_reported_at,
+    coerce_binary_bool,
+    first_mapping_or_empty,
+    mapping_or_empty,
+)
 from .errors import (
     AuthSettingsUnavailable,
     ChargerConfigUnavailable,
@@ -49,6 +55,8 @@ from .common import (
     validate_ocpp_trigger_message,
 )
 
+STATUS_CHARGE_MODE_PREFERENCE_FIELDS = ("chargeMode", "chargingMode", "charge_mode")
+
 
 class VerifiedChargeModeResult(dict[str, Any]):
     """A write result whose Charge Mode was verified by scheduler readback."""
@@ -71,97 +79,99 @@ async def status(self: EnphaseEVClient) -> JsonDict:
             payload=data,
         )
 
-    # If response is { data: { chargers: [...] } }, map to evChargerData
-    try:
-        inner = data.get("data") if isinstance(data, dict) else None
-        chargers = inner.get("chargers") if isinstance(inner, dict) else None
-        if isinstance(chargers, list):
-            out = []
-            for c in chargers:
-                conn = (c.get("connectors") or [{}])[0]
-                plugged = coerce_binary_bool(c.get("pluggedIn"))
-                connector_plugged = coerce_binary_bool(conn.get("pluggedIn"))
-                if plugged is not True and connector_plugged is not None:
-                    plugged = connector_plugged
-                raw_session = c.get("session_d")
-                sess = dict(raw_session) if isinstance(raw_session, dict) else {}
-                connectors = c.get("connectors")
-                if not connectors:
-                    connectors = [conn] if conn else []
-                # Derive start_time in seconds (strt_chrg appears in ms)
-                start_raw = sess.get("start_time")
-                from_strt_chrg = False
-                if start_raw is None:
-                    start_raw = sess.get("strt_chrg")
-                    from_strt_chrg = start_raw is not None
-                start_sec: int | None = None
-                if isinstance(start_raw, (int, float)):
-                    try:
-                        start_val = int(start_raw)
-                        if from_strt_chrg:
-                            start_val = int(start_val / 1000)
-                        elif start_val > 10**12:
-                            start_val = start_val // 1000
-                        start_sec = start_val
-                    except Exception:
-                        start_sec = None
-                elif isinstance(start_raw, str):
-                    text = start_raw.strip()
-                    if text.isdigit():
-                        try:
-                            start_val = int(text)
-                            if from_strt_chrg:
-                                start_val = int(start_val / 1000)
-                            elif start_val > 10**12:
-                                start_val = start_val // 1000
-                            start_sec = start_val
-                        except Exception:
-                            start_sec = None
-                if start_sec is not None and sess.get("start_time") is None:
-                    sess["start_time"] = start_sec
-                sch_raw = c.get("sch_d")
-                sch = dict(sch_raw) if isinstance(sch_raw, dict) else {}
-                smart_ev = c.get("smartEV")
-                if not isinstance(smart_ev, dict):
-                    smart_ev = {}
-                out.append(
-                    {
-                        "sn": c.get("sn"),
-                        "name": c.get("name"),
-                        "displayName": c.get("displayName"),
-                        "connected": c.get("connected"),
-                        "pluggedIn": bool(c.get("pluggedIn") or conn.get("pluggedIn")),
-                        "charging": c.get("charging"),
-                        "status_plugged": plugged,
-                        "status_charging": coerce_binary_bool(c.get("charging")),
-                        "status_reported_at": c.get("lst_rpt_at"),
-                        "faulted": bool(c.get("faulted")),
-                        "commissioned": c.get("commissioned"),
-                        "mode": c.get("mode"),
-                        "offGrid": c.get("offGrid"),
-                        "offlineAt": c.get("offlineAt"),
-                        "evManufacturerName": c.get("evManufacturerName"),
-                        "isEVDetailsSet": c.get("isEVDetailsSet"),
-                        "smartEV": smart_ev,
-                        "sch_d": sch,
-                        "chargingLevel": c.get("chargingLevel"),
-                        "connectorStatusType": (
-                            c.get("connectorStatusType")
-                            or conn.get("connectorStatusType")
-                        ),
-                        "connectors": connectors,
-                        "session_d": sess,
-                    }
-                )
-            return {
-                "evChargerData": out,
-                "ts": data.get("meta", {}).get("serverTimeStamp"),
+    # If response is { data: { chargers: [...] } }, map to evChargerData.
+    chargers = mapping_or_empty(data.get("data")).get("chargers")
+    if not isinstance(chargers, list) or (
+        chargers and not any(isinstance(charger, dict) for charger in chargers)
+    ):
+        return data
+    out = []
+    for c in chargers:
+        if not isinstance(c, dict):
+            # Keep the malformed row so consumers know the roster is partial.
+            out.append(c)
+            continue
+        conn = first_mapping_or_empty(c.get("connectors"))
+        plugged = coerce_binary_bool(c.get("pluggedIn"))
+        connector_plugged = coerce_binary_bool(conn.get("pluggedIn"))
+        if plugged is not True and connector_plugged is not None:
+            plugged = connector_plugged
+        raw_session = c.get("session_d")
+        sess = dict(raw_session) if isinstance(raw_session, dict) else {}
+        connectors = c.get("connectors")
+        if not connectors:
+            connectors = [conn] if conn else []
+        # Derive start_time in seconds (strt_chrg appears in ms)
+        start_raw = sess.get("start_time")
+        from_strt_chrg = False
+        if start_raw is None:
+            start_raw = sess.get("strt_chrg")
+            from_strt_chrg = start_raw is not None
+        start_sec: int | None = None
+        if isinstance(start_raw, (int, float)):
+            try:
+                start_val = int(start_raw)
+                if from_strt_chrg:
+                    start_val = int(start_val / 1000)
+                elif start_val > 10**12:
+                    start_val = start_val // 1000
+                start_sec = start_val
+            except Exception:
+                start_sec = None
+        elif isinstance(start_raw, str):
+            text = start_raw.strip()
+            if text.isdigit():
+                try:
+                    start_val = int(text)
+                    if from_strt_chrg:
+                        start_val = int(start_val / 1000)
+                    elif start_val > 10**12:
+                        start_val = start_val // 1000
+                    start_sec = start_val
+                except Exception:
+                    start_sec = None
+        if start_sec is not None and sess.get("start_time") is None:
+            sess["start_time"] = start_sec
+        sch_raw = c.get("sch_d")
+        sch = dict(sch_raw) if isinstance(sch_raw, dict) else {}
+        smart_ev = c.get("smartEV")
+        if not isinstance(smart_ev, dict):
+            smart_ev = {}
+        out.append(
+            {
+                "sn": c.get("sn"),
+                "name": c.get("name"),
+                "displayName": c.get("displayName"),
+                "connected": c.get("connected"),
+                "pluggedIn": bool(c.get("pluggedIn") or conn.get("pluggedIn")),
+                "charging": c.get("charging"),
+                "status_plugged": plugged,
+                "status_charging": coerce_binary_bool(c.get("charging")),
+                "status_reported_at": charger_status_reported_at(c),
+                "faulted": bool(c.get("faulted")),
+                "commissioned": c.get("commissioned"),
+                "mode": c.get("mode"),
+                **{
+                    key: c[key]
+                    for key in STATUS_CHARGE_MODE_PREFERENCE_FIELDS
+                    if key in c
+                },
+                "offGrid": c.get("offGrid"),
+                "offlineAt": c.get("offlineAt"),
+                "evManufacturerName": c.get("evManufacturerName"),
+                "isEVDetailsSet": c.get("isEVDetailsSet"),
+                "smartEV": smart_ev,
+                "sch_d": sch,
+                "chargingLevel": c.get("chargingLevel"),
+                "connectorStatusType": charger_connector_status_value(c, conn),
+                "connectors": connectors,
+                "session_d": sess,
             }
-    except Exception:
-        # If mapping fails, fall back to raw
-        pass
-
-    return data
+        )
+    return {
+        "evChargerData": out,
+        "ts": mapping_or_empty(data.get("meta")).get("serverTimeStamp"),
+    }
 
 
 def _payload_has_level(payload: JsonDict | None) -> bool:
@@ -630,50 +640,49 @@ async def charge_mode(self: EnphaseEVClient, sn: str) -> str | None:
             raise SchedulerUnavailable(str(err)) from err
         raise
     check_enlighten_read_current()
-    try:
-        modes = (data.get("data") or {}).get("modes") or {}
-        solar_entries = (
-            ("smartCharging", "SMART_CHARGING"),
-            ("greenCharging", "GREEN_CHARGING"),
-        )
-        valid_solar_entries = {
-            mode: entry
+    payload = mapping_or_empty(mapping_or_empty(data).get("data"))
+    modes = mapping_or_empty(payload.get("modes"))
+    solar_entries = (
+        ("smartCharging", "SMART_CHARGING"),
+        ("greenCharging", "GREEN_CHARGING"),
+    )
+    valid_solar_entries = {
+        mode: entry
+        for key, mode in solar_entries
+        if isinstance(entry := modes.get(key), dict)
+        and entry.get("chargingMode", mode) == mode
+    }
+    if valid_solar_entries:
+        # Disabled means inactive, not unsupported: retain the solar choice
+        # while Manual or Scheduled is enabled. Hidden modes are not choices.
+        # Omitted or malformed solar entries are not an empty choice list.
+        previous = self._charge_mode_solar_modes.get(sn, ())
+        self._charge_mode_solar_modes[sn] = tuple(
+            mode
             for key, mode in solar_entries
-            if isinstance(modes, dict)
-            and isinstance(entry := modes.get(key), dict)
-            and entry.get("chargingMode", mode) == mode
-        }
-        if valid_solar_entries:
-            # Disabled means inactive, not unsupported: retain the solar choice
-            # while Manual or Scheduled is enabled. Hidden modes are not choices.
-            # Omitted or malformed solar entries are not an empty choice list.
-            previous = self._charge_mode_solar_modes.get(sn, ())
-            self._charge_mode_solar_modes[sn] = tuple(
-                mode
-                for key, mode in solar_entries
-                if (
-                    mode in valid_solar_entries
-                    and valid_solar_entries[mode].get("isHidden") is not True
-                )
-                or (
-                    key in modes
-                    and mode not in valid_solar_entries
-                    and mode in previous
-                )
+            if (
+                mode in valid_solar_entries
+                and valid_solar_entries[mode].get("isHidden") is not True
             )
-            self._charge_mode_solar_modes_updated_at[sn] = datetime.now(UTC)
-        # Prefer the mode whose 'enabled' is true
-        for key in (
-            "smartCharging",
-            "greenCharging",
-            "scheduledCharging",
-            "manualCharging",
-        ):
-            m = modes.get(key)
-            if isinstance(m, dict) and m.get("enabled"):
-                return m.get("chargingMode")
-    except Exception:
-        return None
+            or (key in modes and mode not in valid_solar_entries and mode in previous)
+        )
+        self._charge_mode_solar_modes_updated_at[sn] = datetime.now(UTC)
+    for key, mode in (
+        *solar_entries,
+        ("scheduledCharging", "SCHEDULED_CHARGING"),
+        ("manualCharging", "MANUAL_CHARGING"),
+    ):
+        entry = modes.get(key)
+        if not isinstance(entry, dict) or "enabled" not in entry:
+            # Solar entries may provide support metadata without a selection flag.
+            if key == "scheduledCharging" and key in modes:
+                return None
+            continue
+        enabled = coerce_binary_bool(entry["enabled"])
+        if enabled is None:
+            return None
+        if enabled:
+            return mode if entry.get("chargingMode") == mode else None
     return None
 
 

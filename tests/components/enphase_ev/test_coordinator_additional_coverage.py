@@ -8,7 +8,7 @@ import time
 from collections import deque
 from datetime import datetime, timedelta, timezone
 from types import MappingProxyType, SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import ANY, AsyncMock, MagicMock
 
 import aiohttp
 import pytest
@@ -2137,6 +2137,7 @@ async def test_async_update_data_network_error_keeps_existing_dns_issue(
 def test_sync_desired_charging_schedules_auto_resume(coordinator_factory, monkeypatch):
     coord = coordinator_factory()
     sn = next(iter(coord.serials))
+    coord.evse_runtime.set_charge_mode_cache(sn, "MANUAL_CHARGING")
     now = coord_mod.time.monotonic()
     coord._desired_charging = {sn: True}
     coord._auto_resume_attempts = {}
@@ -2173,6 +2174,7 @@ async def test_sync_desired_charging_tracks_and_coalesces_auto_resume(
 ) -> None:
     coord = coordinator_factory()
     sn = next(iter(coord.serials))
+    coord.evse_runtime.set_charge_mode_cache(sn, "MANUAL_CHARGING")
     coord._desired_charging = {sn: True}
     coord._auto_resume_attempts = {}
     coord.data = {
@@ -2186,7 +2188,7 @@ async def test_sync_desired_charging_tracks_and_coalesces_auto_resume(
     started = asyncio.Event()
     release = asyncio.Event()
 
-    async def _auto_resume(_sn, _snapshot) -> None:
+    async def _auto_resume(_sn, _snapshot, *, expected_status_revision) -> None:
         started.set()
         await release.wait()
 
@@ -2194,6 +2196,9 @@ async def test_sync_desired_charging_tracks_and_coalesces_auto_resume(
     coord._sync_desired_charging(coord.data)
     await started.wait()
     task = coord._auto_resume_tasks[sn]  # noqa: SLF001
+    last_attempt = coord._auto_resume_attempts[sn]  # noqa: SLF001
+    coord._sync_desired_charging(coord.data)
+    assert coord._auto_resume_attempts[sn] == last_attempt  # noqa: SLF001
 
     coord._auto_resume_attempts.clear()  # noqa: SLF001
     coord._sync_desired_charging(coord.data)
@@ -2206,28 +2211,23 @@ async def test_sync_desired_charging_tracks_and_coalesces_auto_resume(
 
 
 @pytest.mark.asyncio
-async def test_async_auto_resume_respects_preferences(coordinator_factory, monkeypatch):
+async def test_async_auto_resume_respects_preferences(coordinator_factory):
     coord = coordinator_factory()
+    coord.client.charge_mode = AsyncMock(return_value="MANUAL_CHARGING")
     sn = next(iter(coord.serials))
+    coord.evse_runtime.set_charge_mode_cache(sn, "MANUAL_CHARGING")
     coord.client.start_charging = AsyncMock(return_value={"status": "ok"})
     coord.pick_start_amps = MagicMock(return_value=24)
-    prefs = ChargeModeStartPreferences(
-        mode="SCHEDULED_CHARGING",
-        include_level=True,
-        strict=True,
-        enforce_mode="SCHEDULED_CHARGING",
-    )
-    coord._charge_mode_start_preferences = MagicMock(return_value=prefs)
     coord._ensure_charge_mode = AsyncMock()
     coord.async_request_refresh = AsyncMock()
-    coord.data = {sn: {"plugged": True}}
+    coord.data = {sn: {"plugged": True, "charge_mode_pref": "MANUAL_CHARGING"}}
 
     await coord._async_auto_resume(sn, {"plugged": True})
 
     coord.client.start_charging.assert_awaited_once_with(
-        sn, 24, 1, include_level=True, strict_preference=True
+        sn, 24, 1, include_level=True, strict_preference=False, on_dispatch=ANY
     )
-    coord._ensure_charge_mode.assert_awaited_once_with(sn, "SCHEDULED_CHARGING")
+    coord._ensure_charge_mode.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -2244,20 +2244,18 @@ async def test_async_auto_resume_aborts_when_unplugged(coordinator_factory):
 @pytest.mark.asyncio
 async def test_async_auto_resume_not_ready_breaks_loop(coordinator_factory):
     coord = coordinator_factory()
+    coord.client.charge_mode = AsyncMock(return_value="MANUAL_CHARGING")
     sn = next(iter(coord.serials))
+    coord.evse_runtime.set_charge_mode_cache(sn, "MANUAL_CHARGING")
     coord.client.start_charging = AsyncMock(return_value={"status": "not_ready"})
     coord.pick_start_amps = MagicMock(return_value=32)
-    coord._charge_mode_start_preferences = MagicMock(
-        return_value=ChargeModeStartPreferences(
-            mode="SCHEDULED_CHARGING",
-            include_level=True,
-            strict=True,
-            enforce_mode="SCHEDULED_CHARGING",
-        )
-    )
+    coord.async_request_refresh = AsyncMock()
+    coord.data = {sn: {"plugged": True, "charge_mode_pref": "MANUAL_CHARGING"}}
+
     await coord._async_auto_resume(sn, {"plugged": True})
-    coord._charge_mode_start_preferences.assert_called()
+
     coord.client.start_charging.assert_awaited_once()
+    coord.async_request_refresh.assert_not_awaited()
 
 
 def test_apply_lifetime_guard_confirms_resets(monkeypatch):
