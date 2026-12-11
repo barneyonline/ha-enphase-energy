@@ -199,6 +199,7 @@ See the [Wiki](https://github.com/barneyonline/ha-enphase-energy/wiki) for insta
 - Heat-pump status, SG-Ready mode, and energy monitoring
 - Gateway and charger firmware information with release-note links
 - Editable tariffs, optional installer Grid Profile controls, and OTP-confirmed Grid Mode changes
+  - For seasonal time-of-use tariffs, **Current Import Rate** and **Current Export Rate** use the active day-group period. The season's off-peak rate applies when no period in that season covers the current time. The sensors show unavailable if overlapping seasons or day groups leave the current rate ambiguous.
 - Opted-in Grid Profile and Export Limit readings can remain available during an Activation outage. Export Limit verifies the editable Enlighten form, and Grid Profile can submit a confirmed change for a verified gateway when legacy installer status is inconclusive. Enphase decides whether to accept either write.
 - Storm Alert controls and guided battery profile recovery through Repairs
   - During an active Storm Alert, the **Battery profile sources disagree** warning stays hidden. After the alert, the warning requires ten minutes of continued disagreement.
