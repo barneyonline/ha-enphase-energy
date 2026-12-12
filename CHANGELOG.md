@@ -4,8 +4,13 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+### 🔧 Improvements
+
+- Redesign the Live Power card with a colour-coded power flow diagram, directional arrows and moving dots. Show concurrent solar, grid and battery supplies on separate lines, with charge, profile and charger details alongside the readings.
+
 ### 🐛 Bug fixes
 
+- Keep the Live Power card from jumping while scrolling when power changes direction, Grid Mode arrives late or charger readings refresh.
 - Back off scheduled MQTT reads after rate limits, including responses without Retry-After, while retaining any readings already received. Temporarily use site-only MQTT when combined site and charger reads repeatedly fail, and avoid decoding readings already collected for the current sample.
 
 ## v5.8.0b1 - 2026-12-11

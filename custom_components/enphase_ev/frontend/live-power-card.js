@@ -2,15 +2,25 @@ const CARD_TYPE = "enphase-live-power";
 const CARD_NAME = "Enphase Live Power";
 const DOMAIN = "enphase_ev";
 const READINGS = {
-  solar_w: ["current_production_power", "mdi:solar-power"],
-  home_w: ["site_consumption_power", "mdi:home-lightning-bolt-outline"],
-  grid_w: ["site_grid_power", "mdi:transmission-tower"],
-  battery_w: ["site_battery_power", "mdi:battery-charging"],
-  battery_charge_pct: ["battery_overall_charge", "mdi:battery"],
+  solar_w: {
+    sensor: "current_production_power", icon: "white-balance-sunny",
+    role: "supply", label: "producing",
+  },
+  home_w: {
+    sensor: "site_consumption_power", icon: "home-outline",
+    role: "load", label: "consuming",
+  },
+  grid_w: {
+    sensor: "site_grid_power", icon: "transmission-tower",
+    directions: { supply: "importing", load: "exporting" },
+  },
+  battery_w: {
+    sensor: "site_battery_power", icon: "battery-outline",
+    directions: { supply: "discharging", load: "charging" },
+  },
 };
-const READING_KEYS = Object.keys(READINGS);
+const READING_KEYS = [...Object.keys(READINGS), "battery_charge_pct"];
 const FRAME_TIMESTAMP = "live_status_received_at_utc";
-const BATTERY_CHARGE_INDEX = READING_KEYS.indexOf("battery_charge_pct");
 
 function entityNameKey(platform, entity) {
   return `component.${DOMAIN}.entity.${platform}.${entity}.name`;
@@ -25,130 +35,319 @@ function contextState(hass, entityId) {
   return state && !["unknown", "unavailable"].includes(state.state) ? state : undefined;
 }
 
+function setText(node, value) {
+  const text = value ?? "";
+  if (node.textContent !== text) node.textContent = text;
+}
+
+function icon(name, className = "") {
+  return `<ha-icon class="${className}" icon="mdi:${name}" aria-hidden="true"></ha-icon>`;
+}
+
 function makeReading(key) {
-  const [, icon] = READINGS[key];
   return `<div class="reading ${key}" data-key="${key}">
-    <ha-icon icon="${icon}" aria-hidden="true"></ha-icon>
-    <span class="label"></span>
-    <strong class="value">—</strong>
-    <span class="direction"></span>
+    <span class="label sr-only"></span>
+    ${icon(READINGS[key].icon, "ring")}
+    <strong class="amount"><span class="value">—</span><span class="unit"></span></strong>
+    <span class="directions stack">
+      ${READINGS[key].directions ? `
+        <span class="reserve-positive" aria-hidden="true"></span>
+        <span class="reserve-negative" aria-hidden="true"></span>
+        <span class="reserve-idle" aria-hidden="true"></span>` : ""}
+      <span class="direction"></span>
+    </span>
+  </div>`;
+}
+
+function makeRoute(source) {
+  const arrow = icon("menu-right");
+  return `<div class="route ${source}" hidden>
+    ${source === "solar" ? '<div class="north path"></div>' : ""}
+    <div class="west path">${source === "grid" ? "" : arrow}</div>
+    <div class="east path">${arrow}</div>
+    <div class="south path">${source === "battery" ? "" : arrow}</div>
+    <span class="dot to-home"></span>
+    ${source !== "grid" ? '<span class="dot to-grid"></span>' : ""}
+    ${source !== "battery" ? '<span class="dot to-battery"></span>' : ""}
   </div>`;
 }
 
 const CARD_CONTENT = `
   <style>
-    :host { display: block; }
+    :host { display: block; min-width: 0; }
     ha-card {
-      display: block;
-      padding: 18px;
-      color: var(--primary-text-color);
-      container-type: inline-size;
+      display: block; padding: 16px; container-type: inline-size;
+      color: var(--primary-text-color); overflow-wrap: anywhere;
+      font: 14px/1.3 var(--primary-font-family, Roboto, sans-serif);
+      font-variant-numeric: tabular-nums;
+      --muted: var(--secondary-text-color);
+      --solar: #00b5d7; --home: #fc741c; --battery: #78c62d;
+      --grid: var(--secondary-text-color); --line: 1px solid var(--divider-color);
     }
-    header, .actions, .status, footer {
-      display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+    [hidden] { display: none !important; }
+    .sr-only {
+      position: absolute; width: 1px; height: 1px; overflow: hidden;
+      clip-path: inset(50%); white-space: nowrap;
+    }
+    ha-icon { flex: none; --mdc-icon-size: 18px; }
+    header, .session, .session > span, .pair, .pair > div, .charger {
+      display: flex; align-items: center; gap: 8px;
     }
     header { justify-content: space-between; }
-    h2 { margin: 0; font-size: 22px; font-weight: 600; }
-    .status { margin-top: 4px; color: var(--secondary-text-color); }
+    h2 { margin: 0; font-size: 21px; line-height: 1.2; font-weight: 650; }
+    .session { flex-wrap: wrap; margin-top: 6px; color: var(--muted); gap: 5px 10px; }
+    .session > span + span { padding-inline-start: 10px; border-inline-start: var(--line); }
     .status::before {
-      content: ""; width: 7px; height: 7px; border-radius: 50%;
-      background: var(--secondary-text-color);
+      content: ""; flex: none; width: 9px; height: 9px; border-radius: 50%;
+      background: var(--muted);
     }
-    ha-card[data-source="live_status"] .status::before { background: var(--success-color); }
+    ha-card[data-source="live_status"] .status::before { background: var(--success-color, #00af69); }
+    .mode[data-grid="on_grid"] ha-icon { color: var(--battery); }
+    /* Reserve the same space for labels, numbers and temporary placeholders. */
+    .stack { display: grid; }
+    .stack > * { grid-area: 1 / 1; }
+    .stack > [aria-hidden] { visibility: hidden; }
+    .timer ha-icon, .profile ha-icon { color: var(--solar); }
     button {
-      font: inherit; font-weight: 600; color: var(--text-primary-color, white);
-      background: var(--primary-color); border: 0; padding: 0 14px;
-      min-height: 44px; border-radius: 8px; cursor: pointer;
+      font: inherit; font-size: 16px; font-weight: 600;
+      color: var(--primary-text-color); background: transparent;
+      border: var(--line); padding: 8px 15px; min-height: 44px;
+      border-radius: 12px; cursor: pointer; flex: none; max-width: 35%;
     }
-    button[aria-pressed="true"] {
-      background: transparent; color: var(--primary-text-color);
-      border: 1px solid var(--divider-color);
-    }
+    button:hover:enabled { background: var(--secondary-background-color); }
+    button:focus-visible { outline: 2px solid var(--primary-color); outline-offset: 2px; }
     button:disabled { opacity: .55; cursor: default; }
-    [hidden] { display: none !important; }
-    .countdown, .value { font-variant-numeric: tabular-nums; }
-    .countdown { color: var(--secondary-text-color); }
+    .feedback { margin: 10px 0 0; color: var(--error-color); }
+    .pair { gap: 0; margin: 16px 0 0; }
+    .pair > div { flex: 1; min-width: 0; }
+    .pair > div + div:not([hidden]) { border-inline-start: var(--line); padding-inline-start: 12px; }
+    .pair > div:first-child { padding-inline-end: 10px; }
+    .pair ha-icon, .charger ha-icon { --mdc-icon-size: 29px; }
+    .summary { padding: 8px 12px; border: var(--line); border-radius: 6px; margin-top: 12px; }
+    .summary .battery_charge_pct { flex: .7; }
+    .summary .label { display: block; font-size: 12px; color: var(--muted); text-transform: uppercase; }
+    .summary .value { font-size: 16px; font-weight: 500; }
+    .battery_charge_pct ha-icon { color: var(--battery); }
+    .profile .value { color: color-mix(in srgb, var(--solar) 73%, var(--primary-text-color)); }
     .flow {
-      display: grid; align-items: start; margin: 20px 0;
-      grid-template-columns: minmax(0, 1fr) 6% minmax(0, 1.2fr) 6% minmax(0, 1fr);
-      grid-template-rows: auto 22px auto;
+      --size: clamp(43px, 14cqi, 56px);
+      display: grid; grid-template-columns: repeat(3, minmax(0, 1fr));
+      max-width: 470px; margin: 14px auto 0; direction: ltr;
     }
-    .reading {
-      min-width: 0; padding: 10px 6px; text-align: center;
-      border: 1px solid var(--divider-color); border-radius: 12px;
-      display: grid; justify-items: center; gap: 4px;
-      overflow-wrap: anywhere;
+    .reading { text-align: center; min-width: 0; }
+    .solar_w { grid-area: 1 / 2; color: var(--solar); padding-bottom: 5px; }
+    .grid_w { grid-area: 2 / 1; color: var(--grid); }
+    .home_w { grid-area: 2 / 3; color: var(--home); }
+    .battery_w { grid-area: 3 / 2; color: var(--battery); }
+    .ring {
+      display: grid; place-items: center; width: var(--size); height: var(--size);
+      box-sizing: border-box; margin: auto; border: 2px solid; border-radius: 50%;
+      --mdc-icon-size: calc(var(--size) * .66);
     }
-    .reading ha-icon { color: var(--primary-color); }
-    .solar_w { grid-area: 1 / 3; }
-    .solar_w ha-icon { color: var(--energy-solar-color, var(--warning-color)); }
-    .home_w { grid-area: 3 / 3; background: var(--secondary-background-color); }
-    .grid_w { grid-area: 3 / 1; }
-    .battery { grid-area: 3 / 5; }
-    .battery_charge_pct { margin-top: 6px; }
-    .battery_charge_pct ha-icon { display: none; }
-    .label, .direction { font-size: 12px; color: var(--secondary-text-color); }
-    .direction:empty { display: none; }
-    .value { font-size: 20px; line-height: 1.15; }
-    .home_w .value { font-size: 23px; }
-    .wire { align-self: start; margin-top: 48px; border-top: 1px solid var(--divider-color); position: relative; }
-    .wire::after {
-      content: ""; position: absolute; top: -3px; left: 50%;
-      width: 5px; height: 5px; transform: rotate(-45deg);
-      border: solid var(--secondary-text-color); border-width: 0 1px 1px 0;
+    .battery_w .ring { transform: rotate(90deg); }
+    .reading .amount, .charger .power {
+      display: block; font-size: clamp(17px, 5.2cqi, 21px); line-height: 1.12;
+      font-weight: 650; color: color-mix(in srgb, currentColor 83%, var(--primary-text-color));
     }
-    .wire[data-direction="left"]::after { transform: rotate(135deg); }
-    .wire[data-direction="idle"]::after { content: none; }
-    .solar-wire {
-      grid-area: 2 / 3; height: 100%; justify-self: center; margin-top: 0;
-      border-top: 0; border-left: 1px solid var(--divider-color);
+    .reading .amount { margin-top: 3px; }
+    .unit { font-size: .78em; font-weight: 500; }
+    .directions { font-size: 14px; line-height: 1.2; color: var(--muted); }
+
+    /* Each supply owns a continuous path to the active loads. Separate lanes
+       keep its colour and arrow visible when two or three supplies are live. */
+    .junction { grid-area: 2 / 2; position: relative; --axis: calc(var(--size) / 2); }
+    .route {
+      position: absolute; inset: 0; --x: 50%; --y: var(--axis);
+      --gap: calc(var(--axis) + 10px - 50%);
     }
-    .solar-wire::after { top: auto; bottom: 5px; left: -3px; transform: rotate(45deg); }
-    .grid-wire { grid-area: 3 / 2; }
-    .battery-wire { grid-area: 3 / 4; }
-    .details {
-      display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
-      margin: 0 0 16px; gap: 8px;
+    .solar { color: var(--solar); --approach: -1; --from-y: -2px; }
+    .battery { color: var(--battery); --approach: 1; --from-y: calc(100% - 5px); }
+    .grid {
+      color: black;
+      filter: drop-shadow(0 0 1px white) drop-shadow(0 0 1px white);
     }
-    .details div {
-      min-width: 0; padding: 8px 10px; border: 1px solid var(--divider-color);
-      border-radius: 8px; overflow-wrap: anywhere;
+    [data-parallel="true"] .solar { --y: calc(var(--axis) - 9px); }
+    [data-parallel="true"] .battery { --y: calc(var(--axis) + 9px); }
+    [data-parallel="true"][data-loads="battery"] .grid { --x: calc(50% - 5px); }
+    [data-parallel="true"][data-loads="battery"] .solar { --x: calc(50% + 5px); }
+    /* Multiple sources and multiple loads share one metered junction.
+       Neutral outgoing lines avoid implying a measured source-to-load split. */
+    .shared { color: var(--muted); }
+    .shared::after {
+      content: ""; position: absolute; left: var(--x); top: calc(var(--y) + 1px);
+      width: 10px; height: 10px; border-radius: 50%; background: currentColor;
+      transform: translate(-50%, -50%);
     }
-    .details dt { font-size: 12px; color: var(--secondary-text-color); }
-    .details dd { margin: 2px 0 0; font-weight: 600; }
-    footer { color: var(--secondary-text-color); padding-top: 10px; border-top: 1px solid var(--divider-color); }
-    .feedback { margin: 8px 0 0; }
-    @container (max-width: 430px) {
-      .flow { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: auto; gap: 8px; }
-      .home_w { grid-area: 1 / 1 / 2 / 3; }
-      .solar_w { grid-area: 2 / 1; }
-      .grid_w { grid-area: 2 / 2; }
-      .battery { display: contents; }
-      .battery_w { grid-area: 3 / 1; }
-      .battery_charge_pct { grid-area: 3 / 2; margin-top: 0; }
-      .battery_charge_pct ha-icon { display: block; }
-      .wire { display: none; }
+    /* Mark the incoming legs even when the user has disabled motion. */
+    [data-loads="junction"] .solar .north::after,
+    [data-loads="junction"] .battery .south::after,
+    [data-loads="junction"] .grid .west::after {
+      content: ""; position: absolute; border: 5px solid transparent;
+    }
+    [data-loads="junction"] .solar .north::after {
+      left: -6px; bottom: 8px; border-top-color: currentColor; border-bottom: 0;
+    }
+    [data-loads="junction"] .battery .south::after {
+      left: -6px; top: 8px; border-bottom-color: currentColor; border-top: 0;
+    }
+    [data-loads="junction"] .grid .west::after {
+      top: -6px; left: 8px; border-right-color: currentColor; border-left: 0;
+    }
+    .path { display: none; position: absolute; }
+    .path ha-icon { position: absolute; display: grid; place-items: center; --mdc-icon-size: 23px; }
+    .solar .north, .grid .west, .battery .south,
+    [data-loads~="home"] .east, [data-loads~="grid"] .west, [data-loads~="battery"] .south {
+      display: block;
+    }
+    .west, .east { top: var(--y); border-top: 2px solid; }
+    .west { left: var(--gap); right: calc(100% - var(--x)); transform: rotate(180deg); }
+    .east { left: var(--x); right: var(--gap); }
+    .west ha-icon, .east ha-icon { right: -10px; top: -12.5px; }
+    .north, .south { left: calc(var(--x) - 1px); border-left: 2px solid; }
+    .north { top: -2px; bottom: calc(100% - var(--y) - 2px); }
+    .south { top: var(--y); bottom: 5px; }
+    .south ha-icon { bottom: -10px; left: -12.5px; transform: rotate(90deg); }
+    [data-loads="home"] .solar .north {
+      width: 14px; border-bottom: 2px solid; border-bottom-left-radius: 12px;
+    }
+    [data-loads="home"] .battery .south {
+      width: 14px; border-top: 2px solid; border-top-left-radius: 12px;
+    }
+    [data-loads="home"] .route:not(.grid) .east { left: calc(var(--x) + 14px); }
+    [data-loads="home"] .to-home { --curve: 1; }
+    /* Keep one animation clock per source. Changing the bend or revealing
+       another branch must not restart a dot on its way to the house. */
+    .dot {
+      position: absolute; visibility: hidden; width: 7px; height: 7px;
+      background: currentColor; border-radius: 50%;
+      transform: translate(-50%, -50%); pointer-events: none;
+    }
+    .to-home { --to-x: calc(100% - var(--gap)); --to-y: calc(var(--y) + 1px); }
+    .to-grid { --to-x: var(--gap); --to-y: calc(var(--y) + 1px); }
+    .to-battery { --to-x: var(--x); --to-y: calc(100% - 5px); }
+    [data-loads="junction"] .route:not(.shared) .to-home { --to-x: var(--x); }
+    @media (prefers-reduced-motion: no-preference) {
+      .dot { animation: vertical-flow 2.4s linear infinite; }
+      .grid .dot { animation-name: grid-flow; }
+      .shared .dot { animation-name: from-junction; }
+      [data-loads="junction"] .route:not(.shared) .to-home,
+      [data-loads~="home"] .to-home, [data-loads~="grid"] .to-grid,
+      [data-loads~="battery"] .to-battery { visibility: visible; }
+    }
+    @keyframes from-junction {
+      0%, 50% { left: var(--x); top: calc(var(--y) + 1px); opacity: 0; }
+      56%, 90% { opacity: 1; }
+      100% { left: var(--to-x); top: var(--to-y); opacity: 0; }
+    }
+    @keyframes grid-flow {
+      0% { left: var(--gap); top: calc(var(--y) + 1px); opacity: 0; }
+      8%, 90% { opacity: 1; }
+      50% { left: var(--x); top: calc(var(--y) + 1px); }
+      100% { left: var(--to-x); top: var(--to-y); opacity: 0; }
+    }
+    @keyframes vertical-flow {
+      0% { left: var(--x); top: var(--from-y); opacity: 0; }
+      8%, 90% { opacity: 1; }
+      30% { left: var(--x); top: calc(var(--y) + 1px + 11px * var(--approach)); }
+      38% {
+        left: calc(var(--x) + 3px * var(--curve, 0));
+        top: calc(var(--y) + 1px + 3px * var(--approach));
+      }
+      46% { left: calc(var(--x) + 11px * var(--curve, 0)); top: calc(var(--y) + 1px); }
+      100% { left: var(--to-x); top: var(--to-y); opacity: 0; }
+    }
+    .match, .charger, footer { border-top: var(--line); margin: 12px 0 0; padding-top: 11px; }
+    .match .setting { flex: .85; }
+    .match ha-icon {
+      color: var(--battery); border: 1px solid var(--divider-color);
+      border-radius: 50%; --mdc-icon-size: 25px;
+    }
+    .match .label, .connection, footer { color: var(--muted); }
+    .match strong { display: block; font-size: 15px; }
+    .setting strong { color: color-mix(in srgb, var(--home) 80%, var(--primary-text-color)); }
+    .charger { color: var(--home); }
+    .charger .name { color: var(--primary-text-color); font-size: 16px; font-weight: 600; }
+    .connection .idle { visibility: hidden; }
+    .connection[data-idle="true"] .idle { visibility: visible; }
+    /* Reserve the longer watt format so a sample cannot rewrap the connection. */
+    .charger .power {
+      flex: none; min-width: 4.5em; text-align: end; margin-inline-start: auto;
+      padding-inline-start: 12px; border-inline-start: var(--line);
+    }
+    footer { font-size: 13px; }
+    @container (max-width: 340px) {
+      h2 { font-size: 18px; }
+      button { font-size: 14px; padding: 6px 10px; }
+      .session, .directions, .match, .connection { font-size: 13px; }
+      .session { column-gap: 6px; }
+      .session > span + span { padding-inline-start: 6px; }
+      .session > span { gap: 4px; }
+      .summary { padding: 9px 6px; }
+      .summary .value, .match strong, .charger .name { font-size: 14px; }
+      .pair ha-icon { --mdc-icon-size: 23px; }
+    }
+    @container (max-width: 265px) {
+      header { flex-wrap: wrap; }
+      button { max-width: 100%; }
+      .pair { display: grid; gap: 8px; }
+      .charger { display: grid; grid-template-columns: auto minmax(0, 1fr); }
+      .charger .power { grid-column: 2; margin: 0; min-width: 0; text-align: start; }
+      .pair > div + div:not([hidden]), .charger .power { border: none; padding: 0; }
+      .flow { --size: 36px; }
+      .reading .amount { font-size: clamp(12px, 6cqi, 15px); }
+      .reading .unit { display: block; }
+      .directions { font-size: 12px; }
+    }
+    @container (max-width: 200px) {
+      .solar_w, .battery_w { grid-column: 1 / -1; }
+      /* Leave room beside the charging arrow. */
+      .grid_w .directions { margin: 0 calc(16px - 50%) 0 -8px; }
+      .home_w .directions { margin: 0 -8px 0 calc(16px - 50%); }
     }
   </style>
   <ha-card>
     <header>
-      <div><h2>${CARD_NAME}</h2><div class="status" role="status"></div></div>
-      <div class="actions">
-        <span class="countdown" role="timer" hidden></span>
-        <button type="button" aria-pressed="false" disabled></button>
+      <div>
+        <h2 id="title">${CARD_NAME}</h2>
+        <div class="session">
+          <span class="status" role="status"></span>
+          <span class="mode" hidden>${icon("check-circle-outline")}
+            <span class="stack"><span class="reserve-grid" aria-hidden="true"></span><span class="current"></span></span>
+          </span>
+          <span class="timer" hidden>${icon("clock-outline")}<span role="timer"></span></span>
+        </div>
       </div>
+      <button type="button" id="toggle" aria-labelledby="toggle title" disabled></button>
     </header>
     <p class="feedback" role="alert" hidden></p>
-    <div class="flow">
-      ${makeReading("solar_w")}
-      <span class="wire solar-wire" aria-hidden="true"></span>
-      ${makeReading("grid_w")}
-      <span class="wire grid-wire" aria-hidden="true"></span>
-      ${makeReading("home_w")}
-      <span class="wire battery-wire" aria-hidden="true"></span>
-      <div class="battery">${makeReading("battery_w")}${makeReading("battery_charge_pct")}</div>
+    <div class="summary pair" hidden>
+      <div class="battery_charge_pct" data-key="battery_charge_pct">
+        ${icon("battery-outline")}<div><span class="label"></span><strong class="value">—</strong></div>
+      </div>
+      <div class="profile" hidden>
+        ${icon("cog")}<div><span class="label"></span><strong class="value"></strong></div>
+      </div>
     </div>
-    <dl class="details" hidden></dl>
+    <div class="flow" hidden>
+      ${makeReading("solar_w")}${makeReading("grid_w")}${makeReading("home_w")}${makeReading("battery_w")}
+      <div class="junction" aria-hidden="true">
+        ${makeRoute("solar")}${makeRoute("grid")}${makeRoute("battery")}${makeRoute("shared")}
+      </div>
+    </div>
+    <div class="match pair" hidden>
+      <div class="setting">${icon("equal")}<div>
+        <span class="label"></span>
+        <div class="stack"><strong></strong>
+          <strong class="reserve-enabled" aria-hidden="true"></strong>
+          <strong class="reserve-disabled" aria-hidden="true"></strong>
+        </div>
+      </div></div>
+      <div class="counts"><div>
+        <span class="label"></span>
+        <div class="stack"><strong></strong><strong class="reserve-count" aria-hidden="true"></strong></div>
+      </div></div>
+    </div>
+    <div class="chargers" hidden></div>
     <footer hidden><time></time></footer>
   </ha-card>
 `;
@@ -178,16 +377,27 @@ class EnphaseLivePowerCard extends HTMLElement {
     this.card = root.querySelector("ha-card");
     this.heading = root.querySelector("h2");
     this.status = root.querySelector(".status");
-    this.countdown = root.querySelector(".countdown");
+    this.countdown = root.querySelector(".timer");
+    this.mode = root.querySelector(".mode");
+    this.summary = root.querySelector(".summary");
+    this.profile = root.querySelector(".profile");
+    this.powerMatchRow = root.querySelector(".match");
     this.button = root.querySelector("button");
     this.feedback = root.querySelector(".feedback");
     this.flow = root.querySelector(".flow");
-    this.details = root.querySelector(".details");
+    this.junction = root.querySelector(".junction");
+    this.shared = root.querySelector(".route.shared");
+    this.routes = {
+      solar: root.querySelector(".route.solar"),
+      grid: root.querySelector(".route.grid"),
+      battery: root.querySelector(".route.battery"),
+    };
+    this.chargers = root.querySelector(".chargers");
     this.footer = root.querySelector("footer");
     this.sampleTime = this.footer.querySelector("time");
-    this.gridWire = root.querySelector(".grid-wire");
-    this.batteryWire = root.querySelector(".battery-wire");
-    this.readings = READING_KEYS.map((key) => root.querySelector(`[data-key="${key}"]`));
+    this.readings = Object.fromEntries(READING_KEYS.map((key) =>
+      [key, root.querySelector(`[data-key="${key}"]`)]
+    ));
     this.button.addEventListener("click", () => this.toggleLivePower());
   }
 
@@ -212,7 +422,9 @@ class EnphaseLivePowerCard extends HTMLElement {
   set hass(hass) {
     this.homeAssistant = hass;
     const language = hass.language ?? hass.locale?.language;
-    if (language !== this.translationLanguage) {
+    if (language !== this.translationLanguage || !this.kilowattFormatter) {
+      this.kilowattFormatter = new Intl.NumberFormat(language, { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+      this.decimalFormatter = new Intl.NumberFormat(language);
       this.translationLanguage = language;
       this.commonLocalize = undefined;
       this.entityLocalize = undefined;
@@ -252,14 +464,16 @@ class EnphaseLivePowerCard extends HTMLElement {
 
   clearReadings() {
     this.displaySource = undefined;
-    this.siteDetails = [];
-    this.details.hidden = true;
+    this.mode.hidden = this.profile.hidden = this.powerMatchRow.hidden = true;
+    this.renderPaths({});
+    this.chargers.hidden = true;
     this.footer.hidden = true;
-    this.gridWire.dataset.direction = "idle";
-    this.batteryWire.dataset.direction = "idle";
-    for (const reading of this.readings) {
-      reading.querySelector(".value").textContent = "—";
-      reading.querySelector(".direction").textContent = "";
+    this.readings.battery_charge_pct.querySelector("ha-icon").setAttribute("icon", "mdi:battery-outline");
+    for (const [key, reading] of Object.entries(this.readings)) {
+      setText(reading.querySelector(".value"), "—");
+      reading.title = "";
+      if (READINGS[key]) setText(reading.querySelector(".unit"), "");
+      if (READINGS[key]?.directions) setText(reading.querySelector(".direction"), "");
     }
   }
 
@@ -268,14 +482,14 @@ class EnphaseLivePowerCard extends HTMLElement {
   }
 
   getCardSize() {
-    return 7;
+    return 12;
   }
 
   render() {
     const hass = this.homeAssistant;
     if (!hass || !this.config) return;
     const switchName = this.entityName("switch", "live_power");
-    this.heading.textContent = switchName ? `Enphase ${switchName}` : CARD_NAME;
+    setText(this.heading, switchName ? `Enphase ${switchName}` : CARD_NAME);
     const entityId = this.config.entity;
     const state = hass.states[entityId];
     const valid = isLivePowerSwitch(state);
@@ -284,12 +498,13 @@ class EnphaseLivePowerCard extends HTMLElement {
     const action = this.text(on ? "stop" : "start");
     this.button.disabled = !valid || unavailable || Boolean(this.pending) || !action;
     this.button.setAttribute("aria-pressed", String(on));
-    this.button.textContent = action;
+    this.button.title = action ?? "";
+    setText(this.button, this.text(on ? "stop_short" : "start_short") || action);
     this.feedback.hidden = !this.toggleError;
-    this.feedback.textContent = this.toggleError ? this.text("toggle_failed") : "";
+    setText(this.feedback, this.toggleError ? this.text("toggle_failed") : "");
     this.endsAt = on ? Date.parse(state.attributes.session_ends_at) : NaN;
     this.renderCountdown();
-    this.flow.hidden = !valid;
+    this.summary.hidden = this.flow.hidden = !valid;
     if (!valid) {
       this.clearReadings();
       // Home Assistant omits the switch's reading attributes when unavailable.
@@ -303,135 +518,200 @@ class EnphaseLivePowerCard extends HTMLElement {
       return;
     }
 
-    for (const [index, key] of READING_KEYS.entries()) {
-      this.readings[index].querySelector(".label").textContent =
-        this.entityName("sensor", READINGS[key][0]);
+    setText(this.profile.querySelector(".label"), this.text("profile"));
+    setText(this.readings.battery_charge_pct.querySelector(".label"), this.text("charge"));
+    for (const [key, { sensor, label, directions }] of Object.entries(READINGS)) {
+      const node = this.readings[key];
+      setText(node.querySelector(".label"), this.entityName("sensor", sensor));
+      if (directions) {
+        setText(node.querySelector(".reserve-idle"), this.text("idle"));
+        setText(node.querySelector(".reserve-positive"), this.text(directions.supply));
+        setText(node.querySelector(".reserve-negative"), this.text(directions.load));
+      } else {
+        setText(node.querySelector(".direction"), this.text(label));
+      }
     }
     const source = state.attributes.source ?? "polling";
-    const states = READING_KEYS.map((key) => hass.states[state.attributes.power_entities[key]]);
-    const timestamps = states.map((reading) =>
-      ["live_status", "mqtt_sample"].includes(reading?.attributes.source)
-        ? reading.attributes[FRAME_TIMESTAMP]
-        : undefined
-    );
+    const states = Object.fromEntries(READING_KEYS.map((key) =>
+      [key, hass.states[state.attributes.power_entities[key]]]
+    ));
+    const readings = Object.values(states);
+    const stamp = states.solar_w?.attributes[FRAME_TIMESTAMP];
     const synchronized = source === "polling"
-      ? !timestamps.some(Boolean)
-      : states.every((reading, index) => reading?.attributes.source === source &&
-        timestamps[index] && timestamps[index] === timestamps[0]);
+      ? !readings.some((reading) => ["live_status", "mqtt_sample"].includes(reading?.attributes.source) &&
+          reading.attributes[FRAME_TIMESTAMP])
+      : stamp && readings.every((reading) => reading?.attributes.source === source &&
+          reading.attributes[FRAME_TIMESTAMP] === stamp);
     if (synchronized) this.displaySource = source;
     const connecting = !this.displaySource || (on && this.displaySource !== "live_status");
     this.renderStatus(unavailable ? "unavailable" : connecting ? "connecting" : this.displaySource);
-    if (synchronized) this.renderSiteReadings(hass, state, states, timestamps[0]);
-    this.renderDetails(hass, state);
+    const entities = state.attributes.context_entities ?? {};
+    if (synchronized) {
+      const frameStamp = source === "polling" ? undefined : stamp;
+      this.renderSiteReadings(hass, states, frameStamp);
+      this.renderContext(hass, entities, states.battery_charge_pct, frameStamp);
+    }
+    this.renderChargers(hass, entities);
   }
 
-  renderSiteReadings(hass, state, states, stamp) {
-    for (const [index, reading] of states.entries()) {
-      const node = this.readings[index];
-      node.querySelector(".value").textContent =
-        reading ? hass.formatEntityState(reading) : "—";
-      const direction = node.querySelector(".direction");
-      const value = reading == null ? NaN : Number(reading.state);
-      if (READING_KEYS[index] === "grid_w") {
-        direction.textContent = value > 0 ? this.text("importing")
-          : value < 0 ? this.text("exporting") : "";
-        this.gridWire.dataset.direction = value > 0 ? "right" : value < 0 ? "left" : "idle";
+  renderSiteReadings(hass, states, stamp) {
+    const flows = {};
+    for (const [key, reading] of Object.entries(states)) {
+      const node = this.readings[key];
+      if (key === "battery_charge_pct") {
+        const value = Number(reading?.state);
+        setText(node.querySelector(".value"), reading ? hass.formatEntityState(reading) : "—");
+        const level = value >= 0 && value <= 100 ? Math.floor(value / 10) * 10 : 0;
+        const suffix = level === 100 ? "" : level ? `-${level}` : "-outline";
+        node.querySelector("ha-icon").setAttribute("icon", `mdi:battery${suffix}`);
+        continue;
       }
-      if (READING_KEYS[index] === "battery_w") {
-        direction.textContent = value > 0 ? this.text("discharging")
-          : value < 0 ? this.text("charging") : "";
-        this.batteryWire.dataset.direction = value > 0 ? "left" : value < 0 ? "right" : "idle";
+      const value = this.renderPower(node, reading);
+      if (READINGS[key].directions) {
+        // Grid imports and battery discharges both have a positive sign.
+        const role = value > 0 ? "supply" : value < 0 ? "load" : "idle";
+        flows[key] = role;
+        const label = Number.isNaN(value) ? "—" : this.text(READINGS[key].directions[role] ?? "idle");
+        setText(node.querySelector(".direction"), label);
+      } else if (value > 0) {
+        flows[key] = READINGS[key].role;
       }
     }
-    this.siteDetails = this.getSiteDetails(hass, state, states[BATTERY_CHARGE_INDEX], stamp);
+    this.renderPaths(flows);
     const frameDate = stamp ? new Date(stamp) : null;
     this.footer.hidden = !frameDate || !Number.isFinite(frameDate.getTime());
     if (!this.footer.hidden) {
       this.sampleTime.dateTime = stamp;
       const time = frameDate.toLocaleTimeString(hass.locale?.language, {
-        hour: "numeric", minute: "2-digit", second: "2-digit",
+        hour: "numeric", minute: "2-digit",
       });
-      this.sampleTime.textContent = this.text("updated_at", { time });
+      setText(this.sampleTime, this.text("updated_at", { time }));
+    }
+  }
+
+  renderPower(node, reading) {
+    const value = Number(reading?.state);
+    const raw = reading && this.homeAssistant.formatEntityState(reading);
+    const unit = reading?.attributes.unit_of_measurement;
+    const kw = unit === "W" ? value / 1000 : value;
+    const supported = ["W", "kW"].includes(unit) && Number.isFinite(kw);
+    // Keep small nonzero flows visible instead of rounding them to an idle 0.0 kW.
+    const showWatts = kw !== 0 && Math.abs(kw) < 0.05;
+    const formatted = showWatts
+      ? this.decimalFormatter.format(Math.abs(kw) * 1000)
+      : this.kilowattFormatter.format(Math.abs(kw));
+    setText(node.querySelector(".value"), supported ? formatted : raw ?? "—");
+    setText(node.querySelector(".unit"), supported ? (showWatts ? " W" : " kW") : "");
+    node.title = raw ?? "";
+    return Number.isFinite(value) ? value : NaN;
+  }
+
+  renderPaths(flows) {
+    const loads = ["home", "grid", "battery"].filter((key) => flows[`${key}_w`] === "load");
+    const multiple = Object.values(flows).filter((role) => role === "supply").length > 1;
+    const shared = multiple && loads.length > 1;
+    this.junction.dataset.parallel = String(multiple && !shared);
+    this.junction.dataset.loads = shared ? "junction" : loads.join(" ");
+    this.shared.hidden = !shared;
+    this.shared.dataset.loads = shared ? loads.join(" ") : "";
+    for (const [key, route] of Object.entries(this.routes)) {
+      route.hidden = flows[`${key}_w`] !== "supply" || !loads.length;
     }
   }
 
   renderStatus(status, values) {
     this.card.dataset.source = this.displaySource ?? "polling";
-    const message = this.text(status, values);
-    if (this.status.textContent !== message) this.status.textContent = message;
+    setText(this.status, this.text(status, values));
   }
 
-  getSiteDetails(hass, state, batteryCharge, stamp) {
-    const entities = state.attributes.context_entities ?? {};
+  renderContext(hass, entities, batteryCharge, stamp) {
     const profile = contextState(hass, entities.system_profile);
     const grid = contextState(hass, entities.grid_mode);
-    const details = [];
-
-    if (grid && (!grid.attributes[FRAME_TIMESTAMP] || grid.attributes[FRAME_TIMESTAMP] === stamp)) {
-      details.push([
-        this.entityName("sensor", "grid_mode"),
-        hass.formatEntityState(grid),
-      ]);
+    this.mode.hidden = !grid;
+    if (grid) {
+      // Keep the slot during a late grid update without mixing frames.
+      const gridStamp = grid.attributes[FRAME_TIMESTAMP];
+      const pending = gridStamp && gridStamp !== stamp;
+      this.mode.dataset.grid = pending ? "" : grid.state;
+      this.mode.querySelector("ha-icon").setAttribute("icon", pending ? "mdi:clock-outline"
+        : grid.state === "on_grid" ? "mdi:check-circle-outline" : "mdi:transmission-tower-off");
+      const label = hass.formatEntityState(grid);
+      setText(this.mode.querySelector(".reserve-grid"), label);
+      setText(this.mode.querySelector(".current"), pending ? "—" : label);
     }
-    if (profile) {
-      details.push([
-        this.entityName("sensor", "system_profile_status"),
-        hass.formatEntityState(profile),
-      ]);
-    }
+    this.profile.hidden = !profile;
+    if (profile) setText(this.profile.querySelector(".value"), hass.formatEntityState(profile));
 
     const powerMatch = stamp && batteryCharge?.attributes.power_match;
-    if (powerMatch) {
-      const enabled = powerMatch.enabled ? "on" : "off";
-      details.push([
-        this.entityName("switch", "power_match"),
-        hass.formatEntityState(state, enabled),
-      ]);
-      const number = new Intl.NumberFormat(hass.locale?.language);
-      details.push([
-        this.entityName("sensor", "microinverter_reporting_count"),
-        `${number.format(powerMatch.active_microinverters)} / ${number.format(powerMatch.total_microinverters)}`,
-      ]);
-    }
-
-    for (const entityId of entities.charger_plugs ?? []) {
-      const plug = contextState(hass, entityId);
-      if (plug) {
-        details.push([
-          plug.attributes.friendly_name ||
-            this.entityName("binary_sensor", "plugged_in"),
-          hass.formatEntityState(plug),
-        ]);
+    // An optional PowerMatch message can drop out of an otherwise complete frame.
+    // Preserve the row until polling resumes, without carrying over old readings.
+    if (!stamp) this.powerMatchRow.hidden = true;
+    if (powerMatch) this.powerMatchRow.hidden = false;
+    if (!this.powerMatchRow.hidden) {
+      setText(this.powerMatchRow.querySelector(".setting .label"), this.entityName("switch", "power_match"));
+      setText(this.powerMatchRow.querySelector(".reserve-enabled"), this.text("enabled"));
+      setText(this.powerMatchRow.querySelector(".reserve-disabled"), this.text("disabled"));
+      setText(this.powerMatchRow.querySelector(".setting strong"), powerMatch
+        ? this.text(powerMatch.enabled ? "enabled" : "disabled") : "—");
+      setText(this.powerMatchRow.querySelector(".counts .label"), this.text("battery_microinverters"));
+      const count = this.powerMatchRow.querySelector(".counts strong");
+      if (powerMatch) {
+        const total = this.decimalFormatter.format(powerMatch.total_microinverters);
+        setText(this.powerMatchRow.querySelector(".reserve-count"), this.text("active_count", { active: total, total }));
+        setText(count, this.text("active_count", {
+          active: this.decimalFormatter.format(powerMatch.active_microinverters), total,
+        }));
+      } else {
+        setText(count, "—");
       }
     }
-    return details;
   }
 
-  renderDetails(hass, state) {
-    const details = [...this.siteDetails];
-    for (const entityId of state.attributes.context_entities?.charger_power ?? []) {
-      const power = contextState(hass, entityId);
-      if (power) {
-        details.push([
-          power.attributes.friendly_name || this.entityName("sensor", "power"),
-          hass.formatEntityState(power),
-        ]);
+  renderChargers(hass, entities) {
+    // Plug and power sensors can be disabled independently. Never pair by array index.
+    const devices = new Map();
+    for (const [key, ids] of Object.entries({
+      plug: entities.charger_plugs, power: entities.charger_power,
+    })) {
+      for (const id of ids ?? []) {
+        const reading = contextState(hass, id);
+        if (!reading) continue;
+        const deviceId = hass.entities?.[id]?.device_id;
+        const device = hass.devices?.[deviceId];
+        const entry = devices.get(deviceId) ?? {
+          name: device?.name_by_user || device?.name || reading.attributes.friendly_name ||
+            (key === "plug" ? this.entityName("binary_sensor", "plugged_in") : this.entityName("sensor", "power")),
+        };
+        entry[key] = reading;
+        devices.set(deviceId || id, entry);
       }
     }
-
-    this.details.hidden = details.length === 0;
-    const rendered = JSON.stringify(details);
-    if (this.renderedDetails === rendered) return;
-    this.renderedDetails = rendered;
-    this.details.replaceChildren(...details.map(([label, value]) => {
-      const item = document.createElement("div");
-      const term = document.createElement("dt");
-      const description = document.createElement("dd");
-      term.textContent = label;
-      description.textContent = value;
-      item.append(term, description);
-      return item;
-    }));
+    this.chargers.hidden = !devices.size;
+    while (this.chargers.children.length > devices.size) this.chargers.lastElementChild.remove();
+    // Update existing rows in place so charger samples preserve scroll anchors.
+    let index = 0;
+    for (const { name, plug, power } of devices.values()) {
+      let row = this.chargers.children[index++];
+      if (!row) {
+        row = document.createElement("div");
+        row.className = "charger";
+        row.innerHTML = `${icon("car-electric-outline")}
+          <div><div class="name"></div><div class="connection"><span class="plug"></span><span class="idle"></span></div></div>
+          <div class="power"><span class="value"></span><span class="unit"></span></div>`;
+        this.chargers.append(row);
+      }
+      setText(row.querySelector(".name"), name);
+      const connection = row.querySelector(".connection");
+      setText(connection.querySelector(".plug"), plug ? hass.formatEntityState(plug) : "");
+      const connected = plug?.state === "on";
+      const meter = row.querySelector(".power");
+      meter.hidden = !power;
+      const value = this.renderPower(meter, power);
+      // A newly seeded power estimate can be zero even during charging.
+      connection.dataset.idle = String(connected && power?.attributes.actual_charging === false &&
+        value === 0);
+      setText(connection.querySelector(".idle"), connected && power ? ` · ${this.text("not_charging")}` : "");
+    }
   }
 
   renderCountdown() {
@@ -439,9 +719,9 @@ class EnphaseLivePowerCard extends HTMLElement {
     this.countdown.hidden = !Number.isFinite(seconds) || seconds <= 0;
     if (!this.countdown.hidden) {
       const remainder = String(seconds % 60).padStart(2, "0");
-      this.countdown.textContent = this.text("time_left", {
+      setText(this.countdown.querySelector("span"), this.text("time_left", {
         duration: `${Math.floor(seconds / 60)}:${remainder}`,
-      });
+      }));
     }
   }
 
