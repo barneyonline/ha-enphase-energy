@@ -115,8 +115,14 @@
     "auth_required": {
       "message": "Laadimist ei saa alustada, kuna {name} nõuab autentimist rakenduse Enphase või RFID kaudu."
     },
-    "start_charging_rejected": {
-      "message": "Enphase lükkas laadimise alustamise tagasi (HTTP {status})."
+    "charging_command_unconfirmed": {
+      "message": "Laadimiskäsku ei saanud kinnitada. Enne uuesti proovimist kontrolli laadija olekut."
+    },
+    "charging_level_invalid": {
+      "message": "Vali laadija toetatud vahemikus täisarv ampreid."
+    },
+    "charging_level_managed": {
+      "message": "See režiim juhib laadimisvoolu. Jäta laadimistase määramata või lülitu käsitsi laadimisele."
     },
     "grid_control_unavailable": {
       "message": "Võrgu juhtimine pole selles asukohas saadaval."
@@ -346,6 +352,15 @@
     "battery_shutdown_level_range": {
       "message": "Aku väljalülitustase peab olema vahemikus {minimum} kuni {maximum}."
     },
+    "selected_system_profile_unavailable": {
+      "message": "Valitud süsteemiprofiil pole saadaval."
+    },
+    "start_charging_rejected": {
+      "message": "Enphase lükkas laadimise alustamise tagasi (HTTP {status})."
+    },
+    "stop_charging_rejected": {
+      "message": "Enphase lükkas laadimise peatamise taotluse tagasi (HTTP {status})."
+    },
     "storm_alert_opt_out_unavailable": {
       "message": "Storm Alertist loobumine pole saadaval."
     },
@@ -363,9 +378,6 @@
     },
     "storm_guard_update_unauthorized": {
       "message": "Storm Guardi uuendust ei saanud autentida. Autendi uuesti ja proovi uuesti."
-    },
-    "selected_system_profile_unavailable": {
-      "message": "Valitud süsteemiprofiil pole saadaval."
     },
     "system_profile_update_forbidden": {
       "message": "Enphase lükkas süsteemiprofiili uuenduse tagasi (HTTP 403 Forbidden)."

@@ -13,7 +13,12 @@ from .const import DEFAULT_SCHEDULE_SYNC_ENABLED, OPT_SCHEDULE_SYNC_ENABLED
 from .coordinator import EnphaseCoordinator
 from .entity import EnphaseBaseEntity
 from .labels import evse_schedule_create_label as _evse_schedule_create_label
+from .schedule import slot_enabled
 from .schedule_editor_helpers import (
+    ScheduleCreation,
+    ScheduleTracking,
+    retain_missing_schedule,
+    merge_schedule_edits,
     normalize_days as _normalize_days,
     time_to_text as _time_to_text,
 )
@@ -148,6 +153,11 @@ class EvseScheduleRecord:
     days: list[int]
     enabled: bool
 
+    @property
+    def editor_limit(self) -> int:
+        """Return the limit displayed by this schedule editor."""
+        return self.limit
+
     def as_dict(self) -> dict[str, object]:
         return {
             "slot_id": self.slot_id,
@@ -161,7 +171,7 @@ class EvseScheduleRecord:
 
 
 @dataclass(slots=True)
-class EvseScheduleFormState:
+class EvseScheduleFormState(ScheduleTracking[EvseScheduleRecord, str]):
     selected_slot_id: str | None = None
     create_mode: bool = False
     start_time: str = "00:00"
@@ -176,6 +186,7 @@ class EvseScheduleFormState:
         self.end_time = "00:00"
         self.limit = default_limit
         self.days = default_day_flags()
+        self.reset_tracking()
 
 
 def evse_schedule_inventory(
@@ -214,7 +225,7 @@ def evse_schedule_inventory(
                 end_time=_time_to_text(end_time),
                 limit=_slot_limit(slot, default=default_limit),
                 days=_normalize_days(slot.get("days")),
-                enabled=bool(slot.get("enabled", True)),
+                enabled=slot_enabled(slot),
             )
         )
 
@@ -334,17 +345,18 @@ class EvseScheduleEditorManager:
             self._notify_listeners()
 
     def _sync_serial(self, sn: str) -> bool:
+        form = self._form(sn)
+        previous = self.get_schedule(sn, form.selected_slot_id)
         next_schedules = evse_schedule_inventory(self.coordinator, sn)
         current_schedules = self.schedules_by_serial.get(sn, [])
         schedules_changed = next_schedules != current_schedules
         self.schedules_by_serial[sn] = next_schedules
 
-        form = self._form(sn)
         if form.create_mode:
             if self._auto_create_mode.get(sn, False) and next_schedules:
                 self._apply_schedule_to_form(sn, next_schedules[0])
                 return True
-            promoted = self._promote_created_schedule_from_form(sn)
+            promoted = self.get_schedule(sn, form.creation.confirmed)
             if promoted is not None:
                 self._apply_schedule_to_form(sn, promoted)
                 return True
@@ -352,6 +364,8 @@ class EvseScheduleEditorManager:
 
         selected = self.get_schedule(sn, form.selected_slot_id)
         if selected is None:
+            if retain_missing_schedule(form, previous, DAY_ORDER):
+                return schedules_changed
             fallback = self._default_schedule_selection(sn)
             selection_before = (
                 form.selected_slot_id,
@@ -375,32 +389,18 @@ class EvseScheduleEditorManager:
             )
             return schedules_changed or selection_before != selection_after
 
-        if not schedules_changed:
-            return False
-
-        schedule_before = (
-            form.start_time,
-            form.end_time,
-            form.limit,
-            dict(form.days),
-        )
-        self._apply_schedule_to_form(sn, selected)
-        schedule_after = (
-            form.start_time,
-            form.end_time,
-            form.limit,
-            dict(form.days),
-        )
-        return schedules_changed or schedule_before != schedule_after
+        merge_schedule_edits(form, previous, selected, DAY_ORDER)
+        return schedules_changed
 
     def _apply_schedule_to_form(self, sn: str, schedule: EvseScheduleRecord) -> None:
         form = self._form(sn)
         form.selected_slot_id = schedule.slot_id
         form.create_mode = False
+        form.reset_tracking()
         self._auto_create_mode[sn] = False
         form.start_time = schedule.start_time
         form.end_time = schedule.end_time
-        form.limit = int(schedule.limit)
+        form.limit = schedule.editor_limit
         form.days = editor_days_from_list(schedule.days)
 
     def _default_schedule_selection(self, sn: str) -> EvseScheduleRecord | None:
@@ -409,18 +409,14 @@ class EvseScheduleEditorManager:
             return schedules[0]
         return None
 
-    def _promote_created_schedule_from_form(self, sn: str) -> EvseScheduleRecord | None:
-        form = self._form(sn)
-        matches = [
-            schedule
-            for schedule in self.schedules_by_serial.get(sn, [])
-            if schedule.start_time == form.start_time
-            and schedule.end_time == form.end_time
-            and schedule.days == days_list_from_editor(form.days)
-        ]
-        if len(matches) == 1:
-            return matches[0]
-        return None
+    def create_acknowledgement(self, sn: str) -> Callable[[str], None]:
+        """Select only the slot acknowledged for this unchanged draft."""
+        self._invalidate_creation(sn)
+        return self._form(sn).creation.confirm
+
+    def _invalidate_creation(self, sn: str) -> None:
+        self._auto_create_mode[sn] = False
+        self._form(sn).creation = ScheduleCreation()
 
     @callback
     def _set_create_mode_defaults(self, sn: str, *, auto: bool = False) -> None:
@@ -454,16 +450,19 @@ class EvseScheduleEditorManager:
 
     @callback
     def set_edit_time(self, sn: str, key: str, value: dt_time) -> None:
+        self._invalidate_creation(sn)
         setattr(self._form(sn), key, value.strftime("%H:%M"))
         self._notify_listeners()
 
     @callback
     def set_edit_limit(self, sn: str, value: int) -> None:
+        self._invalidate_creation(sn)
         self._form(sn).limit = int(value)
         self._notify_listeners()
 
     @callback
     def set_edit_day(self, sn: str, day_key: str, value: bool) -> None:
+        self._invalidate_creation(sn)
         self._form(sn).days[day_key] = bool(value)
         self._notify_listeners()
 
@@ -485,7 +484,7 @@ class EvseScheduleEditorManager:
         slot["chargingLevelAmp"] = int(form.limit)
         slot["scheduleType"] = "CUSTOM"
         slot["days"] = days_list_from_editor(form.days)
-        slot["enabled"] = bool(slot.get("enabled", True))
+        slot["enabled"] = slot_enabled(slot)
         slot.setdefault("remindFlag", False)
         slot.setdefault("remindTime", None)
         slot.setdefault("recurringKind", "Recurring")

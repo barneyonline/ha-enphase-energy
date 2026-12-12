@@ -115,8 +115,14 @@
     "auth_required": {
       "message": "Kan niet beginnen met opladen omdat {name} authenticatie via de Enphase-app of RFID vereist."
     },
-    "start_charging_rejected": {
-      "message": "Het starten van laden is geweigerd door Enphase (HTTP {status})."
+    "charging_command_unconfirmed": {
+      "message": "De laadopdracht kon niet worden bevestigd. Controleer de status van de laadpaal voordat je het opnieuw probeert."
+    },
+    "charging_level_invalid": {
+      "message": "Kies een geheel aantal ampère binnen het bereik dat de lader ondersteunt."
+    },
+    "charging_level_managed": {
+      "message": "Deze modus regelt de laadstroom. Laat het laadniveau weg of schakel over naar handmatig laden."
     },
     "grid_control_unavailable": {
       "message": "Netbeheer is niet beschikbaar voor deze site."
@@ -346,6 +352,15 @@
     "battery_shutdown_level_range": {
       "message": "Het uitschakelniveau van de batterij moet tussen {minimum} en {maximum} liggen."
     },
+    "selected_system_profile_unavailable": {
+      "message": "Het geselecteerde systeemprofiel is niet beschikbaar."
+    },
+    "start_charging_rejected": {
+      "message": "Het starten van laden is geweigerd door Enphase (HTTP {status})."
+    },
+    "stop_charging_rejected": {
+      "message": "Enphase heeft het verzoek om het laden te stoppen afgewezen (HTTP {status})."
+    },
     "storm_alert_opt_out_unavailable": {
       "message": "Afmelden voor Storm Alert is niet beschikbaar."
     },
@@ -363,9 +378,6 @@
     },
     "storm_guard_update_unauthorized": {
       "message": "De Storm Guard-update kon niet worden geauthenticeerd. Verifieer opnieuw en probeer het opnieuw."
-    },
-    "selected_system_profile_unavailable": {
-      "message": "Het geselecteerde systeemprofiel is niet beschikbaar."
     },
     "system_profile_update_forbidden": {
       "message": "De update van het systeemprofiel is afgewezen door Enphase (HTTP 403 Forbidden)."

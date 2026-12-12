@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any, Iterable, cast
 
 import aiohttp
 
+from ..cloud_retry import retry_after_delay
 from ..const import (
     AUTH_APP_SETTING,
     AUTH_RFID_SETTING,
@@ -37,9 +38,11 @@ from .errors import (
     OptionalEndpointUnavailable,
     SchedulerUnavailable,
     Unauthorized,
+    _interpret_start_error,
     _is_optional_html_payload,
     _is_optional_non_json_payload,
     _scheduler_error_code,
+    provider_status_received,
 )
 
 if TYPE_CHECKING:
@@ -242,7 +245,25 @@ async def _request_charging_variant(
         kwargs["on_dispatch"] = on_dispatch
     if payload is not None:
         kwargs["json"] = payload
-    return await client._json(method, url, headers=headers, **kwargs)
+    return await client._json(
+        method, url, headers=headers, retry_after_from_headers=True, **kwargs
+    )
+
+
+def _charging_route_missing(error: aiohttp.ClientResponseError) -> bool:
+    return bool(
+        getattr(error, "enphase_routing_not_found", False)
+        or _is_routing_not_found(error.message)
+    )
+
+
+def _can_handle_charging_variant_error(error: aiohttp.ClientResponseError) -> bool:
+    """Never try another variant or assume success during a provider cooldown."""
+    return (
+        provider_status_received(error)
+        and error.status in (400, 404, 405, 409, 422)
+        and retry_after_delay(error) is None
+    )
 
 
 async def start_charging(
@@ -268,7 +289,14 @@ async def start_charging(
     if not candidates:
         raise aiohttp.ClientError("start_charging has no request candidates")
 
-    indices = list(range(len(candidates)))
+    # Legacy routes without a connector target only the default connector.
+    # Filter before consulting the cache, which is shared across connectors.
+    indices = [
+        idx
+        for idx, (_, _, payload) in enumerate(candidates)
+        if connector_id == 1
+        or (payload and ("connectorId" in payload or "connector_id" in payload))
+    ]
     level_indices = [
         idx for idx in indices if self._payload_has_level(candidates[idx][2])
     ]
@@ -323,71 +351,7 @@ async def start_charging(
         # Fallback: remember last working variant for general calls
         self._start_variant_idx = idx
 
-    def _interpret_start_error(message: str) -> JsonDict | None:
-        """Return a benign response when backend reports non-fatal errors."""
-
-        if not message:
-            return None
-        text = message.strip()
-        if not text:
-            return None
-        lower = text.lower()
-        if "already in charging state" in lower:
-            return {"status": "already_charging"}
-        if "not plugged" in lower:
-            return {"status": "not_ready"}
-
-        def _load_payload(raw: str) -> Any:
-            try:
-                return json.loads(raw)
-            except Exception:
-                stripped = raw.strip("\"'")
-                if stripped == raw:
-                    raise
-                return json.loads(stripped)
-
-        try:
-            parsed = _load_payload(text)
-        except Exception:
-            return None
-        if not isinstance(parsed, dict):
-            return None
-        error_obj = parsed.get("error") or parsed
-
-        def _extract_code(obj: Any) -> str | None:
-            if isinstance(obj, dict):
-                candidate = obj.get("errorMessageCode") or obj.get("code")
-                if isinstance(candidate, str):
-                    return candidate.lower()
-            return None
-
-        def _extract_message(obj: Any) -> str | None:
-            if not isinstance(obj, dict):
-                return None
-            for key in ("displayMessage", "errorMessage", "message"):
-                val = obj.get(key)
-                if isinstance(val, str):
-                    return val
-            return None
-
-        for candidate in (error_obj, parsed):
-            code = _extract_code(candidate)
-            if code == "iqevc_ms-10012":
-                return {"status": "already_charging"}
-            if code == "iqevc_ms-10008":
-                return {"status": "not_ready"}
-            display = _extract_message(candidate)
-            if isinstance(display, str):
-                disp_lower = display.lower()
-                if "already in charging state" in disp_lower:
-                    return {"status": "already_charging"}
-                if "not plugged" in disp_lower:
-                    return {"status": "not_ready"}
-        return None
-
     last_exc: Exception | None = None
-    variant_failures: list[dict[str, Any]] = []
-    base_headers = self._control_request_headers(self._today_json_headers)
     for idx in order:
         method, url, payload = candidates[idx]
         authorize = (
@@ -403,7 +367,7 @@ async def start_charging(
             _record_variant(idx)
             return cast(JsonDict, result)
         except aiohttp.ClientResponseError as e:
-            if e.status >= 500:
+            if not _can_handle_charging_variant_error(e):
                 raise
             # 409/422 (and similar) often indicate not plugged in or not ready.
             # Treat these as benign no-ops instead of surfacing as errors.
@@ -411,7 +375,9 @@ async def start_charging(
                 _record_variant(idx)
                 return {"status": "not_ready"}
             if e.status == 400:
-                interpreted = _interpret_start_error(e.message or "")
+                interpreted = getattr(
+                    e, "enphase_start_result", None
+                ) or _interpret_start_error(e.message or "")
                 if interpreted is not None:
                     _record_variant(idx)
                     status = interpreted.get("status")
@@ -433,44 +399,17 @@ async def start_charging(
                         self._debug_error_message(e.message, device_uid=sn),
                     )
                     return interpreted
-                variant_failures.append(
-                    {
-                        "idx": idx,
-                        "method": method,
-                        "url": url,
-                        "payload": payload if payload is not None else "<no-body>",
-                        "response": e.message or "",
-                        "headers": self._redact_headers(base_headers),
-                    }
+                _LOGGER.warning(
+                    "start_charging rejected (400) for charger %s",
+                    redact_identifier(sn),
                 )
-            # 400/404/405 variations likely indicate method/path mismatch; try next.
+                raise
+            # A bare 404 may identify the charger itself, not a missing route.
+            if e.status == 404 and not _charging_route_missing(e):
+                raise
+            # Only a routing miss or a disallowed method warrants a new variant.
             last_exc = e
-            continue
     if last_exc:
-        if (
-            isinstance(last_exc, aiohttp.ClientResponseError)
-            and last_exc.status == 400
-            and variant_failures
-        ):
-            sample = variant_failures[0]
-            attempted = ", ".join(
-                f"{item['method']} idx {item['idx']}" for item in variant_failures[1:]
-            )
-            attempt_suffix = f"; other variants tried: {attempted}" if attempted else ""
-            _LOGGER.warning(
-                "start_charging rejected (400) for charger %s: %s %s payload=%s; headers=%s; response=%s%s",
-                redact_identifier(sn),
-                sample["method"],
-                redact_text(
-                    sample["url"],
-                    site_ids=(self._site,),
-                    identifiers=(sn,),
-                ),
-                self._debug_error_message(sample["payload"], device_uid=sn),
-                sample["headers"],
-                self._debug_error_message(sample["response"], device_uid=sn),
-                attempt_suffix,
-            )
         raise last_exc
     # Should not happen, but keep static analyzer happy
     raise aiohttp.ClientError(
@@ -557,12 +496,9 @@ async def stop_charging(
             self._stop_variant_idx = idx
             return cast(JsonDict, result)
         except aiohttp.ClientResponseError as e:
-            if e.status >= 500:
+            if not _can_handle_charging_variant_error(e):
                 raise
-            if e.status == 404 and (
-                getattr(e, "enphase_routing_not_found", False)
-                or self._is_routing_not_found(e.message)
-            ):
+            if e.status == 404 and _charging_route_missing(e):
                 last_exc = e
                 continue
             # If charger is not plugged in or already stopped, some backends

@@ -3578,10 +3578,17 @@ async def test_start_charging_uses_cached_variant() -> None:
     client = _make_client()
     client._start_variant_idx = 5
     client._json = _RequestMock(return_value={"status": "ok"})
-    await client.start_charging("SN", 32, connector_id=2)
+    await client.start_charging("SN", 32, connector_id=1)
     args, kwargs = client._json.await_args
     assert "ev_chargers" in args[1]
     assert kwargs.get("json") is None
+
+    # The bodyless route cannot carry a different connector.
+    await client.start_charging("SN", 32, connector_id=2)
+    assert client._json.await_args.kwargs["json"] == {
+        "chargingLevel": 32,
+        "connectorId": 2,
+    }
 
 
 @pytest.mark.asyncio
@@ -3605,6 +3612,26 @@ async def test_start_charging_raises_503_without_trying_fallback() -> None:
     assert err.value is error
     assert client._json.await_count == 1
     assert client._start_variant_idx is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["start", "stop"])
+async def test_charging_response_parser_failure_is_not_a_provider_rejection(action):
+    from aiohttp.http_exceptions import HttpProcessingError
+
+    client = _make_client()
+    error = _make_cre(400, "Unreadable response")
+    error.__cause__ = HttpProcessingError(code=400)
+    client._json = _RequestMock(side_effect=error)
+
+    with pytest.raises(aiohttp.ClientResponseError) as err:
+        if action == "start":
+            await client.start_charging("SN", 32, connector_id=1)
+        else:
+            await client.stop_charging("SN")
+
+    assert err.value is error
+    assert client._json.await_count == 1
 
 
 @pytest.mark.asyncio
@@ -3845,11 +3872,16 @@ async def test_start_charging_non_dict_error_payload() -> None:
 
 
 @pytest.mark.asyncio
-async def test_start_charging_retries_all_and_raises() -> None:
+@pytest.mark.parametrize(
+    "status, message", [(404, "No static resource"), (405, "Method not allowed")]
+)
+async def test_start_charging_retries_only_route_failures(status, message) -> None:
     client = _make_client()
-    client._json = _RequestMock(side_effect=[_make_cre(400, "bad")] * 8)
-    with pytest.raises(aiohttp.ClientResponseError):
-        await client.start_charging("SN", 32)
+    client._json = _RequestMock(
+        side_effect=[_make_cre(status, message), {"status": "ok"}]
+    )
+    assert await client.start_charging("SN", 32) == {"status": "ok"}
+    assert client._json.await_count == 2
 
 
 @pytest.mark.asyncio
@@ -3864,12 +3896,22 @@ async def test_start_charging_no_candidates_raises_client_error(monkeypatch) -> 
 
 
 @pytest.mark.asyncio
-async def test_start_charging_unknown_error_returns_none() -> None:
-    message = '{"error":{"details":42}}'
+@pytest.mark.parametrize(
+    "status, message",
+    [
+        (400, '{"error":{"details":42}}'),
+        (400, "Unrecognized charger response"),
+        (404, '{"error":{"details":42}}'),
+    ],
+)
+async def test_start_charging_unknown_error_stops_immediately(status, message, caplog):
     client = _make_client()
-    client._json = _RequestMock(side_effect=[_make_cre(400, message)] * 8)
+    client._json = _RequestMock(side_effect=_make_cre(status, message))
     with pytest.raises(aiohttp.ClientResponseError):
         await client.start_charging("SN", 32)
+    assert client._json.await_count == 1
+    assert caplog.text.count("start_charging rejected (400)") == int(status == 400)
+    assert message not in caplog.text
 
 
 @pytest.mark.asyncio

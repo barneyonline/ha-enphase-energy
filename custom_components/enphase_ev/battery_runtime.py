@@ -41,6 +41,7 @@ from .battery_schedule_editor import (
     battery_schedule_overlap_message,
     battery_schedule_overlap_placeholders,
     battery_schedule_overlap_record,
+    battery_schedule_timezone,
 )
 from .battery_grid_helpers import (
     grid_relay_candidates,
@@ -5895,15 +5896,8 @@ class BatteryRuntime:
                     self._battery_schedule_days_attr(schedule_type),
                     [int(d) for d in days],
                 )
-            tz = chosen.get("timezone")
-            if not isinstance(tz, str) or not tz.strip():
-                tz = payload.get("timezone") if isinstance(payload, dict) else None
-            if isinstance(tz, str) and tz.strip():
-                setattr(
-                    state,
-                    self._battery_schedule_timezone_attr(schedule_type),
-                    tz.strip(),
-                )
+            tz = battery_schedule_timezone(family_payload, payload, record=chosen)
+            setattr(state, self._battery_schedule_timezone_attr(schedule_type), tz)
             limit = chosen.get("limit")
             if isinstance(limit, (int, float)):
                 setattr(
@@ -6401,6 +6395,15 @@ class BatteryRuntime:
         except Exception as err:  # noqa: BLE001
             self.health.note_endpoint_family_failure(family, err)
             return
+        if isinstance(payload, dict):
+            nested = payload.get("data")
+            data = nested if isinstance(nested, dict) else payload
+            timezone = coerce_optional_text(data.get("timezone"))
+            if timezone and await dt_util.async_get_time_zone(timezone) is None:
+                data = {**data, "timezone": None}
+                payload = (
+                    {**payload, "data": data} if isinstance(nested, dict) else data
+                )
         if not coord.runtime_active or not self._accept_battery_site_settings_read(
             sequence
         ):
@@ -7519,7 +7522,7 @@ class BatteryRuntime:
                     6,
                     7,
                 ]
-                tz = getattr(coord, "_battery_cfg_schedule_timezone", None) or "UTC"
+                tz = self._schedule_family_timezone("cfg")
                 await self.async_update_battery_schedule(
                     schedule_id,
                     start_time=start_hhmm,
@@ -7545,7 +7548,7 @@ class BatteryRuntime:
                 start_hhmm = f"{next_start // 60:02d}:{next_start % 60:02d}"
                 end_hhmm = f"{next_end // 60:02d}:{next_end % 60:02d}"
                 days = [1, 2, 3, 4, 5, 6, 7]
-                tz = getattr(coord, "_battery_cfg_schedule_timezone", None) or "UTC"
+                tz = self._schedule_family_timezone("cfg")
                 _LOGGER.info(
                     "Creating new CFG schedule: %s-%s limit=100 tz=%s",
                     start_hhmm,
@@ -7638,7 +7641,7 @@ class BatteryRuntime:
                 6,
                 7,
             ]
-            tz = getattr(coord, "_battery_cfg_schedule_timezone", None) or "UTC"
+            tz = self._schedule_family_timezone("cfg")
             schedule_id = cast(str, getattr(coord, "_battery_cfg_schedule_id", None))
             await self.async_update_battery_schedule(
                 schedule_id,
@@ -7977,10 +7980,15 @@ class BatteryRuntime:
         )
         if isinstance(timezone, str) and timezone.strip():
             return timezone.strip()
-        site_timezone = getattr(state, "_battery_timezone", None)
-        if isinstance(site_timezone, str) and site_timezone.strip():
-            return site_timezone.strip()
-        return "UTC"
+        return self.schedule_creation_timezone(schedule_type)
+
+    def schedule_creation_timezone(self, schedule_type: str) -> str:
+        """Use family or report metadata even before the first row exists."""
+        payload = self.battery_state._battery_schedules_payload or {}
+        family = payload.get(schedule_type.lower())
+        return (
+            battery_schedule_timezone(family, payload) or self.coordinator.site_timezone
+        )
 
     async def _async_create_or_update_schedule_family(
         self,
@@ -8455,7 +8463,7 @@ class BatteryRuntime:
                 6,
                 7,
             ]
-            tz = getattr(state, "_battery_cfg_schedule_timezone", None) or "UTC"
+            tz = self._schedule_family_timezone("cfg")
             await self.async_update_battery_schedule(
                 schedule_id,
                 start_time=start_hhmm,

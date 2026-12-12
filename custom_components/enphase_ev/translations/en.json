@@ -115,8 +115,14 @@
     "auth_required": {
       "message": "Cannot start charging because {name} requires authentication via the Enphase app or RFID."
     },
-    "start_charging_rejected": {
-      "message": "Start charging was rejected by Enphase (HTTP {status})."
+    "charging_command_unconfirmed": {
+      "message": "Could not confirm the charging command. Check the charger status before trying again."
+    },
+    "charging_level_invalid": {
+      "message": "Choose a whole number of amps within the charger’s supported range."
+    },
+    "charging_level_managed": {
+      "message": "This mode controls the charging current. Omit the charging level or switch to manual charging."
     },
     "grid_control_unavailable": {
       "message": "Grid control is unavailable for this site."
@@ -346,6 +352,15 @@
     "battery_shutdown_level_range": {
       "message": "Battery shutdown level must be between {minimum} and {maximum}."
     },
+    "selected_system_profile_unavailable": {
+      "message": "Selected system profile is not available."
+    },
+    "start_charging_rejected": {
+      "message": "Start charging was rejected by Enphase (HTTP {status})."
+    },
+    "stop_charging_rejected": {
+      "message": "Enphase rejected the stop charging request (HTTP {status})."
+    },
     "storm_alert_opt_out_unavailable": {
       "message": "Storm Alert opt-out is unavailable."
     },
@@ -363,9 +378,6 @@
     },
     "storm_guard_update_unauthorized": {
       "message": "Storm Guard update could not be authenticated. Reauthenticate and try again."
-    },
-    "selected_system_profile_unavailable": {
-      "message": "Selected system profile is not available."
     },
     "system_profile_update_forbidden": {
       "message": "System profile update was rejected by Enphase (HTTP 403 Forbidden)."

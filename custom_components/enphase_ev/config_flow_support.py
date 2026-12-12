@@ -5,7 +5,10 @@ import logging
 from collections.abc import Callable
 from typing import TYPE_CHECKING, cast
 from .const import (
+    DEFAULT_SCAN_INTERVAL,
     DOMAIN,
+    MAX_POLL_INTERVAL,
+    MIN_SLOW_POLL_INTERVAL,
 )
 from .device_types import (
     member_is_retired,
@@ -133,6 +136,16 @@ def _clamped_int(value: object, *, default: int, minimum: int, maximum: int) -> 
     if number is None:
         return default
     return min(maximum, max(minimum, number))
+
+
+def setup_scan_interval(value: object) -> int:
+    """Return the configured scan interval within supported slow-poll bounds."""
+    return _clamped_int(
+        value,
+        default=DEFAULT_SCAN_INTERVAL,
+        minimum=MIN_SLOW_POLL_INTERVAL,
+        maximum=MAX_POLL_INTERVAL,
+    )
 
 
 def _hems_heatpump_available(payload: object) -> bool:

@@ -283,6 +283,24 @@ def load_fixture() -> Callable[[str], dict[str, Any]]:
 
 
 @pytest.fixture
+def bind_loaded_enphase_entry(config_entry):
+    """Bind a test coordinator for services that require a loaded entry."""
+    from homeassistant.config_entries import ConfigEntryState
+    from custom_components.enphase_ev.runtime_data import EnphaseRuntimeData
+
+    state = config_entry.state
+    runtime = getattr(config_entry, "runtime_data", None)
+
+    def bind(coord):
+        config_entry.runtime_data = EnphaseRuntimeData(coordinator=coord)
+        object.__setattr__(config_entry, "state", ConfigEntryState.LOADED)
+
+    yield bind
+    config_entry.runtime_data = runtime
+    object.__setattr__(config_entry, "state", state)
+
+
+@pytest.fixture
 def config_entry(hass: HomeAssistant) -> MockConfigEntry:
     """Provide a fully-populated config entry added to hass."""
     entry = MockConfigEntry(

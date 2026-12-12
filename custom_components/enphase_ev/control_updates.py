@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from functools import partial, wraps
 from inspect import signature
 import time
-from typing import Any, ParamSpec, TypeVar, cast
+from typing import TYPE_CHECKING, Any, ParamSpec, TypeVar, cast
 
 from homeassistant.core import callback as ha_callback
 from homeassistant.exceptions import ServiceValidationError
@@ -23,6 +23,10 @@ from homeassistant.helpers.event import async_call_later
 
 from .api_client.common import evse_write_dispatch_scope
 from .const import DEFAULT_CHARGE_LEVEL_SETTING, DOMAIN
+from .scalar_helpers import mapping_or_empty
+
+if TYPE_CHECKING:
+    from .evse_runtime import EvseRuntime
 
 CONFIRMATION_WINDOW_S = 600.0
 _P = ParamSpec("_P")
@@ -384,9 +388,13 @@ def require_evse_control_status(
 
 
 def evse_amp_capability_ready(coord: object, serial: str) -> bool:
-    """Require current runtime amp evidence before changing a level on reload."""
+    """Honor a negative capability on startup and require fresh evidence on reload."""
     if getattr(coord, "cached_reload", False) is not True:
-        return True
+        chargers = mapping_or_empty(getattr(coord, "data", None))
+        return (
+            mapping_or_empty(chargers.get(serial)).get("charging_amps_supported")
+            is not False
+        )
     ready = getattr(coord, "evse_amp_control_available", None)
     return callable(ready) and ready(serial) is True
 
@@ -461,7 +469,9 @@ def tracked_control(
                     control == "charging"
                     and bound.arguments.get("requested_amps") is not None
                 ):
-                    require_evse_amp_capability(coord, serial)
+                    cast("EvseRuntime", host).require_start_level(
+                        serial, bound.arguments["requested_amps"]
+                    )
 
             async def invoke() -> _R:
                 if serial is None:

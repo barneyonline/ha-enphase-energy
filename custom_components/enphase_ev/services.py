@@ -39,7 +39,11 @@ from .parsing_helpers import coerce_optional_bool
 from .export_limit_runtime import ExportLimitRuntime, validate_watts, validate_slew_rate
 from .grid_profile_runtime import SUPPORT_SESSION_EXPIRED, GridProfileRuntime
 from .service_routing import ServiceRouter
-from .service_validation import raise_translated_service_validation
+from .tariff import format_tariff_write_rate, tariff_integer, tariff_integer_or_none
+from .service_validation import (
+    CHARGING_LEVEL_SCHEMA,
+    raise_translated_service_validation,
+)
 
 if TYPE_CHECKING:  # pragma: no cover
     from .coordinator import EnphaseCoordinator
@@ -126,9 +130,7 @@ def async_setup_services(
     START_SCHEMA = _target_schema(
         {
             vol.Optional("device_id"): DEVICE_ID_LIST,
-            vol.Optional("charging_level", default=32): vol.All(
-                int, vol.Range(min=6, max=40)
-            ),
+            vol.Optional("charging_level"): CHARGING_LEVEL_SCHEMA,
             vol.Optional("connector_id", default=1): vol.All(
                 int, vol.Range(min=1, max=2)
             ),
@@ -523,7 +525,7 @@ def async_setup_services(
                 vol.Optional("billing_start_date"): _validate_tariff_billing_start_date,
                 vol.Optional("billing_frequency"): vol.In(("MONTH", "DAY")),
                 vol.Optional("billing_interval_value"): vol.All(
-                    vol.Coerce(int), vol.Range(min=1)
+                    tariff_integer_or_none, int, vol.Range(min=1)
                 ),
                 vol.Optional("rate_entity"): cv.entity_id,
                 vol.Optional("rate"): vol.All(vol.Coerce(float), vol.Range(min=0)),
@@ -609,91 +611,49 @@ def async_setup_services(
             )
         return coord, {"locator": locator, "rate": rate}
 
-    def _format_tariff_rate(value: object) -> str:
-        try:
-            rate = float(str(value))
-        except (TypeError, ValueError):
-            _raise_service_validation(
-                "tariff_rate_invalid",
-                message="Tariff rate must be a non-negative number.",
-            )
-        if rate < 0:
-            _raise_service_validation(
-                "tariff_rate_invalid",
-                message="Tariff rate must be a non-negative number.",
-            )
-        return f"{rate:.10f}".rstrip("0").rstrip(".") or "0"
-
     def _tariff_month(value: object, default: int) -> int:
         if value in (None, ""):
             return default
-        try:
-            month = int(float(str(value).strip()))
-        except (TypeError, ValueError):
-            _raise_service_validation(
-                "tariff_structure_invalid",
-                message="Tariff structure is invalid.",
-            )
-        if month < 1 or month > 12:
-            _raise_service_validation(
-                "tariff_structure_invalid",
-                message="Tariff structure is invalid.",
-            )
-        return month
+        return tariff_integer(value, 1, 12)
 
     def _tariff_minutes(value: object) -> int | str:
         if value in (None, ""):
             return ""
         if isinstance(value, str) and ":" in value:
-            parts = value.strip().split(":", 1)
-            try:
-                hour = int(parts[0])
-                minute = int(parts[1])
-            except (TypeError, ValueError):
+            clock = value.strip()
+            if not re.fullmatch(r"(?:[01]?[0-9]|2[0-3]):[0-5][0-9]|24:00", clock):
                 _raise_service_validation(
                     "tariff_structure_invalid",
                     message="Tariff structure is invalid.",
                 )
-            minutes = hour * 60 + minute
-        else:
-            try:
-                minutes = int(float(str(value).strip()))
-            except (TypeError, ValueError):
-                _raise_service_validation(
-                    "tariff_structure_invalid",
-                    message="Tariff structure is invalid.",
-                )
-        if minutes < 0 or minutes > 24 * 60:
+            hour, minute = map(int, clock.split(":"))
+            return hour * 60 + minute
+        return tariff_integer(value, 0, 24 * 60)
+
+    tariff_day_groups = {
+        "week": [1, 2, 3, 4, 5, 6, 7],
+        "weekday": [1, 2, 3, 4, 5],
+        "weekend": [6, 7],
+    }
+
+    def _tariff_days(value: object, day_group_id: str) -> list[int]:
+        if value in (None, ""):
+            return list(tariff_day_groups.get(day_group_id, tariff_day_groups["week"]))
+        raw_days = value if isinstance(value, list) else cv.ensure_list(value)
+        days = [tariff_integer(day, 1, 7) for day in raw_days]
+        if not days:
             _raise_service_validation(
                 "tariff_structure_invalid",
                 message="Tariff structure is invalid.",
             )
-        return minutes
-
-    def _tariff_days(value: object, day_group_id: str) -> list[int]:
-        if value in (None, ""):
-            if day_group_id == "weekday":
-                return [1, 2, 3, 4, 5]
-            if day_group_id == "weekend":
-                return [6, 7]
-            return [1, 2, 3, 4, 5, 6, 7]
-        raw_days = value if isinstance(value, list) else cv.ensure_list(value)
-        days: list[int] = []
-        for raw_day in raw_days:
-            try:
-                day = int(float(str(raw_day).strip()))
-            except (TypeError, ValueError):
-                _raise_service_validation(
-                    "tariff_structure_invalid",
-                    message="Tariff structure is invalid.",
-                )
-            if day < 1 or day > 7:
-                _raise_service_validation(
-                    "tariff_structure_invalid",
-                    message="Tariff structure is invalid.",
-                )
-            days.append(day)
         return sorted(dict.fromkeys(days))
+
+    def _tariff_day_group_id(days: list[int]) -> str:
+        """Keep unnamed periods together only when they cover the same days."""
+        for name, group_days in tariff_day_groups.items():
+            if days == group_days:
+                return name
+        return "days-" + "-".join(map(str, days))
 
     def _season_key(row: dict[str, object]) -> tuple[str, int, int]:
         return (
@@ -727,14 +687,17 @@ def async_setup_services(
                 }
                 seasons[season_key] = season
             groups = day_groups.setdefault(season_key, {})
-            day_group_id = str(
-                row.get("day_group_id") or row.get("day_group") or "week"
-            )
+            raw_id = row.get("day_group_id")
+            if raw_id in (None, ""):
+                raw_id = row.get("day_group")
+            group_id = "" if raw_id is None else str(raw_id).strip()
+            days = _tariff_days(row.get("days"), group_id or "week")
+            day_group_id = group_id or _tariff_day_group_id(days)
             day_group = groups.get(day_group_id)
             if day_group is None:
                 day_group = {
                     "id": day_group_id,
-                    "days": _tariff_days(row.get("days"), day_group_id),
+                    "days": days,
                     "periods": [],
                     "updatedValue": "",
                 }
@@ -742,6 +705,13 @@ def async_setup_services(
                 days_value = season["days"]
                 assert isinstance(days_value, list)
                 days_value.append(day_group)
+            elif day_group["days"] != days and (
+                not group_id or row.get("days") not in (None, "")
+            ):
+                _raise_service_validation(
+                    "tariff_structure_invalid",
+                    message="Tariff structure is invalid.",
+                )
             period_id = str(row.get("period_id") or row.get("id") or f"period-{index}")
             periods_value = day_group["periods"]
             assert isinstance(periods_value, list)
@@ -751,7 +721,7 @@ def async_setup_services(
                     "type": str(
                         row.get("period_type") or row.get("type") or "off-peak"
                     ),
-                    "rate": _format_tariff_rate(row.get("rate")),
+                    "rate": format_tariff_write_rate(row.get("rate")),
                     "startTime": _tariff_minutes(row.get("start_time")),
                     "endTime": _tariff_minutes(row.get("end_time")),
                     "rateComponents": [],
@@ -781,7 +751,7 @@ def async_setup_services(
                     "id": season_key[0],
                     "startMonth": str(season_key[1]),
                     "endMonth": str(season_key[2]),
-                    "offPeak": _format_tariff_rate(
+                    "offPeak": format_tariff_write_rate(
                         row.get(
                             "off_peak_rate",
                             off_peak_rate if off_peak_rate is not None else 0,
@@ -796,7 +766,7 @@ def async_setup_services(
             tiers_value.append(
                 {
                     "id": str(row.get("tier_id") or row.get("id") or f"tier-{index}"),
-                    "rate": _format_tariff_rate(row.get("rate")),
+                    "rate": format_tariff_write_rate(row.get("rate")),
                     "startValue": str(row.get("start_value", row.get("startValue", 0))),
                     "endValue": (
                         -1
@@ -1170,10 +1140,8 @@ def async_setup_services(
                 end_time=end_str,
                 limit=limit,
                 days=days,
-                timezone=str(
-                    getattr(coord, "battery_timezone", None)
-                    or hass.config.time_zone
-                    or "UTC"
+                timezone=coord.battery_runtime.schedule_creation_timezone(
+                    schedule_type
                 ),
                 is_enabled=True,
             )
@@ -1257,15 +1225,8 @@ def async_setup_services(
                 end_time=end_str,
                 limit=limit,
                 days=days,
-                timezone=str(
-                    (
-                        existing_schedule.timezone
-                        if existing_schedule is not None
-                        else getattr(coord, "battery_timezone", None)
-                    )
-                    or hass.config.time_zone
-                    or "UTC"
-                ),
+                timezone=(existing_schedule.timezone if existing_schedule else None)
+                or coord.battery_runtime.schedule_creation_timezone(schedule_type),
                 settings_override=(
                     apply_start_str,
                     apply_end_str,
@@ -1491,7 +1452,7 @@ def async_setup_services(
             billing = {
                 "billing_start_date": str(call.data["billing_start_date"]),
                 "billing_frequency": str(call.data["billing_frequency"]),
-                "billing_interval_value": int(call.data["billing_interval_value"]),
+                "billing_interval_value": call.data["billing_interval_value"],
             }
         tariff_payload = call.data.get("tariff_payload")
         purchase_tariff = call.data.get("purchase_tariff") or guided_purchase_tariff

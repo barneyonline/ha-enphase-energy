@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
 from datetime import datetime, time as dt_time, timezone
 from types import MappingProxyType
 from types import SimpleNamespace
@@ -141,6 +142,20 @@ def _attach_editor_runtime(config_entry, coord) -> EvseScheduleEditorManager:
     return editor
 
 
+@asynccontextmanager
+async def _synced_editor(hass, coord, config_entry, slots=None):
+    """Use a real schedule sync and stop it even when a test fails during setup."""
+    sync = coord.schedule_sync = ScheduleSync(hass, coord, config_entry)
+    try:
+        if slots is not None:
+            sync._slot_cache = slots
+        editor = _attach_editor_runtime(config_entry, coord)
+        sync.async_add_listener(editor.sync_from_coordinator)
+        yield sync, editor
+    finally:
+        await sync.async_stop()
+
+
 def test_evse_schedule_inventory_normalizes_payload_and_helpers(config_entry) -> None:
     coord = SimpleNamespace(
         site_id="site-123",
@@ -226,6 +241,9 @@ def test_evse_schedule_editor_default_limit_and_inventory_edge_paths() -> None:
 
     manager.sync_from_coordinator()
     assert manager.form_state(RANDOM_SERIAL).limit == 32
+    coord.pick_start_amps = None
+    manager.select_schedule(RANDOM_SERIAL, NEW_SCHEDULE_OPTION)
+    assert manager.form_state(RANDOM_SERIAL).limit == 32
     assert manager.get_schedule(RANDOM_SERIAL, None) is None
 
     coord.schedule_sync._slot_cache = {}
@@ -237,7 +255,7 @@ def test_evse_schedule_editor_default_limit_and_inventory_edge_paths() -> None:
     assert evse_schedule_create_label() == "Create new schedule"
 
 
-def test_evse_schedule_editor_manager_syncs_and_promotes_selection() -> None:
+def test_evse_schedule_editor_manager_preserves_unsaved_draft() -> None:
     coord = SimpleNamespace(
         site_id="site-123",
         client=SimpleNamespace(),
@@ -288,8 +306,8 @@ def test_evse_schedule_editor_manager_syncs_and_promotes_selection() -> None:
         "chargingLevelAmp": 32,
     }
     manager.sync_from_coordinator()
-    assert manager.current_selection(RANDOM_SERIAL) == "slot-new"
-    assert manager.is_creating(RANDOM_SERIAL) is False
+    assert manager.current_selection(RANDOM_SERIAL) == NEW_SCHEDULE_OPTION
+    assert manager.form_state(RANDOM_SERIAL).limit == 16
 
     coord.schedule_sync._slot_cache[RANDOM_SERIAL]["slot-dup-a"] = {
         "id": "abc123456",
@@ -318,6 +336,204 @@ def test_evse_schedule_editor_manager_syncs_and_promotes_selection() -> None:
 
     unsub()
     assert notifications
+
+
+@pytest.mark.parametrize("edit_during_save", [True, False])
+@pytest.mark.parametrize("early_readback", [True, False])
+async def test_evse_schedule_save_selects_only_acknowledged_create(
+    hass, config_entry, coordinator_factory, edit_during_save, early_readback
+):
+    coord = coordinator_factory()
+    slots = _prepare_evse_schedule_coord(coord)
+    sn = RANDOM_SERIAL
+    slots[sn]["slot-1"].update(startTime="00:00", endTime="05:00", days=[1])
+    async with _synced_editor(hass, coord, config_entry, slots) as (sync, editor):
+        editor.select_schedule(sn, NEW_SCHEDULE_OPTION)
+        editor.set_edit_time(sn, "end_time", dt_time(5))
+        editor.set_edit_day(sn, "mon", True)
+        editor.set_edit_limit(sn, 10)
+        editor.sync_from_coordinator()
+        assert editor.is_creating(sn)
+        editor.set_edit_time(sn, "start_time", dt_time(21))
+
+        async def create(serial, slot):
+            assert serial == sn
+            assert slot["id"] not in slots[sn]
+            assert slot["startTime"] == "21:00"
+            assert slot["chargingLevelAmp"] == 10
+            if early_readback:
+                coord.client.get_schedules.return_value = {
+                    "slots": [
+                        slots[sn]["slot-1"],
+                        dict(slot, id="server-id", enabled=False),
+                    ]
+                }
+                await sync._sync_serial(sn)
+            if edit_during_save:
+                editor.set_edit_limit(sn, 12)
+            return {"data": {"id": "server-id"}}
+
+        coord.client.create_schedule.side_effect = create
+        await EvseScheduleSaveButton(coord, config_entry, sn).async_press()
+        coord.client.create_schedule.assert_awaited_once()
+        coord.client.patch_schedule.assert_not_awaited()
+        if early_readback:
+            assert sync.get_slot(sn, "server-id")["enabled"] is False
+        if edit_during_save:
+            assert editor.is_creating(sn)
+            assert editor.form_state(sn).limit == 12
+        else:
+            assert editor.current_selection(sn) == "server-id"
+
+
+async def test_unchanged_schedule_save_does_not_pin_reverted_fields(
+    coordinator_factory, config_entry
+):
+    coord = coordinator_factory()
+    slots = _prepare_evse_schedule_coord(coord)
+    sn = RANDOM_SERIAL
+    editor = _attach_editor_runtime(config_entry, coord)
+    editor.set_edit_limit(sn, 12)
+    editor.set_edit_limit(sn, 24)
+    button = EvseScheduleSaveButton(coord, config_entry, sn)
+    coord.schedule_sync.async_upsert_slot.return_value = False
+    with pytest.raises(ServiceValidationError):
+        await button.async_press()
+    assert not editor.form_state(sn).submitted
+    coord.schedule_sync.async_upsert_slot.return_value = True
+    await button.async_press()
+    editor.sync_from_coordinator()
+    slots[sn]["slot-1"]["chargingLevelAmp"] = 14
+    editor.sync_from_coordinator()
+    assert editor.form_state(sn).limit == 14
+    slots[sn].pop("slot-1")
+    editor.sync_from_coordinator()
+    assert editor.current_selection(sn) == "slot-2"
+
+
+async def test_late_schedule_save_preserves_edits_back_to_original_values(
+    hass, coordinator_factory, config_entry, caplog
+):
+    coord = coordinator_factory()
+    slots = _prepare_evse_schedule_coord(coord)
+    sn = RANDOM_SERIAL
+    async with _synced_editor(hass, coord, config_entry, slots) as (sync, editor):
+        editor.set_edit_time(sn, "start_time", dt_time(7))
+        editor.set_edit_day(sn, "mon", False)
+        editor.set_edit_limit(sn, 10)
+
+        async def patch(serial, slot_id, body):
+            assert body["startTime"] == "07:00"
+            editor.set_edit_time(sn, "start_time", dt_time(8))
+            editor.set_edit_day(sn, "mon", True)
+            with pytest.raises(ServiceValidationError) as err:
+                await EvseScheduleSaveButton(coord, config_entry, sn).async_press()
+            assert err.value.translation_key == "control_change_pending"
+            return {}
+
+        coord.client.patch_schedule.side_effect = patch
+        await EvseScheduleSaveButton(coord, config_entry, sn).async_press()
+        form = editor.form_state(sn)
+        assert form.start_time == "08:00"
+        assert form.days["mon"]
+        assert form.limit == 10
+        assert "changed the schedule during editing" not in caplog.text
+        # A matching save acknowledged the limit, so subsequent updates apply.
+        sync._slot_cache[sn]["slot-1"]["chargingLevelAmp"] = 12
+        editor.sync_from_coordinator()
+        assert form.limit == 12
+
+
+async def test_failed_save_preserves_slot_removed_during_submission(
+    coordinator_factory, config_entry, caplog
+):
+    coord = coordinator_factory()
+    slots = _prepare_evse_schedule_coord(coord)
+    sn = RANDOM_SERIAL
+    editor = _attach_editor_runtime(config_entry, coord)
+    editor.set_edit_limit(sn, 18)
+
+    async def reject_after_refresh(*args, **kwargs):
+        for end_time in ("10:00", "11:00"):
+            slots[sn]["slot-1"]["endTime"] = end_time
+            editor.sync_from_coordinator()
+            assert editor.form_state(sn).end_time == end_time
+        assert "changed the schedule during editing" in caplog.text
+        slots[sn].pop("slot-1")
+        editor.sync_from_coordinator()
+        return False
+
+    coord.schedule_sync.async_upsert_slot.side_effect = reject_after_refresh
+    button = EvseScheduleSaveButton(coord, config_entry, sn)
+    with pytest.raises(ServiceValidationError):
+        await button.async_press()
+    assert editor.current_selection(sn) == "slot-1"
+    assert editor.form_state(sn).limit == 18
+    assert editor.form_state(sn).end_time == "11:00"
+    with pytest.raises(ServiceValidationError):
+        await button.async_press()
+    coord.schedule_sync.async_upsert_slot.assert_awaited_once()
+
+
+async def test_missing_edited_slot_cannot_save_over_another_slot(
+    coordinator_factory, config_entry, caplog
+):
+    coord = coordinator_factory()
+    slots = _prepare_evse_schedule_coord(coord)
+    sn = RANDOM_SERIAL
+    editor = _attach_editor_runtime(config_entry, coord)
+    editor.set_edit_limit(sn, 18)
+    selected = slots[sn].pop("slot-1")
+    editor.sync_from_coordinator()
+    editor.sync_from_coordinator()
+    assert "edited schedule disappeared" in caplog.text
+    assert editor.current_selection(sn) == "slot-1"
+    with pytest.raises(ServiceValidationError):
+        await EvseScheduleSaveButton(coord, config_entry, sn).async_press()
+    coord.schedule_sync.async_upsert_slot.assert_not_awaited()
+    slots[sn]["slot-1"] = dict(selected, endTime="04:15")
+    editor.sync_from_coordinator()
+    assert editor.form_state(sn).end_time == "04:15"
+    assert editor.form_state(sn).limit == 18
+    assert editor.form_state(sn).missing_record is None
+
+
+@pytest.mark.parametrize("disabled", [False, "false", "0", "off"])
+async def test_evse_schedule_disabled_flag_and_draft_survive_refresh(
+    hass, coordinator_factory, config_entry, disabled, caplog
+):
+    coord = coordinator_factory()
+    _prepare_evse_schedule_coord(coord)
+    sn = RANDOM_SERIAL
+    async with _synced_editor(hass, coord, config_entry) as (sync, editor):
+        editor.set_edit_limit(sn, 12)
+        slots = _slot_cache()[sn]
+        other_slot, selected_slot = slots["slot-1"], slots["slot-2"]
+        selected_slot["enabled"] = disabled
+        coord.client.get_schedules.return_value = {"slots": [other_slot, selected_slot]}
+        await sync._sync_serial(sn)
+        assert editor.is_creating(sn)
+        assert editor.form_state(sn).limit == 12
+        assert editor.get_schedule(sn, "slot-2").enabled is False
+        editor.select_schedule(sn, "slot-2")
+        editor.set_edit_time(sn, "start_time", dt_time(10, 15))
+        coord.client.get_schedules.return_value = {
+            "slots": [dict(other_slot, chargingLevelAmp=8), selected_slot]
+        }
+        await sync._sync_serial(sn)
+        assert editor.form_state(sn).start_time == "10:15"
+        assert "changed the schedule during editing" not in caplog.text
+        coord.client.get_schedules.return_value = {
+            "slots": [other_slot, dict(selected_slot, endTime="12:00")]
+        }
+        await sync._sync_serial(sn)
+        await EvseScheduleSaveButton(coord, config_entry, sn).async_press()
+        _, slot_id, body = coord.client.patch_schedule.await_args.args
+        assert slot_id == "slot-2"
+        assert body["enabled"] is False
+        assert body["startTime"] == "10:15"
+        assert body["endTime"] == "12:00"
+        assert "changed the schedule during editing" in caplog.text
 
 
 def test_evse_schedule_editor_manager_auto_create_and_reset_paths() -> None:
@@ -790,3 +1006,40 @@ async def test_cached_reload_empty_schedule_read_notifies_controls(
         assert save.available
     finally:
         await coord.schedule_sync.async_stop()
+
+
+@pytest.mark.parametrize("response", [{}, {"data": {"id": "slot-1"}}])
+async def test_evse_create_cannot_select_an_unconfirmed_or_existing_slot(
+    hass, config_entry, coordinator_factory, response
+):
+    from homeassistant.exceptions import ServiceValidationError
+
+    coord = coordinator_factory()
+    slots = _prepare_evse_schedule_coord(coord)
+    sn = RANDOM_SERIAL
+    slots[sn] = {"slot-1": slots[sn]["slot-1"]}
+    async with _synced_editor(hass, coord, config_entry, slots) as (sync, editor):
+        editor.select_schedule(sn, NEW_SCHEDULE_OPTION)
+        editor.set_edit_day(sn, "mon", True)
+        editor.set_edit_time(sn, "start_time", dt_time(21))
+        editor.set_edit_limit(sn, 10)
+        old_slots = list(slots[sn].values())
+        coord.client.create_schedule.return_value = response
+        button = EvseScheduleSaveButton(coord, config_entry, sn)
+        if response:
+            with pytest.raises(ServiceValidationError):
+                await button.async_press()
+        else:
+            await button.async_press()
+        submitted = coord.client.create_schedule.await_args.args[1]
+        assert editor.is_creating(sn)
+        assert list(sync._slot_cache[sn].values()) == old_slots
+        coord.client.get_schedules.return_value = {"slots": old_slots}
+        await sync._sync_serial(sn)
+        assert editor.is_creating(sn)
+        assert editor.form_state(sn).limit == 10
+        coord.client.patch_schedule.assert_not_awaited()
+        if not response:
+            coord.client.get_schedules.return_value = {"slots": [*old_slots, submitted]}
+            await sync._sync_serial(sn)
+            assert editor.current_selection(sn) == submitted["id"]

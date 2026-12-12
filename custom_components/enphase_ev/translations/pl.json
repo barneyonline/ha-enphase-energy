@@ -115,8 +115,14 @@
     "auth_required": {
       "message": "Nie można rozpocząć ładowania, ponieważ {name} wymaga uwierzytelnienia za pomocą aplikacji Enphase lub RFID."
     },
-    "start_charging_rejected": {
-      "message": "Uruchomienie ładowania zostało odrzucone przez Enphase (HTTP {status})."
+    "charging_command_unconfirmed": {
+      "message": "Nie udało się potwierdzić polecenia ładowania. Przed ponowną próbą sprawdź stan ładowarki."
+    },
+    "charging_level_invalid": {
+      "message": "Wybierz całkowitą liczbę amperów z zakresu obsługiwanego przez ładowarkę."
+    },
+    "charging_level_managed": {
+      "message": "Ten tryb steruje prądem ładowania. Pomiń poziom ładowania lub przełącz na ładowanie ręczne."
     },
     "grid_control_unavailable": {
       "message": "Sterowanie siecią jest niedostępne dla tej instalacji."
@@ -346,6 +352,15 @@
     "battery_shutdown_level_range": {
       "message": "Poziom wyłączenia baterii musi mieścić się w przedziale od {minimum} do {maximum}."
     },
+    "selected_system_profile_unavailable": {
+      "message": "Wybrany profil systemu jest niedostępny."
+    },
+    "start_charging_rejected": {
+      "message": "Uruchomienie ładowania zostało odrzucone przez Enphase (HTTP {status})."
+    },
+    "stop_charging_rejected": {
+      "message": "Enphase odrzucił żądanie zatrzymania ładowania (HTTP {status})."
+    },
     "storm_alert_opt_out_unavailable": {
       "message": "Rezygnacja ze Storm Alert jest niedostępna."
     },
@@ -363,9 +378,6 @@
     },
     "storm_guard_update_unauthorized": {
       "message": "Nie udało się uwierzytelnić aktualizacji Storm Guard. Uwierzytelnij się ponownie i spróbuj jeszcze raz."
-    },
-    "selected_system_profile_unavailable": {
-      "message": "Wybrany profil systemu jest niedostępny."
     },
     "system_profile_update_forbidden": {
       "message": "Aktualizacja profilu systemu została odrzucona przez Enphase (HTTP 403 Forbidden)."

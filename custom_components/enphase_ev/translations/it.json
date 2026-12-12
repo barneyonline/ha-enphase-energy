@@ -115,8 +115,14 @@
     "auth_required": {
       "message": "Impossibile avviare la ricarica perché {name} richiede l'autenticazione tramite l'app Enphase o RFID."
     },
-    "start_charging_rejected": {
-      "message": "L'avvio della ricarica è stato rifiutato da Enphase (HTTP {status})."
+    "charging_command_unconfirmed": {
+      "message": "Impossibile confermare il comando di ricarica. Controlla lo stato della stazione di ricarica prima di riprovare."
+    },
+    "charging_level_invalid": {
+      "message": "Scegli un numero intero di ampere nell’intervallo supportato dal caricatore."
+    },
+    "charging_level_managed": {
+      "message": "Questa modalità controlla la corrente di ricarica. Ometti il livello di ricarica o passa alla ricarica manuale."
     },
     "grid_control_unavailable": {
       "message": "Il controllo della rete non è disponibile per questo sito."
@@ -346,6 +352,15 @@
     "battery_shutdown_level_range": {
       "message": "Il livello di arresto della batteria deve essere compreso tra {minimum} e {maximum}."
     },
+    "selected_system_profile_unavailable": {
+      "message": "Il profilo di sistema selezionato non è disponibile."
+    },
+    "start_charging_rejected": {
+      "message": "L'avvio della ricarica è stato rifiutato da Enphase (HTTP {status})."
+    },
+    "stop_charging_rejected": {
+      "message": "Enphase ha rifiutato la richiesta di interruzione della ricarica (HTTP {status})."
+    },
     "storm_alert_opt_out_unavailable": {
       "message": "La disattivazione di Storm Alert non è disponibile."
     },
@@ -363,9 +378,6 @@
     },
     "storm_guard_update_unauthorized": {
       "message": "Non è stato possibile autenticare l'aggiornamento di Storm Guard. Esegui nuovamente l'autenticazione e riprova."
-    },
-    "selected_system_profile_unavailable": {
-      "message": "Il profilo di sistema selezionato non è disponibile."
     },
     "system_profile_update_forbidden": {
       "message": "L'aggiornamento del profilo di sistema è stato rifiutato da Enphase (HTTP 403 Forbidden)."
