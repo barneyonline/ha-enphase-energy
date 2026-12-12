@@ -2812,9 +2812,8 @@ async def test_real_platform_setup_reload_and_unload(
         f"enphase_ev_site_{site}_system_profile",
     }
     assert identities.keys() - restored.keys() == unsupported
-    assert all(
-        restored[key] == identities[key] for key in identities.keys() - unsupported
-    )
+    for key in identities.keys() - unsupported:
+        assert restored[key] == identities[key], key
     assert float(hass.states.get(power.entity_id).state) == 1500
 
     before = calls["lifetime_energy"].await_count
@@ -3530,4 +3529,69 @@ async def test_storm_guard_stuck_profile_warning_through_repairs(
         assert unexpected == [], ", ".join(unexpected)
     finally:
         await client.close()
+        await hass.config_entries.async_unload(config_entry.entry_id)
+
+
+@pytest.mark.parametrize("metered", [True, False])
+async def test_battery_free_live_power_discovery_and_mqtt(
+    hass, config_entry, platform_cloud, monkeypatch, metered
+):
+    responses, _, unexpected = platform_cloud
+    # Unrestricted device selection also probes the HEMS inventory.
+    responses["hems_devices"] = {}
+    lifetime = responses["lifetime_energy"]
+    if metered:
+        lifetime.update({"import": [1000], "export": [0]})
+    else:
+        lifetime.pop("consumption")
+    hass.config_entries.async_update_entry(
+        config_entry,
+        data={
+            **config_entry.data,
+            CONF_INCLUDE_INVERTERS: False,
+            CONF_SERIALS: [],
+            CONF_SITE_ONLY: True,
+        },
+        options={**config_entry.options, OPT_MQTT_READINGS_ENABLED: True},
+    )
+
+    async def sample(client, _gateway, **kwargs):
+        # Proto3 omits zero watts in a present meter.
+        payload = (
+            b"\x1a\x06\x0a\x00\x1a\x00\x22\x00" if metered else b"\x1a\x02\x0a\x00"
+        )
+        return client._decode_live_status_frame(payload)
+
+    monkeypatch.setattr(EnphaseEVClient, "read_live_power_sample", sample)
+    assert await hass.config_entries.async_setup(config_entry.entry_id)
+    try:
+        await _finish_startup(hass, config_entry)
+        runtime = config_entry.runtime_data
+        registry = er.async_get(hass)
+        switch = registry.async_get_entity_id(
+            "switch", DOMAIN, f"{DOMAIN}_site_{runtime.coordinator.site_id}_live_power"
+        )
+        assert switch
+        assert runtime.live_status.sensors_ready
+        await asyncio.wait_for(runtime.live_status._sample_task, 5)
+        state = hass.states.get(switch)
+        assert state.state == "off"
+        readings = state.attributes["power_entities"]
+        assert set(readings) == (
+            {"solar_w", "home_w", "grid_w"} if metered else {"solar_w"}
+        )
+        for entity_id in readings.values():
+            assert hass.states.get(entity_id).attributes["source"] == "mqtt_sample"
+        # Settings can confirm a battery before inventory gains its device.
+        coord = runtime.coordinator
+        coord._battery_has_encharge = None
+        coord.async_set_updated_data(dict(coord.data))
+        assert runtime.live_status.sensors_ready
+        coord._battery_has_encharge = True
+        coord.async_set_updated_data(dict(coord.data))
+        assert not runtime.live_status.sensors_ready
+        assert runtime.live_status.snapshot is None
+        assert "battery_w" in coord.client.live_power_fields
+        assert not unexpected
+    finally:
         await hass.config_entries.async_unload(config_entry.entry_id)

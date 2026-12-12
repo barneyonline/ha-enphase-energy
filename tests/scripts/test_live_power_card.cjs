@@ -657,3 +657,37 @@ test("unnamed chargers without registry entries keep independent localized label
   assert.equal(plug.querySelector(".name").textContent, labels.binary_sensor.plugged_in.name);
   assert.equal(power.querySelector(".name").textContent, labels.sensor.power.name);
 });
+
+test("battery-free sites synchronize only the advertised channels", async () => {
+  const card = createCard();
+  card.setConfig({ entity: "switch.site" });
+  const states = siteStates("site", [900, 500, -400], "mqtt_sample");
+  const entities = states["switch.site"].attributes.power_entities;
+  delete entities.battery_w;
+  delete entities.battery_charge_pct;
+  delete states["sensor.site_battery_w"];
+  delete states["sensor.site_battery_charge_pct"];
+  const hass = makeHass(states);
+  await render(card, hass);
+  assert.equal(card.summary.hidden, true);
+  assert.equal(card.readings.battery_w.hidden, true);
+  assert.equal(card.routes.battery.hidden, true);
+  assert.equal(card.junction.dataset.loads, "home grid");
+  assert.equal(card.card.dataset.source, "mqtt_sample");
+  assert.deepEqual(displayedValues(card).slice(0, 3), ["900", "500", "-400"]);
+
+  states["sensor.site_solar_w"] = reading("site", "solar_w", 800, "mqtt_sample", "2026-12-04T00:01:00Z");
+  card.hass = hass;
+  assert.equal(displayedValues(card)[0], "900");
+  delete entities.home_w;
+  delete entities.grid_w;
+  card.hass = hass;
+  assert.equal(displayedValues(card)[0], "800");
+  assert.equal(card.readings.home_w.hidden, true);
+  assert.equal(card.readings.grid_w.hidden, true);
+  assert.equal(card.routes.solar.hidden, true);
+  card.hass = makeHass(liveSiteWatts([900, 500, -300, -100, 45]));
+  assert.equal(card.summary.hidden, false);
+  assert.equal(card.readings.battery_w.hidden, false);
+  assert.equal(card.readings.home_w.hidden, false);
+});

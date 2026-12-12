@@ -35,6 +35,7 @@ from custom_components.enphase_ev.api_models import (
 from custom_components.enphase_ev.const import DOMAIN, OPT_USE_15_MINUTE_POWER_AVERAGE
 from custom_components.enphase_ev.runtime_data import EnphaseRuntimeData
 from custom_components.enphase_ev.sensor import (
+    EnphaseBatteryModeSensor,
     EnphaseBatteryOverallChargeSensor,
     EnphaseGridModeSensor,
 )
@@ -103,6 +104,32 @@ def test_complete_frame_without_recognized_grid_relay(relay):
     assert isinstance(frame, LiveStatusFrame)
     assert frame.grid_relay is None
     assert frame.battery_charge_pct == 75
+
+
+@pytest.mark.parametrize(
+    ("mode", "generator", "expected_mode", "expected_generator"),
+    [
+        (b"\x20\x00", b"\x40\x06", "backup_only", "OPER_RELAY_GEN_OPEN"),
+        (b"\x20\x01", b"\x40\x07", "self-consumption", "OPER_RELAY_GEN_CLOSED"),
+        (b"\x20\x02", b"\x40\x08", "cost_savings", "OPER_RELAY_GEN_STARTUP"),
+        (b"", b"\x40\x09", None, "OPER_RELAY_GEN_SYNC_READY"),
+        (b"\x20" + _varint(-1), b"\x40\x0a", None, "OPER_RELAY_GEN_AC_STABLE"),
+        (b"\x20\x03", b"\x40\x0b", None, "OPER_RELAY_GEN_AC_UNSTABLE"),
+        (b"\x20\x01\x20\x02", b"\x40\x02", None, None),
+        (_group(4, b""), _group(8, b""), None, None),
+        (b"", b"", None, None),
+    ],
+)
+def test_optional_gateway_mode_and_generator_relay(
+    mode, generator, expected_mode, expected_generator
+):
+    frame = make_client()._decode_live_status_frame(
+        _group(3, _meters() + generator) + mode
+    )
+    assert isinstance(frame, LiveStatusFrame)
+    assert frame.grid_relay == "OPER_RELAY_CLOSED"
+    assert frame.as_dict()["gateway_battery_mode"] == expected_mode
+    assert frame.as_dict()["generator_relay_status"] == expected_generator
 
 
 def test_complete_frame_with_implicit_proto3_zeros():
@@ -995,6 +1022,42 @@ async def test_grid_relay_coverage_waits_for_a_shared_sample(
         await trial.async_stop_sampling()
 
 
+async def test_diagnostic_display_keeps_scheduled_modes_out_of_trial(
+    hass, trial_listeners
+):
+    trial, _, _ = trial_listeners
+    frame = replace(
+        _frame(), grid_relay="OPER_RELAY_OPEN", gateway_battery_mode="cost_savings"
+    )
+    trial.start_sampling(
+        hass,
+        lambda: RANDOM_SERIAL,
+        AsyncMock(return_value=frame),
+        interval=timedelta(seconds=60),
+    )
+    seen = []
+    trial.subscribe_modes(lambda: seen.append(trial.mode_snapshot))
+
+    async def capture(_serial, receive, _ended):
+        receive(replace(frame, grid_relay="OPER_RELAY_CLOSED"))
+        assert trial.source == "live_status"
+        assert trial.grid_mode_snapshot is None
+        assert seen[-1] is None
+        trial._clear_site_sample()
+        assert trial.mode_snapshot is None
+
+    try:
+        await trial._sample_task
+        assert seen == [frame]
+        trial.start(hass, capture, RANDOM_SERIAL, display=True)
+        await trial._task
+        assert seen == [frame, None, None]
+        assert trial.source == "polling"
+    finally:
+        await trial.async_stop()
+        await trial.async_stop_sampling()
+
+
 async def test_grid_readback_replaces_only_an_older_shared_relay(hass, trial_listeners):
     trial, _, _ = trial_listeners
     sample = replace(_frame(), grid_relay="OPER_RELAY_OPEN")
@@ -1305,6 +1368,18 @@ async def test_failed_unload_republishes_the_charger_fallback(hass, trial_listen
         await trial.async_stop_sampling()
 
 
+@pytest.mark.parametrize("seconds", [None, 30, 60, 300])
+async def test_site_sample_uses_current_polling_interval(coordinator_factory, seconds):
+    coord = coordinator_factory()
+    runtime = EnphaseRuntimeData(coord)
+    coord.client.read_live_power_sample = AsyncMock(return_value=None)
+    coord.update_interval = timedelta(seconds=seconds) if seconds else None
+    await runtime.read_live_power_sample("gateway", Mock())
+    coord.client.read_live_power_sample.assert_awaited_once_with(
+        "gateway", interval_s=seconds or 0.0
+    )
+
+
 @pytest.mark.parametrize(
     ("emea", "battery_country", "site_country", "request_meter"),
     [
@@ -1340,7 +1415,9 @@ async def test_entry_samples_charger_only_when_status_reports_active_charging(
     publish = Mock()
 
     assert await runtime.read_live_power_sample(gateway, publish) is site
-    coord.client.read_live_power_sample.assert_awaited_once_with(gateway)
+    coord.client.read_live_power_sample.assert_awaited_once_with(
+        gateway, interval_s=coord.update_interval.total_seconds()
+    )
     coord.client.read_live_power_with_chargers.assert_not_awaited()
 
     coord.data[RANDOM_SERIAL]["actual_charging"] = True
@@ -1422,7 +1499,9 @@ async def test_charger_mqtt_uses_explicit_status_flags(
         coord.client.read_live_power_sample.assert_not_awaited()
     else:
         assert await runtime.read_live_power_sample(gateway, publish) is site
-        coord.client.read_live_power_sample.assert_awaited_once_with(gateway)
+        coord.client.read_live_power_sample.assert_awaited_once_with(
+            gateway, interval_s=coord.update_interval.total_seconds()
+        )
         coord.client.read_live_power_with_chargers.assert_not_awaited()
 
     assert runtime.start_live_power(hass)
@@ -1469,6 +1548,103 @@ async def test_gateway_change_discards_an_in_flight_charger_sample(
         writes.assert_not_called()
     finally:
         await trial.async_stop_sampling()
+
+
+async def test_shared_mode_attributes_expire_without_changing_controls(
+    hass, config_entry, coordinator_factory, trial_listeners
+):
+    trial, _, _ = trial_listeners
+    coord = coordinator_factory()
+    coord.config_entry = config_entry
+    config_entry.runtime_data = EnphaseRuntimeData(coord)
+    config_entry.runtime_data.live_status = trial
+    coord._battery_grid_mode = "ImportExport"
+    coord.battery_runtime.parse_grid_mode_status_payload(
+        {"meters": {"gridRelay": "OPER_RELAY_CLOSED"}}
+    )
+    battery = EnphaseBatteryModeSensor(coord)
+    grid = EnphaseGridModeSensor(coord)
+    platform = EntityPlatform(
+        hass=hass,
+        logger=logging.getLogger(__name__),
+        domain="sensor",
+        platform_name=DOMAIN,
+        platform=None,
+        scan_interval=timedelta(seconds=30),
+        entity_namespace=None,
+    )
+    platform.config_entry = config_entry
+    frame = replace(
+        _frame(),
+        gateway_battery_mode="cost_savings",
+        generator_relay_status="OPER_RELAY_GEN_OPEN",
+    )
+
+    async def stream(_serial, receive, _ended, _deadline):
+        receive(
+            replace(
+                frame, gateway_battery_mode="backup_only", generator_relay_status=None
+            )
+        )
+        await asyncio.Event().wait()
+
+    try:
+        await platform.async_add_entities([battery, grid])
+        trial.start_sampling(
+            hass,
+            lambda: RANDOM_SERIAL,
+            AsyncMock(return_value=frame),
+            interval=timedelta(seconds=60),
+        )
+        assert await trial.async_wait_for_sample()
+        battery_state = hass.states.get(battery.entity_id)
+        grid_state = hass.states.get(grid.entity_id)
+        assert battery_state.state == "Import and Export"
+        assert battery_state.attributes["gateway_battery_mode"] == "cost_savings"
+        assert grid_state.state == "on_grid"
+        assert grid_state.attributes["source"] == "livestream_grid_relay"
+        assert grid_state.attributes["generator_relay_status"] == "OPER_RELAY_GEN_OPEN"
+        timestamp = frame.received_at.isoformat()
+        assert (
+            battery_state.attributes["gateway_battery_mode_received_at_utc"]
+            == timestamp
+        )
+        assert grid_state.attributes["generator_relay_received_at_utc"] == timestamp
+        for entity, value_key, time_key in (
+            (battery, "gateway_battery_mode", "gateway_battery_mode_received_at_utc"),
+            (grid, "generator_relay_status", "generator_relay_received_at_utc"),
+        ):
+            assert time_key in entity._unrecorded_attributes
+            assert value_key not in entity._unrecorded_attributes
+        assert "live_status_received_at_utc" not in grid_state.attributes
+        assert not trial.covers_grid_mode_read
+        coord._battery_grid_mode = None
+        assert trial.start_live_power(hass, stream, RANDOM_SERIAL)
+        await hass.async_block_till_done()
+        assert hass.states.get(battery.entity_id).state == "unknown"
+        assert (
+            hass.states.get(battery.entity_id).attributes["gateway_battery_mode"]
+            == "backup_only"
+        )
+        assert (
+            "generator_relay_status" not in hass.states.get(grid.entity_id).attributes
+        )
+        await trial.async_stop()
+        assert (
+            hass.states.get(battery.entity_id).attributes["gateway_battery_mode"]
+            == "cost_savings"
+        )
+        await trial.async_stop_sampling()
+        assert (
+            "gateway_battery_mode" not in hass.states.get(battery.entity_id).attributes
+        )
+        assert (
+            "generator_relay_status" not in hass.states.get(grid.entity_id).attributes
+        )
+    finally:
+        await trial.async_stop()
+        await trial.async_stop_sampling()
+        await platform.async_reset()
 
 
 async def test_grid_mode_uses_dedicated_reading_without_live_status_runtime(
@@ -2320,3 +2496,77 @@ async def test_legacy_polling_restore_accepts_custom_source_attribute(
 
     assert sensor._last_flow_kwh == {"grid_import": 5.0}
     assert sensor._last_sample_ts == timestamp
+
+
+def test_live_status_meter_requirements_allow_nonbattery_frames_only_when_discovered():
+    client = make_client()
+    solar = _group(1, b"\x08" + _varint(1200_000))
+    meters = (
+        solar
+        + _group(3, b"\x08" + _varint(-200_000))
+        + _group(4, b"\x08" + _varint(1000_000))
+    )
+    assert isinstance(
+        client._decode_live_status_frame(_group(3, meters)), LiveStatusFrameRejection
+    )
+    client.live_power_fields = frozenset({"solar_w", "home_w", "grid_w"})
+    frame = client._decode_live_status_frame(_group(3, meters))
+    assert isinstance(frame, LiveStatusFrame)
+    assert (frame.solar_w, frame.home_w, frame.grid_w) == (1200, 1000, -200)
+    assert frame.battery_w is frame.battery_charge_pct is None
+    assert isinstance(
+        client._decode_live_status_frame(_group(3, solar)), LiveStatusFrameRejection
+    )
+    client.live_power_fields = frozenset({"solar_w"})
+    frame = client._decode_live_status_frame(_group(3, solar + b"\x30\xff\x01"))
+    assert isinstance(frame, LiveStatusFrame)
+    assert frame.solar_w == 1200
+    assert (
+        frame.home_w
+        is frame.grid_w
+        is frame.battery_w
+        is frame.battery_charge_pct
+        is None
+    )
+    assert isinstance(
+        client._decode_live_status_frame(_group(3, b"")), LiveStatusFrameRejection
+    )
+
+
+async def test_live_power_rechecks_requirements_after_inventory_change(hass):
+    trial = live_status.LiveStatusRuntime()
+    trial.subscribe(
+        "battery_overall_charge",
+        Mock(),
+        lambda: None,
+        entity_id=lambda: "sensor.charge",
+    )
+    trial.configure_fields(frozenset({"solar_w"}))
+    assert "battery_charge_pct" not in trial.sensor_entity_ids
+    trial.subscribe("current_production_power", Mock(), lambda: None)
+    assert trial.sensors_ready
+
+    async def capture(_serial, receive, _ended):
+        receive(LiveStatusFrame(800, None, None, None, None, dt_util.utcnow()))
+
+    trial.start(hass, capture, RANDOM_SERIAL, display=False)
+    await trial._task
+    assert not trial.has_capture_evidence(RANDOM_SERIAL)
+    assert trial.report()["complete_frames"] == 1
+
+    started = asyncio.Event()
+
+    async def stream(_serial, receive, _ended, _deadline):
+        receive(LiveStatusFrame(800, None, None, None, None, dt_util.utcnow()))
+        started.set()
+        await asyncio.Event().wait()
+
+    assert trial.start_live_power(hass, stream, RANDOM_SERIAL)
+    await asyncio.wait_for(started.wait(), 2)
+    assert trial.snapshot.solar_w == 800
+    assert trial.frame_for("battery_overall_charge") is None
+    trial.configure_fields(frozenset(live_status.LIVE_STATUS_FIELDS.values()))
+    assert not trial.live_power_active
+    assert not trial.sensors_ready
+    assert trial.snapshot is None
+    await trial.async_stop()

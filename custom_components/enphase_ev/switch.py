@@ -308,10 +308,11 @@ async def async_setup_entry(
         inventory_ready = bool(getattr(coord, "_devices_inventory_ready", False))
         site_entities: list[SwitchEntity] = []
         retain_site_entity_keys = _retained_site_switch_keys(coord, entry)
+        # Wait for gateway discovery so the switch has a stable device on first setup.
         if (
             "live_power" not in site_entity_keys
-            and coord.battery_has_encharge is True
             and _type_available(coord, "envoy")
+            and _type_device_info(coord, "envoy") is not None
         ):
             site_entities.append(LivePowerSwitch(runtime))
             site_entity_keys.add("live_power")

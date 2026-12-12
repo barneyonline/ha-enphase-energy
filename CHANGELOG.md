@@ -4,6 +4,11 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+### 🔧 Improvements
+
+- Support Live Power and scheduled MQTT readings on IQ Gateway sites without batteries, including solar-only sites. The dashboard card follows the available meters.
+- Reuse eligible site-only MQTT connections between scheduled readings. Show the gateway battery mode and generator relay status on the existing Battery Mode and Grid Mode sensors when Enphase reports them.
+
 ## v5.8.0b2 - 2026-12-12
 
 ### 🔧 Improvements

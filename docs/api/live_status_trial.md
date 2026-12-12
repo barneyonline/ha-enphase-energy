@@ -1,7 +1,9 @@
 # Live Power and Live Status diagnostics
 
 The **Live Power** switch starts a read-only site stream. One complete frame
-supplies the five existing power and charge sensors. The switch shows when the
+supplies the available power and charge sensors. Sites without batteries
+require production and any discovered consumption and grid channels.
+Battery sites still require all five sensors. The switch shows when the
 session is running and provides its expiry to the dashboard card. A session
 honors the authorizer duration and expires after at most 15 minutes. An
 authorizer without a valid duration is limited to 60 seconds. The live overlay
@@ -10,15 +12,27 @@ the first complete frame. The switch cancels a connection that hasn't delivered
 a complete frame within 25 seconds.
 
 **Enable MQTT Readings** is off by default. When enabled, the integration
-requests one session at the active fast or slow polling interval. It collects
-a complete site frame and allows time for readings from active
+requests one fresh sample at the active fast or slow polling interval.
+For site-only sampling, a subscription can stay open until the earlier of
+the Enphase deadline and 15 minutes if the next poll and its 15-second read timeout fit. The integration
+ignores intervening publishes and waits for a fresh frame at each poll.
+A dedicated grid read, Live Power or a combined charger read takes priority.
+A combined read collects a complete site frame and allows time for readings from active
 chargers on the same connection. Changes to the active interval also reschedule
-the next MQTT read. The last sample can supply the five sensors between live
+the next MQTT read. The last sample can supply the site sensors between live
 sessions for up to two polling intervals. The sensors fall back to cloud
 readings after that. Home Assistant reports the source and frame receipt time.
 The integration skips a scheduled connection during a live session or grid
 readback and honors longer HTTP retry delays. A usable MQTT frame also defers
 the cloud current-power request used for endpoint diagnostics.
+
+The Battery Mode sensor can include `gateway_battery_mode` (`backup_only`,
+`self-consumption` or `cost_savings`). The gateway mode does not identify AI
+Optimisation. Grid Mode can include `generator_relay_status` independently of
+the grid relay. Each optional attribute has its own `_received_at_utc`
+timestamp and disappears when missing, unrecognised or expired. Diagnostic
+display temporarily hides these attributes and the shared grid relay so
+trial data cannot be mistaken for an operational reading.
 
 The dashboard card shows PowerMatch and the active and total battery
 microinverter counts when the gateway includes supported PowerMatch data. The
@@ -60,6 +74,11 @@ same readings as the dashboard.
 
 ## Diagnostic capture
 
+Battery-free sites can capture the available meter groups. The diagnostic
+display trial still requires evidence of battery charging and grid import
+on the same gateway. Use the Live Power switch for normal streaming on
+battery-free sites. The procedure below covers the battery pilot.
+
 The `enphase_ev.live_status_trial` action compares a single Enphase Live Status
 frame with the existing estimates during a household load change. It uses a
 separate capture of up to 60 seconds. Use capture mode to inspect the mappings
@@ -82,4 +101,4 @@ Run the action in `stop` mode to clear the diagnostic display immediately. The e
 
 Grid Mode readback takes priority and ends an active trial before opening its own subscription. A trial requested during a readback can be retried when the readback finishes.
 
-The [Live Status field mapping](api_spec.md#292a-site-live-status-mqtt-authorizer) describes the capture evidence and unresolved mappings. A complete reading requires all four meter messages. Within a complete reading, omitted power and charge scalars use their documented protobuf zero defaults.
+The [Live Status field mapping](api_spec.md#292a-site-live-status-mqtt-authorizer) describes the capture evidence and unresolved mappings. A complete reading requires all discovered meter messages on battery-free sites and all four meter messages on battery sites. Within a complete reading, omitted power and charge scalars use their documented protobuf zero defaults.

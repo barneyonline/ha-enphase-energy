@@ -1391,11 +1391,11 @@ Field mappings from the published schemas and web-app captures:
 | Grid status | root `field3.field5` | enum | `1` open, `2` closed, `3` off-grid with AC present, `4` off-grid ready for resync, `5` waiting to initialize on-grid |
 | PowerMatch enabled | root `field9.field1` | Boolean | The frontend gates visibility on `field9.field4` (`isSupported`). |
 | Battery microinverters | root `field9.field3` and `field9.field2` | active and total counts | The frontend displays `runningPCUCount` out of `totalPCUCount` from the same message. |
-| Generator relay | root `field3.field8` | enum | Uses generator relay enum values beginning at `6` |
+| Generator relay | root `field3.field8` | enum | Grid Mode exposes `generator_relay_status` for values 6–11 (open, closed, startup, sync ready, AC stable, AC unstable). |
 | Battery reserve/limit hint | root `field3.field11.field1`, `field3.field11.field2` | integer / scaled integer | Observed values aligned with charge percentage and a `9900`-style value, likely a percent scaled by 100; exact semantics unconfirmed. |
 
 Implementation notes:
-- Keep on-demand sessions bounded. Scheduled reads close after the first complete site frame when no charger is being sampled. When a charger is active, the same bounded read also allows time for charger MQTT data. Schedule reads at the integration's active polling interval, yield to grid readback, and honor Enphase retry delays.
+- Keep on-demand sessions bounded. Scheduled site-only reads can reuse the subscription within the advertised duration, capped at 15 minutes. Each tick requests a fresh frame. When a charger is active, the same bounded read also allows time for charger MQTT data. Schedule reads at the integration's active polling interval, yield to grid readback, and honor Enphase retry delays.
 - During on-demand Live Power and scheduled MQTT readings, the Grid Mode sensor uses the relay enum from the same frame as the power and charge sensors when available. When a scheduled frame has no usable relay, the integration uses dedicated relay readback. Routine relay reads wait during an on-demand session to avoid interrupting the active subscription. Grid commands still take priority and use dedicated readback for confirmation.
 - Do not log raw authorizer payloads, MQTT usernames, cookies, JWTs, exact topic IDs, site IDs, serial numbers, email addresses, or binary frames from real accounts.
 - Keep captures bounded and disconnect explicitly even when the server advertises a 15-minute duration.
