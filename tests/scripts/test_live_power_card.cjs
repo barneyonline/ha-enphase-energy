@@ -5,7 +5,8 @@ const { test } = require("node:test");
 const { runInNewContext } = require("node:vm");
 
 const component = path.join(__dirname, "../../custom_components/enphase_ev");
-const cardScript = readFileSync(path.join(component, "frontend/live-power-card.js"), "utf8");
+const cardPath = path.join(component, "frontend/live-power-card.js");
+const cardScript = readFileSync(cardPath, "utf8");
 const translationPath = path.join(component, "translations");
 const fields = ["solar_w", "home_w", "grid_w", "battery_w", "battery_charge_pct"];
 const stamp = "2026-12-04T00:00:00+00:00";
@@ -15,6 +16,7 @@ class TestElement {
     this.nodes = new Map();
     this.attributes = new Map();
     this.dataset = {};
+    this.children = [];
     this.textContent = "";
   }
 
@@ -39,26 +41,30 @@ class TestElement {
   }
 
   append(...nodes) {
+    for (const node of nodes) node.parent = this;
     this.children.push(...nodes);
   }
 
-  replaceChildren(...nodes) {
-    this.children = nodes;
+  get lastElementChild() {
+    return this.children.at(-1);
+  }
+
+  remove() {
+    this.parent.children = this.parent.children.filter((child) => child !== this);
   }
 }
 
-function createCard() {
+function createCard(window = {}) {
   const registry = new Map();
-  const window = {};
   runInNewContext(cardScript, {
     HTMLElement: TestElement,
     customElements: {
       get: (name) => registry.get(name),
       define: (name, Card) => registry.set(name, Card),
     },
-    document: { createElement: () => Object.assign(new TestElement(), { children: [] }) },
+    document: { createElement: () => new TestElement() },
     window,
-  });
+  }, { filename: cardPath });
   return new (registry.get(window.customCards[0].type))();
 }
 
@@ -75,7 +81,7 @@ function makeHass(states, options = {}) {
     locale: { language },
     states,
     requests,
-    formatEntityState: (state, override) => override ?? state.state,
+    formatEntityState: (state) => state.state,
     localize: () => "",
     callService: options.callService,
     async loadBackendTranslation(category, integrations) {
@@ -83,7 +89,7 @@ function makeHass(states, options = {}) {
       return (key, values = {}) => {
         const parts = key.split(".").slice(2);
         const text = parts.reduce((node, part) => node?.[part], catalog);
-        return text?.replace(/\{(\w+)\}/g, (_match, name) => values[name]) ?? "";
+        return text.replace(/\{(\w+)\}/g, (_match, name) => values[name]);
       };
     },
   };
@@ -119,14 +125,107 @@ function siteStates(site, values, source = "polling", on = false) {
   };
 }
 
+function liveSiteWatts(values) {
+  const states = siteStates("site", values, "live_status", true);
+  for (const field of fields.slice(0, 4)) {
+    states[`sensor.site_${field}`].attributes.unit_of_measurement = "W";
+  }
+  return states;
+}
+
 function displayedValues(card) {
-  return Array.from(card.readings, (node) => node.querySelector(".value").textContent);
+  return fields.map((key) => card.readings[key].querySelector(".value").textContent);
 }
 
 async function render(card, hass) {
   card.hass = hass;
   await card.translationRequest;
 }
+
+test("dashboard editor uses automatic height and only preselects an unambiguous site", () => {
+  const card = createCard();
+  const Card = card.constructor;
+  const form = Card.getConfigForm();
+  assert.equal(form.schema[0].selector.entity.filter[0].integration, "enphase_ev");
+  assert.equal(form.computeLabel(null), undefined);
+  assert.equal(form.computeLabel(null, (key) => key), "component.enphase_ev.entity.switch.live_power.name");
+  const one = siteStates("one", [1, 2, 3, 4, 5]);
+  const two = siteStates("two", [5, 4, 3, 2, 1]);
+  assert.equal(Card.getStubConfig({ states: one }).entity, "switch.one");
+  assert.equal(Card.getStubConfig({ states: { ...one, ...two } }).entity, undefined);
+  assert.equal(card.getGridOptions().rows, "auto");
+  assert.equal(card.getCardSize(), 12);
+});
+
+test("the session countdown stops updating when the card disconnects", async () => {
+  let tick;
+  const card = createCard({
+    setInterval(callback, delay) {
+      assert.equal(delay, 1000);
+      tick = callback;
+      return 42;
+    },
+    clearInterval(id) {
+      assert.equal(id, 42);
+      tick = undefined;
+    },
+  });
+  card.setConfig({ entity: "switch.site" });
+  const states = liveSiteWatts([10, 20, 0, 10, 30]);
+  states["switch.site"].attributes.session_ends_at = new Date(Date.now() + 60000).toISOString();
+  await render(card, makeHass(states));
+  card.connectedCallback();
+  assert.equal(card.countdown.hidden, false);
+  card.endsAt = Date.now() - 1000;
+  tick();
+  assert.equal(card.countdown.hidden, true);
+  card.disconnectedCallback();
+  assert.equal(tick, undefined);
+});
+
+test("missing polling sensors and translations leave an unavailable switch inert", async () => {
+  const card = createCard();
+  card.setConfig({ entity: "switch.site" });
+  const states = siteStates("site", [1, 2, 3, 4, 5]);
+  delete states["switch.site"].attributes.source;
+  delete states["sensor.site_grid_w"];
+  delete states["sensor.site_battery_charge_pct"];
+  states["switch.site"].state = "unavailable";
+  const hass = makeHass(states);
+  card.hass = { ...hass, localize: () => undefined, connection: { connected: false } };
+  assert.equal(card.button.title, "");
+  assert.equal(card.button.textContent, "");
+  await render(card, { ...hass, language: undefined });
+  assert.equal(card.status.textContent, "Live Power unavailable");
+  assert.deepEqual(displayedValues(card), ["1", "2", "—", "4", "—"]);
+  assert.equal(card.routes.grid.hidden, true);
+  assert.equal(card.button.disabled, true);
+  await card.button.click();
+  assert.equal(card.feedback.hidden, true);
+});
+
+test("late translation responses cannot overwrite a newer language or trigger another load", async () => {
+  const card = createCard();
+  card.setConfig({ entity: "switch.site" });
+  const states = liveSiteWatts([500, 500, 0, 0, 50]);
+  for (const failed of [false, true]) {
+    let finish;
+    const stale = new Promise((resolve, reject) => { finish = failed ? reject : resolve; });
+    card.hass = { ...makeHass(states), loadBackendTranslation: () => stale };
+    const prior = card.translationRequest;
+    await render(card, makeHass(states, { language: "de" }));
+    const current = card.translationRequest;
+    if (failed) {
+      finish(new Error("Interrupted"));
+      await assert.rejects(prior, /Interrupted/);
+    } else {
+      finish(String);
+      await prior;
+    }
+    assert.equal(card.translationRequest, current);
+    assert.equal(card.heading.textContent, "Enphase Live-Leistung");
+  }
+});
 
 test("retries translations after the Home Assistant connection recovers", async () => {
   const card = createCard();
@@ -142,7 +241,7 @@ test("retries translations after the Home Assistant connection recovers", async 
   assert.deepEqual(hass.requests, []);
   await render(card, { ...hass, connection: { connected: true } });
   assert.equal(card.button.disabled, false);
-  assert.equal(card.button.textContent, "Start Live Power");
+  assert.equal(card.button.textContent, "Start");
 });
 
 test("only renders complete frames as the source changes", async () => {
@@ -157,7 +256,7 @@ test("only renders complete frames as the source changes", async () => {
   assert.equal(card.heading.textContent, "Enphase Live-Leistung");
   assert.equal(card.status.textContent, "Regelmäßige Abfrage");
   assert.equal(
-    card.readings[0].querySelector(".label").textContent,
+    card.readings.solar_w.querySelector(".label").textContent,
     catalogFor("de").entity.sensor.current_production_power.name,
   );
   assert.deepEqual(displayedValues(card), ["1", "2", "3", "4", "5"]);
@@ -168,10 +267,11 @@ test("only renders complete frames as the source changes", async () => {
   assert.equal(card.card.dataset.source, "polling");
   card.hass = { ...hass, states: live };
   assert.deepEqual(displayedValues(card), ["10", "20", "-30", "-40", "50"]);
+  assert.equal(card.readings.battery_charge_pct.querySelector("ha-icon").attributes.get("icon"), "mdi:battery-50");
   assert.equal(card.card.dataset.source, "live_status");
   assert.equal(card.status.textContent, "In Echtzeit");
-  assert.equal(card.readings[2].querySelector(".direction").textContent, "Speist ins Netz ein");
-  assert.equal(card.readings[3].querySelector(".direction").textContent, "Lädt");
+  assert.equal(card.readings.grid_w.querySelector(".direction").textContent, "Speist ins Netz ein");
+  assert.equal(card.readings.battery_w.querySelector(".direction").textContent, "Lädt");
   assert.match(card.sampleTime.textContent, /^Aktualisiert um /);
 
   card.hass = { ...hass, states: { ...sampled, "sensor.site_home_w": live["sensor.site_home_w"] } };
@@ -187,6 +287,77 @@ test("only renders complete frames as the source changes", async () => {
   assert.equal(card.card.dataset.source, "polling");
   assert.equal(card.footer.hidden, true);
   assert.deepEqual(displayedValues(card), ["1", "2", "3", "4", "5"]);
+});
+
+test("direction changes keep both localized labels available for stable row sizing", async () => {
+  const card = createCard();
+  card.setConfig({ entity: "switch.site" });
+  const hass = makeHass(siteStates("site", [10, 20, 0, 0, 50]), { language: "de" });
+  await render(card, hass);
+  const grid = card.readings.grid_w;
+  const battery = card.readings.battery_w;
+  assert.equal(grid.querySelector(".direction").textContent, "Inaktiv");
+  assert.equal(grid.querySelector(".reserve-positive").textContent, "Bezieht Strom aus dem Netz");
+  assert.equal(grid.querySelector(".reserve-negative").textContent, "Speist ins Netz ein");
+  assert.equal(battery.querySelector(".reserve-positive").textContent, "Entlädt");
+  assert.equal(battery.querySelector(".reserve-negative").textContent, "Lädt");
+  card.hass = { ...hass, states: siteStates("site", [10, 20, 4, 6, 50]) };
+  assert.equal(grid.querySelector(".direction").textContent, "Bezieht Strom aus dem Netz");
+  assert.equal(battery.querySelector(".direction").textContent, "Entlädt");
+  card.hass = hass;
+  assert.equal(battery.querySelector(".direction").textContent, "Inaktiv");
+});
+
+test("late Grid Mode keeps its place without showing a value from another frame", async () => {
+  const card = createCard();
+  card.setConfig({ entity: "switch.site" });
+  const live = siteStates("site", [10, 20, 0, -40, 50], "live_status", true);
+  const grid = "sensor.site_grid_mode";
+  live["switch.site"].attributes.context_entities = { grid_mode: grid };
+  live[grid] = reading("site", "grid_mode", "on_grid", "live_status", stamp);
+  const hass = makeHass(live);
+  const gridLabels = catalogFor("en").entity.sensor.grid_mode.state;
+  hass.formatEntityState = (state) => gridLabels[state.state] ?? state.state;
+  await render(card, hass);
+  const mode = card.mode.querySelector(".current");
+  const icon = card.mode.querySelector("ha-icon").attributes;
+  assert.equal(mode.textContent, "On Grid");
+  assert.equal(icon.get("icon"), "mdi:check-circle-outline");
+
+  // Dedicated relay readings have no shared frame timestamp.
+  const relay = reading("site", "grid_mode", "off_grid", "polling");
+  card.hass = { ...hass, states: { ...live, [grid]: relay } };
+  assert.equal(mode.textContent, "Off Grid");
+  assert.equal(icon.get("icon"), "mdi:transmission-tower-off");
+
+  const next = "2026-12-04T00:00:05Z";
+  const states = { ...live };
+  for (const field of fields) {
+    const id = `sensor.site_${field}`;
+    states[id] = reading("site", field, live[id].state, "live_status", next);
+  }
+  card.hass = { ...hass, states };
+  assert.equal(card.sampleTime.dateTime, next);
+  assert.equal(card.mode.hidden, false);
+  assert.equal(mode.textContent, "—");
+  assert.equal(icon.get("icon"), "mdi:clock-outline");
+  const updated = reading("site", "grid_mode", "off_grid", "live_status", next);
+  card.hass = { ...hass, states: { ...states, [grid]: updated } };
+  assert.equal(mode.textContent, "Off Grid");
+  assert.equal(icon.get("icon"), "mdi:transmission-tower-off");
+});
+
+test("the charge icon only represents percentages in range", async () => {
+  const card = createCard();
+  card.setConfig({ entity: "switch.site" });
+  for (const [level, expected] of [
+    [0, "battery-outline"], ["unknown", "battery-outline"], [100, "battery"],
+    ["unavailable", "battery-outline"], [-1, "battery-outline"], [101, "battery-outline"],
+    [10, "battery-10"], [54.5, "battery-50"], [99, "battery-90"],
+  ]) {
+    await render(card, makeHass(siteStates("site", [1, 2, 3, 4, level])));
+    assert.equal(card.readings.battery_charge_pct.querySelector("ha-icon").attributes.get("icon"), "mdi:" + expected);
+  }
 });
 
 test("charger power updates independently of the shared site frame", async () => {
@@ -209,10 +380,13 @@ test("charger power updates independently of the shared site frame", async () =>
   const hass = makeHass({ ...live, [charger]: chargePower("7080.29", "2026-12-04T00:00:10Z") });
   await render(card, hass);
   assert.deepEqual(displayedValues(card), ["10", "20", "-30", "-40", "50"]);
-  assert.equal(card.details.hidden, false);
-  assert.equal(card.details.children[0].children[1].textContent, "On Grid");
-  assert.equal(card.details.children[1].children[0].textContent, "IQ EV Charger Power");
-  assert.equal(card.details.children[1].children[1].textContent, "7080.29");
+  assert.equal(card.chargers.hidden, false);
+  assert.equal(card.mode.querySelector(".current").textContent, "On Grid");
+  const [chargerRow] = card.chargers.children;
+  assert.equal(chargerRow.querySelector(".name").textContent, "IQ EV Charger Power");
+  const power = chargerRow.querySelector(".power");
+  assert.equal(power.querySelector(".value").textContent, "7.1");
+  assert.equal(power.title, "7080.29");
 
   const nextStamp = "2026-12-04T00:00:20Z";
   const mixed = {
@@ -223,11 +397,12 @@ test("charger power updates independently of the shared site frame", async () =>
   card.hass = { ...hass, states: { ...mixed, [charger]: chargePower("7057.18", nextStamp) } };
   assert.deepEqual(displayedValues(card), ["10", "20", "-30", "-40", "50"]);
   assert.equal(card.sampleTime.dateTime, stamp);
-  assert.equal(card.details.children[0].children[1].textContent, "On Grid");
-  assert.equal(card.details.children[1].children[1].textContent, "7057.18");
+  assert.equal(card.mode.querySelector(".current").textContent, "On Grid");
+  assert.equal(power.title, "7057.18");
+  assert.ok(card.chargers.children[0] === chargerRow);
   card.hass = { ...hass, states: { ...mixed, [charger]: chargePower("unavailable", nextStamp) } };
-  assert.equal(card.details.children.length, 1);
-  assert.equal(card.details.children[0].children[1].textContent, "On Grid");
+  assert.equal(card.chargers.children.length, 0);
+  assert.equal(card.mode.querySelector(".current").textContent, "On Grid");
 });
 
 test("changing the selected site clears the previous site's readings while awaiting a frame", async () => {
@@ -238,12 +413,16 @@ test("changing the selected site clears the previous site's readings while await
   const hass = makeHass({ ...first, ...second, "sensor.second_solar_w": undefined });
   await render(card, hass);
   assert.deepEqual(displayedValues(card), ["10", "20", "30", "40", "50"]);
+  assert.equal(card.readings.solar_w.title, "10");
 
   card.setConfig({ entity: "switch.second" });
   assert.deepEqual(displayedValues(card), ["—", "—", "—", "—", "—"]);
+  assert.ok(Object.values(card.readings).every((reading) => reading.title === ""));
+  assert.equal(card.readings.battery_charge_pct.querySelector("ha-icon").attributes.get("icon"), "mdi:battery-outline");
+  assert.equal(card.routes.solar.hidden, true);
   assert.equal(card.status.textContent, "Connecting");
   assert.equal(card.footer.hidden, true);
-  assert.equal(card.details.hidden, true);
+  assert.equal(card.chargers.hidden, true);
   card.hass = { ...hass, states: { ...first, ...second } };
   assert.deepEqual(displayedValues(card), ["11", "21", "31", "41", "51"]);
 });
@@ -266,14 +445,14 @@ test("Start and Stop target the selected switch and report localized service err
     },
   });
   await render(card, hass);
-  assert.equal(card.button.textContent, "Iniciar potencia en directo");
+  assert.equal(card.button.textContent, "Iniciar");
   await card.button.click();
   assert.deepEqual(calls, [["switch", "turn_on", "switch.site"]]);
   card.hass = { ...hass, states: live };
-  assert.equal(card.button.textContent, "Detener potencia en directo");
+  assert.equal(card.button.textContent, "Detener");
   assert.equal(card.button.attributes.get("aria-pressed"), "true");
   assert.equal(card.countdown.hidden, false);
-  assert.match(card.countdown.textContent, /^Quedan \d+:\d{2}$/);
+  assert.match(card.countdown.querySelector("span").textContent, /^Quedan \d+:\d{2}$/);
   const stopping = card.button.click();
   assert.equal(card.button.disabled, true);
   rejectService(new Error("Offline"));
@@ -357,4 +536,124 @@ test("all locale catalogs mirror the card messages and preserve interpolation", 
       }
     }
   }
+});
+
+test("each active source keeps its own route to the loads across live frames", async () => {
+  const card = createCard();
+  card.setConfig({ entity: "switch.site" });
+  const cases = [
+    [[4800, 4800, 0, 0], ["solar"], "home", "direct"],
+    [[0, 3200, 1400, 1800], ["grid", "battery"], "home", "parallel"],
+    [[2000, 5200, 1400, 1800], ["solar", "grid", "battery"], "home", "parallel"],
+    [[1000, 0, 500, -1500], ["solar", "grid"], "battery", "parallel"],
+    [[1000, 0, -1500, 500], ["solar", "battery"], "grid", "parallel"],
+    [[5000, 3200, 0, -1800], ["solar"], "home battery", "direct"],
+    [[4000, 3200, -800, 0], ["solar"], "home grid", "direct"],
+    [[3600, 3200, 1400, -1800], ["solar", "grid"], "home battery", "shared"],
+    [[6200, 3200, -1200, -1800], ["solar"], "home grid battery", "direct"],
+    [[0, 3200, 0, 3200], ["battery"], "home", "direct"],
+    [[0, 3200, 3200, "unavailable"], ["grid"], "home", "direct"],
+    [[800, 0, 0, 0], [], "", "idle"],
+    [[0, 0, -900, 900], ["battery"], "grid", "direct"],
+    [[2100, 2200, -1100, 1200], ["solar", "battery"], "home grid", "shared"],
+    [[0, 0, 2400, -2400], ["grid"], "battery", "direct"],
+    [[0, 0, 0, 0], [], "", "idle"],
+  ];
+  for (const [values, sources, loads, mode] of cases) {
+    const states = liveSiteWatts([...values, 76]);
+    await render(card, makeHass(states));
+    const active = Object.keys(card.routes).filter((key) => !card.routes[key].hidden);
+    assert.deepEqual(active, sources);
+    const shared = mode === "shared";
+    assert.equal(card.junction.dataset.loads, shared ? "junction" : loads);
+    assert.equal(card.shared.hidden, !shared);
+    assert.equal(card.shared.dataset.loads, shared ? loads : "");
+    assert.equal(card.junction.dataset.parallel, String(mode === "parallel"));
+  }
+});
+
+test("localized power magnitudes, profile and PowerMatch follow the displayed frame", async () => {
+  const card = createCard();
+  card.setConfig({ entity: "switch.site" });
+  const live = liveSiteWatts([4800, 3190, -1.6, -10, 76]);
+  live["sensor.site_grid_w"].attributes.unit_of_measurement = "kW";
+  live["sensor.site_battery_charge_pct"].attributes.power_match = {
+    enabled: true, active_microinverters: 1, total_microinverters: 12,
+  };
+  live["switch.site"].attributes.context_entities = { system_profile: "sensor.site_profile" };
+  live["sensor.site_profile"] = reading("site", "profile", "AI Optimization", "polling");
+  await render(card, makeHass(live, { language: "de" }));
+  assert.deepEqual(displayedValues(card), ["4,8", "3,2", "1,6", "10", "76"]);
+  assert.equal(card.readings.solar_w.querySelector(".unit").textContent, " kW");
+  assert.equal(card.readings.battery_w.querySelector(".unit").textContent, " W");
+  assert.equal(card.profile.querySelector(".value").textContent, "AI Optimization");
+  assert.equal(card.powerMatchRow.querySelector(".setting strong").textContent, "Aktiviert");
+  assert.equal(card.powerMatchRow.querySelector(".counts strong").textContent, "1 von 12 aktiv");
+  const missing = siteStates("site", [4000, 4000, 0, 0, 75], "live_status", true);
+  card.hass = makeHass(missing, { language: "de" });
+  assert.equal(card.powerMatchRow.hidden, false);
+  assert.equal(card.powerMatchRow.querySelector(".setting strong").textContent, "—");
+  assert.equal(card.powerMatchRow.querySelector(".counts strong").textContent, "—");
+  live["sensor.site_battery_charge_pct"].attributes.power_match.enabled = false;
+  card.hass = makeHass(live, { language: "de" });
+  assert.equal(card.powerMatchRow.querySelector(".setting strong").textContent, "Deaktiviert");
+  assert.equal(card.powerMatchRow.querySelector(".counts strong").textContent, "1 von 12 aktiv");
+  card.hass = makeHass(siteStates("site", [10, 20, 10, 0, 75]), { language: "de" });
+  assert.equal(card.profile.hidden, true);
+  assert.equal(card.powerMatchRow.hidden, true);
+});
+
+test("charger rows pair power and plug by device even when sensors are missing", async () => {
+  const card = createCard();
+  card.setConfig({ entity: "switch.site" });
+  const states = siteStates("site", [1, 2, 3, 4, 5]);
+  states["switch.site"].attributes.context_entities = {
+    charger_plugs: ["plugA", "plugB"], charger_power: ["powerB"],
+  };
+  states.plugA = { state: "off", attributes: {} };
+  states.plugB = { state: "on", attributes: {} };
+  states.powerB = { state: "0", attributes: { unit_of_measurement: "W", actual_charging: false } };
+  const hass = {
+    ...makeHass(states),
+    entities: { plugA: { device_id: "a" }, plugB: { device_id: "b" }, powerB: { device_id: "b" } },
+    devices: { a: { name: "First" }, b: { name_by_user: "Driveway" } },
+  };
+  await render(card, hass);
+  const [first, second] = card.chargers.children;
+  assert.equal(first.querySelector(".power").hidden, true);
+  assert.equal(first.querySelector(".connection").querySelector(".plug").textContent, "off");
+  assert.equal(second.querySelector(".name").textContent, "Driveway");
+  const connection = second.querySelector(".connection");
+  assert.equal(connection.querySelector(".plug").textContent, "on");
+  assert.equal(connection.dataset.idle, "true");
+  assert.match(connection.querySelector(".idle").textContent, /Not charging/);
+  assert.equal(second.querySelector(".power").querySelector(".value").textContent, "0.0");
+  for (const actual_charging of [true, null, undefined]) {
+    const powerB = { state: "0", attributes: { unit_of_measurement: "W", actual_charging } };
+    card.hass = { ...hass, states: { ...states, powerB } };
+    assert.equal(connection.dataset.idle, "false");
+  }
+  card.hass = { ...hass, states: { ...states, powerB: { ...states.powerB, state: "7000" } } };
+  assert.equal(connection.dataset.idle, "false");
+  assert.equal(connection.querySelector(".plug").textContent, "on");
+  card.hass = { ...hass, states: { ...states, powerB: undefined } };
+  assert.equal(second.querySelector(".power").hidden, true);
+  assert.equal(connection.querySelector(".plug").textContent, "on");
+  assert.equal(connection.querySelector(".idle").textContent, "");
+});
+
+test("unnamed chargers without registry entries keep independent localized labels", async () => {
+  const card = createCard();
+  card.setConfig({ entity: "switch.site" });
+  const states = liveSiteWatts([0, 1000, 1000, 0, 70]);
+  states["switch.site"].attributes.context_entities = {
+    charger_plugs: ["plug"], charger_power: ["power"],
+  };
+  states.plug = { state: "on", attributes: {} };
+  states.power = { state: "300", attributes: { unit_of_measurement: "W" } };
+  await render(card, makeHass(states, { language: "de" }));
+  const labels = catalogFor("de").entity;
+  const [plug, power] = card.chargers.children;
+  assert.equal(plug.querySelector(".name").textContent, labels.binary_sensor.plugged_in.name);
+  assert.equal(power.querySelector(".name").textContent, labels.sensor.power.name);
 });
