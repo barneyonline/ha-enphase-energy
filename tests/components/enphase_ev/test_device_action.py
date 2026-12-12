@@ -356,6 +356,7 @@ async def test_async_get_action_capabilities() -> None:
         },
     )
     schema = result["extra_fields"]
+    assert schema({}) == {"connector_id": 1}
     validated = schema(
         {
             "charging_level": 24,

@@ -117,6 +117,7 @@ def test_access_display_priority(coordinator_factory, role):
         {},
         {"app": None},
         {"app": {}},
+        {"app": {"timezone": "Invalid/Timezone"}},
         {"app": {"user": {}}},
         {"app": {"user": {"id": 1}, "owner": {"id": 2}}},
     ],
@@ -129,6 +130,7 @@ async def test_incomplete_metadata_does_not_invent_access(coordinator_factory, p
     )
     await coord.cloud_metadata_runtime.async_refresh()
     assert "access" not in coord.inventory_state.cloud_metadata
+    assert "timezone" not in coord.inventory_state.cloud_metadata
     assert not EnphaseAccountAccessSensor(coord).available
 
 

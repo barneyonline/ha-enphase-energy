@@ -56,7 +56,6 @@ from .const import (
     CONF_SITE_NAME,
     CONF_SITE_ONLY,
     CONF_TOKEN_EXPIRES_AT,
-    DEFAULT_SCAN_INTERVAL,
     DOMAIN,
     MAX_POLL_INTERVAL,
     MIN_SLOW_POLL_INTERVAL,
@@ -66,7 +65,11 @@ from .device_types import (
     active_type_serials_from_inventory,
     active_type_keys_from_inventory,
 )
-from .config_selection import normalize_serials, normalize_selected_type_keys
+from .config_selection import (
+    legacy_type_defaults,
+    normalize_serials,
+    normalize_selected_type_keys,
+)
 from .log_redaction import redact_site_id, redact_text
 from .runtime_data import EnphaseConfigEntry
 
@@ -103,6 +106,7 @@ from .config_flow_support import (
     _coerce_int_value as _coerce_int_value,
     _bounded_int as _bounded_int,
     _clamped_int as _clamped_int,
+    setup_scan_interval,
     _hems_heatpump_available as _hems_heatpump_available,
     _legacy_microinverters_available as _legacy_microinverters_available,
 )
@@ -128,6 +132,7 @@ class EnphaseEVConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):  # type: ig
         self._inventory_iqevse_serials: list[str] = []
         self._type_keys_loaded = False
         self._inventory_unknown = False
+        self._inverter_inventory_unknown = False
         self._email: str | None = None
         self._remember_password = False
         self._password: str | None = None
@@ -240,6 +245,29 @@ class EnphaseEVConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):  # type: ig
             return True
         return time.monotonic() >= self._mfa_resend_available_at
 
+    def _wrong_account(
+        self, entry: EnphaseConfigEntry, current_site_id: str, requested_ids: list[str]
+    ) -> FlowResult:
+        current_name = entry.data.get(CONF_SITE_NAME)
+        return self.async_abort(
+            reason="wrong_account",
+            description_placeholders={
+                "configured_label": (
+                    f"{current_name} ({current_site_id})"
+                    if current_name
+                    else current_site_id
+                ),
+                "requested_label": ", ".join(
+                    (
+                        f"{name} ({site_id})"
+                        if (name := self._sites.get(site_id))
+                        else site_id
+                    )
+                    for site_id in requested_ids
+                ),
+            },
+        )
+
     async def _handle_auth_success(
         self, tokens: AuthTokens, sites: list[Any]
     ) -> FlowResult:
@@ -250,9 +278,30 @@ class EnphaseEVConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):  # type: ig
             current_site = self._reconfigure_entry.data.get(CONF_SITE_ID)
             if current_site:
                 current_site_id = str(current_site)
-                if self._selected_site_id != current_site_id:
+                if (
+                    self._selected_site_id != current_site_id
+                    or current_site_id not in self._sites
+                ):
                     self._reset_discovery_cache()
                 self._selected_site_id = current_site_id
+                if current_site_id not in self._sites:
+                    # Site search can be incomplete. Verify the locked site with
+                    # this login's own reads, before adding stored form defaults.
+                    await self._ensure_device_selection_data()
+                    if not self._available_type_keys and not self._discovered_serials():
+                        if self._sites and not self._inventory_unknown:
+                            return self._wrong_account(
+                                self._reconfigure_entry,
+                                current_site_id,
+                                list(self._sites),
+                            )
+                        self._auth_tokens = None
+                        self._selected_site_id = None
+                        self._pending_user_errors = {"base": "service_unavailable"}
+                        return await self.async_step_user()
+                    self._sites[current_site_id] = self._reconfigure_entry.data.get(
+                        CONF_SITE_NAME
+                    )
 
         if len(self._sites) == 1 and not self._reconfigure_entry:
             selected_site = next(iter(self._sites))
@@ -463,9 +512,6 @@ class EnphaseEVConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):  # type: ig
                 available_type_keys,
                 default_selected_type_keys=default_selected_type_keys,
             )
-            selected_type_keys = self._merged_selected_type_keys_for_unknown_inventory(
-                selected_type_keys, visible_type_keys=available_type_keys
-            )
             scan_interval = _bounded_int(
                 user_input.get(CONF_SCAN_INTERVAL, default_scan),
                 minimum=MIN_SLOW_POLL_INTERVAL,
@@ -581,24 +627,8 @@ class EnphaseEVConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):  # type: ig
                 and desired_site_id
                 and current_site_id != desired_site_id
             ):
-                current_site_name = self._reconfigure_entry.data.get(CONF_SITE_NAME)
-                desired_site_name = self._sites.get(desired_site_id)
-                configured_label = (
-                    f"{current_site_name} ({current_site_id})"
-                    if current_site_name and current_site_id
-                    else current_site_name or current_site_id or "current site"
-                )
-                requested_label = (
-                    f"{desired_site_name} ({desired_site_id})"
-                    if desired_site_name and desired_site_id
-                    else desired_site_name or desired_site_id or "selected site"
-                )
-                return self.async_abort(
-                    reason="wrong_account",
-                    description_placeholders={
-                        "configured_label": configured_label,
-                        "requested_label": requested_label,
-                    },
+                return self._wrong_account(
+                    self._reconfigure_entry, current_site_id, [desired_site_id]
                 )
 
             self._abort_if_unique_id_mismatch(reason="wrong_account")
@@ -661,6 +691,7 @@ class EnphaseEVConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):  # type: ig
             return
         self._type_keys_loaded = True
         self._inventory_unknown = False
+        self._inverter_inventory_unknown = False
         if not self._auth_tokens or not self._selected_site_id:
             self._available_type_keys = []
             self._inventory_iqevse_serials = []
@@ -702,6 +733,7 @@ class EnphaseEVConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):  # type: ig
                 redact_text(legacy_inverters, site_ids=(self._selected_site_id,)),
             )
             legacy_inverters = None
+        self._inverter_inventory_unknown = legacy_inverters is None
         if payload is None:
             self._inventory_unknown = True
             self._available_type_keys = []
@@ -720,7 +752,8 @@ class EnphaseEVConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):  # type: ig
             ]
         if "microinverter" not in self._available_type_keys:
             if _legacy_microinverters_available(legacy_inverters):
-                self._inventory_unknown = False
+                if not self._reconfigure_entry:
+                    self._inventory_unknown = False
                 self._available_type_keys.append("microinverter")
         if _hems_heatpump_available(hems_payload) and "heatpump" in _TYPE_FIELD_BY_KEY:
             if "heatpump" not in self._available_type_keys:
@@ -744,6 +777,7 @@ class EnphaseEVConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):  # type: ig
         self._inventory_iqevse_serials = []
         self._type_keys_loaded = False
         self._inventory_unknown = False
+        self._inverter_inventory_unknown = False
 
     def _normalize_serials(self, value: Any) -> list[str]:
         return normalize_serials(value)
@@ -769,6 +803,19 @@ class EnphaseEVConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):  # type: ig
             available.extend(
                 self._fallback_type_keys_for_unknown_inventory(discovered_serials)
             )
+        elif self._reconfigure_entry:
+            # Discovery sources fail independently. Keep configured categories
+            # visible so only an explicit deselection removes a user's choice.
+            data = self._reconfigure_entry.data
+            available.extend(
+                self._normalize_type_keys(data.get(CONF_SELECTED_TYPE_KEYS))
+            )
+            if self._stored_configured_serials():
+                available.append("iqevse")
+            if self._default_include_inverters() and (
+                CONF_INCLUDE_INVERTERS in data or self._inverter_inventory_unknown
+            ):
+                available.append("microinverter")
         if discovered_serials and "iqevse" not in available:
             available.append("iqevse")
         ordered: list[str] = []
@@ -783,16 +830,11 @@ class EnphaseEVConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):  # type: ig
         return bool(self._include_inverters)
 
     def _default_scan_interval(self) -> int:
-        if self._reconfigure_entry:
-            return _clamped_int(
-                self._reconfigure_entry.data.get(
-                    CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL
-                ),
-                default=DEFAULT_SCAN_INTERVAL,
-                minimum=MIN_SLOW_POLL_INTERVAL,
-                maximum=MAX_POLL_INTERVAL,
-            )
-        return int(DEFAULT_SCAN_INTERVAL)
+        return setup_scan_interval(
+            self._reconfigure_entry.data.get(CONF_SCAN_INTERVAL)
+            if self._reconfigure_entry
+            else None
+        )
 
     def _normalize_type_keys(self, value: Any) -> list[str]:
         return normalize_selected_type_keys(value, allowed=_TYPE_FIELD_BY_KEY)
@@ -873,12 +915,7 @@ class EnphaseEVConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):  # type: ig
                 selected.discard("microinverter")
             return [key for key in available_type_keys if key in selected]
 
-        fallback_selected: list[str] = ["envoy", "encharge"]
-        if serials and not site_only:
-            fallback_selected.append("iqevse")
-        if include_inverters:
-            fallback_selected.append("microinverter")
-        return fallback_selected
+        return legacy_type_defaults(serials, include_inverters, site_only=site_only)
 
     def _stored_selected_type_keys(self) -> list[str]:
         if not self._reconfigure_entry:
@@ -887,7 +924,7 @@ class EnphaseEVConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):  # type: ig
             return self._normalize_type_keys(
                 self._reconfigure_entry.data.get(CONF_SELECTED_TYPE_KEYS, [])
             )
-        return self._legacy_selected_type_keys(
+        return legacy_type_defaults(
             self._normalize_serials(self._reconfigure_entry.data.get(CONF_SERIALS, [])),
             bool(self._reconfigure_entry.data.get(CONF_INCLUDE_INVERTERS, True)),
             site_only=bool(self._reconfigure_entry.data.get(CONF_SITE_ONLY, False)),
@@ -906,25 +943,9 @@ class EnphaseEVConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):  # type: ig
         selected = self._stored_selected_type_keys()
         if selected:
             return selected
-        fallback = ["envoy", "encharge"]
-        if discovered_serials:
-            fallback.append("iqevse")
-        if self._default_include_inverters():
-            fallback.append("microinverter")
-        return fallback
-
-    def _merged_selected_type_keys_for_unknown_inventory(
-        self, selected_type_keys: list[str], *, visible_type_keys: list[str]
-    ) -> list[str]:
-        if not self._inventory_unknown:
-            return selected_type_keys
-        stored_selected = set(self._stored_selected_type_keys())
-        visible = set(visible_type_keys)
-        merged = list(selected_type_keys)
-        for key in stored_selected:
-            if key not in visible and key not in merged and key in _TYPE_FIELD_BY_KEY:
-                merged.append(key)
-        return merged
+        return legacy_type_defaults(
+            discovered_serials, self._default_include_inverters()
+        )
 
     def _get_reconfigure_entry(self) -> EnphaseConfigEntry:
         return cast(EnphaseConfigEntry, super()._get_reconfigure_entry())

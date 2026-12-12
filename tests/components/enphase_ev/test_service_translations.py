@@ -1519,6 +1519,10 @@ def test_externalized_i18n_strings_localized_for_non_english_locales() -> None:
     en_data = json.loads((translations_dir / "en.json").read_text(encoding="utf-8"))
     paths = [
         "exceptions.start_charging_rejected.message",
+        "exceptions.stop_charging_rejected.message",
+        "exceptions.charging_command_unconfirmed.message",
+        "exceptions.charging_level_invalid.message",
+        "exceptions.charging_level_managed.message",
         "exceptions.firmware_advisory_only.message",
         "entity.sensor.dry_contacts.name",
     ]

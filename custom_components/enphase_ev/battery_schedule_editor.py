@@ -15,6 +15,10 @@ from .const import (
 )
 from .labels import battery_schedule_type_label
 from .schedule_editor_helpers import (
+    ScheduleCreation,
+    ScheduleTracking,
+    retain_missing_schedule,
+    merge_schedule_edits,
     normalize_days as _normalize_days,
     time_to_text as _time_to_text,
 )
@@ -250,6 +254,11 @@ class BatteryScheduleRecord:
     enabled: bool | None
     schedule_status: str | None
 
+    @property
+    def editor_limit(self) -> int:
+        """Return the limit displayed by this schedule editor."""
+        return self.limit if self.limit is not None else 100
+
     def as_dict(self) -> dict[str, object]:
         return {
             "schedule_id": self.schedule_id,
@@ -265,7 +274,7 @@ class BatteryScheduleRecord:
 
 
 @dataclass(slots=True)
-class BatteryScheduleFormState:
+class BatteryScheduleFormState(ScheduleTracking[BatteryScheduleRecord, set[str]]):
     selected_schedule_id: str | None = None
     create_mode: bool = False
     schedule_type: str = "cfg"
@@ -282,6 +291,18 @@ class BatteryScheduleFormState:
         self.end_time = "00:00"
         self.limit = 100
         self.days = default_day_flags()
+        self.reset_tracking()
+
+
+def battery_schedule_timezone(
+    family: object, report: object, *, record: object = None
+) -> str | None:
+    """Read the most specific nonblank timezone from BatteryConfig records."""
+    for source in (record, family, report):
+        zone = source.get("timezone") if isinstance(source, dict) else None
+        if isinstance(zone, str) and zone.strip():
+            return zone.strip()
+    return None
 
 
 def battery_schedule_inventory(
@@ -326,11 +347,8 @@ def battery_schedule_inventory(
                     if isinstance(status_raw, str) and status_raw.strip()
                     else family_status_text
                 )
-                timezone_raw = item.get("timezone")
-                timezone = (
-                    str(timezone_raw).strip()
-                    if isinstance(timezone_raw, str) and timezone_raw.strip()
-                    else None
+                timezone = battery_schedule_timezone(
+                    family_payload, payload, record=item
                 )
                 normalized.append(
                     BatteryScheduleRecord(
@@ -485,6 +503,7 @@ class BatteryScheduleEditorManager:
 
     @callback
     def sync_from_coordinator(self) -> None:
+        previous = self.get_schedule(self.edit.selected_schedule_id)
         next_schedules = battery_schedule_inventory(self.coordinator)
         schedules_changed = next_schedules != self.schedules
         self.schedules = next_schedules
@@ -505,6 +524,10 @@ class BatteryScheduleEditorManager:
 
         selected = self.get_schedule(self.edit.selected_schedule_id)
         if selected is None:
+            if retain_missing_schedule(self.edit, previous, DAY_ORDER):
+                if schedules_changed:
+                    self._notify_listeners()
+                return
             fallback = self._default_schedule_selection()
             if fallback is None:
                 self._set_create_mode_defaults(auto=True)
@@ -516,17 +539,18 @@ class BatteryScheduleEditorManager:
         if not schedules_changed:
             return
 
-        self._apply_schedule_to_form(selected)
+        merge_schedule_edits(self.edit, previous, selected, DAY_ORDER)
         self._notify_listeners()
 
     def _apply_schedule_to_form(self, schedule: BatteryScheduleRecord) -> None:
         self.edit.selected_schedule_id = schedule.schedule_id
         self.edit.create_mode = False
+        self.edit.reset_tracking()
         self._auto_create_mode = False
         self.edit.schedule_type = schedule.schedule_type
         self.edit.start_time = schedule.start_time
         self.edit.end_time = schedule.end_time
-        self.edit.limit = int(schedule.limit) if schedule.limit is not None else 100
+        self.edit.limit = schedule.editor_limit
         self.edit.days = editor_days_from_list(schedule.days)
 
     def _default_schedule_selection(self) -> BatteryScheduleRecord | None:
@@ -534,15 +558,35 @@ class BatteryScheduleEditorManager:
             return self.schedules[0]
         return None
 
+    def create_acknowledgement(self) -> Callable[[], None]:
+        """BatteryConfig does not return an ID through the add service."""
+        self._invalidate_creation()
+        creation = self.edit.creation
+        known_ids = {schedule.schedule_id for schedule in self.schedules}
+
+        def on_created() -> None:
+            creation.confirm(known_ids)
+            # The blocking add may already have published its readback.
+            self.sync_from_coordinator()
+
+        return on_created
+
+    def _invalidate_creation(self) -> None:
+        self._auto_create_mode = False
+        self.edit.creation = ScheduleCreation()
+
     def _promote_created_schedule_from_form(self) -> BatteryScheduleRecord | None:
+        known_ids = self.edit.creation.confirmed
+        if known_ids is None:
+            return None
         matches = [
             schedule
             for schedule in self.schedules
-            if schedule.schedule_type == self.edit.schedule_type
+            if schedule.schedule_id not in known_ids
+            and schedule.schedule_type == self.edit.schedule_type
             and schedule.start_time == self.edit.start_time
             and schedule.end_time == self.edit.end_time
-            and (schedule.limit if schedule.limit is not None else 100)
-            == self.edit.limit
+            and schedule.editor_limit == self.edit.limit
             and schedule.days == days_list_from_editor(self.edit.days)
         ]
         if len(matches) == 1:
@@ -581,21 +625,25 @@ class BatteryScheduleEditorManager:
 
     @callback
     def set_edit_time(self, key: str, value: dt_time) -> None:
+        self._invalidate_creation()
         setattr(self.edit, key, value.strftime("%H:%M"))
         self._notify_listeners()
 
     @callback
     def set_edit_limit(self, value: int) -> None:
+        self._invalidate_creation()
         self.edit.limit = int(value)
         self._notify_listeners()
 
     @callback
     def set_edit_day(self, day_key: str, value: bool) -> None:
+        self._invalidate_creation()
         self.edit.days[day_key] = bool(value)
         self._notify_listeners()
 
     @callback
     def set_new_schedule_type(self, schedule_type: str) -> None:
+        self._invalidate_creation()
         self.edit.schedule_type = schedule_type
         self._notify_listeners()
 

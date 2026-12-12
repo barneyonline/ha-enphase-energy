@@ -4,7 +4,7 @@ import asyncio
 from datetime import datetime, timezone
 import time
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import ANY, AsyncMock, Mock
 
 import pytest
 
@@ -97,7 +97,7 @@ async def test_charger_commands_without_control_tracking_extension(
             assert await coord.evse_runtime.async_stop_charging("EV") == {
                 "status": "ok"
             }
-            coord.client.stop_charging.assert_awaited_once_with("EV")
+            coord.client.stop_charging.assert_awaited_once_with("EV", on_dispatch=ANY)
         else:
             await coord.evse_runtime.async_set_default_charge_level("EV", 16)
             coord.client.set_default_charge_level.assert_awaited_once_with("EV", 16)

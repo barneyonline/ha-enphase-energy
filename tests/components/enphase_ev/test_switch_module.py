@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from types import MappingProxyType
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import ANY, AsyncMock, MagicMock, patch
 
 import time
 
@@ -1485,9 +1485,14 @@ async def test_async_turn_on_not_ready_clears_desired(
     await sw.async_turn_on()
 
     coord.client.start_charging.assert_awaited_once_with(
-        RANDOM_SERIAL, 32, 1, include_level=None, strict_preference=False
+        RANDOM_SERIAL,
+        32,
+        1,
+        include_level=None,
+        strict_preference=False,
+        on_dispatch=ANY,
     )
-    coord.set_last_set_amps.assert_called_once_with(RANDOM_SERIAL, 32)
+    coord.set_last_set_amps.assert_not_called()
     coord.set_desired_charging.assert_called_with(RANDOM_SERIAL, False)
     coord.set_charging_expectation.assert_not_called()
     coord.kick_fast.assert_called_once_with(FAST_TOGGLE_POLL_HOLD_S)
@@ -1540,7 +1545,7 @@ async def test_async_turn_off_triggers_stop(coordinator_factory) -> None:
 
     await sw.async_turn_off()
 
-    coord.client.stop_charging.assert_awaited_once_with(RANDOM_SERIAL)
+    coord.client.stop_charging.assert_awaited_once_with(RANDOM_SERIAL, on_dispatch=ANY)
 
 
 @pytest.mark.asyncio

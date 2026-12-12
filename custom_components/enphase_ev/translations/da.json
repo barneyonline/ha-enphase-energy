@@ -115,8 +115,14 @@
     "auth_required": {
       "message": "Kan ikke starte opladningen, fordi {name} kræver godkendelse via Enphase-appen eller RFID."
     },
-    "start_charging_rejected": {
-      "message": "Start af opladning blev afvist af Enphase (HTTP {status})."
+    "charging_command_unconfirmed": {
+      "message": "Ladekommandoen kunne ikke bekræftes. Kontrollér opladerens status, før du prøver igen."
+    },
+    "charging_level_invalid": {
+      "message": "Vælg et helt antal ampere inden for laderens understøttede område."
+    },
+    "charging_level_managed": {
+      "message": "Denne tilstand styrer ladestrømmen. Undlad at angive ladeniveauet, eller skift til manuel opladning."
     },
     "grid_control_unavailable": {
       "message": "Netstyring er ikke tilgængelig for dette anlæg."
@@ -346,6 +352,15 @@
     "battery_shutdown_level_range": {
       "message": "Batteriets nedlukningsniveau skal være mellem {minimum} og {maximum}."
     },
+    "selected_system_profile_unavailable": {
+      "message": "Den valgte systemprofil er ikke tilgængelig."
+    },
+    "start_charging_rejected": {
+      "message": "Start af opladning blev afvist af Enphase (HTTP {status})."
+    },
+    "stop_charging_rejected": {
+      "message": "Enphase afviste anmodningen om at stoppe opladningen (HTTP {status})."
+    },
     "storm_alert_opt_out_unavailable": {
       "message": "Storm Alert fravalg er ikke tilgængelig."
     },
@@ -363,9 +378,6 @@
     },
     "storm_guard_update_unauthorized": {
       "message": "Storm Guard-opdateringen kunne ikke godkendes. Genautentificer og prøv igen."
-    },
-    "selected_system_profile_unavailable": {
-      "message": "Den valgte systemprofil er ikke tilgængelig."
     },
     "system_profile_update_forbidden": {
       "message": "Systemprofilopdatering blev afvist af Enphase (HTTP 403 Forbidden)."

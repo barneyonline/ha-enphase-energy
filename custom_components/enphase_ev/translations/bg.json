@@ -115,8 +115,14 @@
     "auth_required": {
       "message": "Зареждането не може да започне, защото {name} изисква удостоверяване чрез приложението Enphase или RFID."
     },
-    "start_charging_rejected": {
-      "message": "Стартирането на зареждането беше отхвърлено от Enphase (HTTP {status})."
+    "charging_command_unconfirmed": {
+      "message": "Командата за зареждане не можа да бъде потвърдена. Проверете състоянието на зарядната станция, преди да опитате отново."
+    },
+    "charging_level_invalid": {
+      "message": "Изберете цяло число ампери в поддържания от зарядната станция диапазон."
+    },
+    "charging_level_managed": {
+      "message": "Този режим управлява зарядния ток. Пропуснете нивото на зареждане или преминете към ръчно зареждане."
     },
     "grid_control_unavailable": {
       "message": "Контролът на мрежата не е наличен за този обект."
@@ -346,6 +352,15 @@
     "battery_shutdown_level_range": {
       "message": "Нивото на изключване на батерията трябва да е между {minimum} и {maximum}."
     },
+    "selected_system_profile_unavailable": {
+      "message": "Избраният системен профил не е наличен."
+    },
+    "start_charging_rejected": {
+      "message": "Стартирането на зареждането беше отхвърлено от Enphase (HTTP {status})."
+    },
+    "stop_charging_rejected": {
+      "message": "Enphase отхвърли заявката за спиране на зареждането (HTTP {status})."
+    },
     "storm_alert_opt_out_unavailable": {
       "message": "Отказът за предупреждение за буря не е наличен."
     },
@@ -363,9 +378,6 @@
     },
     "storm_guard_update_unauthorized": {
       "message": "Актуализацията на Storm Guard не можа да бъде удостоверена. Повторно удостоверяване и опитайте отново."
-    },
-    "selected_system_profile_unavailable": {
-      "message": "Избраният системен профил не е наличен."
     },
     "system_profile_update_forbidden": {
       "message": "Актуализацията на системния профил беше отхвърлена от Enphase (HTTP 403 Forbidden)."

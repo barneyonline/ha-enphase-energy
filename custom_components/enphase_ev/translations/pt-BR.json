@@ -115,8 +115,14 @@
     "auth_required": {
       "message": "Não é possível iniciar o carregamento porque {name} requer autenticação pelo aplicativo Enphase ou por RFID."
     },
-    "start_charging_rejected": {
-      "message": "O início da carga foi rejeitado pela Enphase (HTTP {status})."
+    "charging_command_unconfirmed": {
+      "message": "Não foi possível confirmar o comando de carregamento. Verifique o estado do carregador antes de tentar novamente."
+    },
+    "charging_level_invalid": {
+      "message": "Escolha um número inteiro de amperes dentro da faixa aceita pelo carregador."
+    },
+    "charging_level_managed": {
+      "message": "Este modo controla a corrente de carregamento. Omita o nível de carregamento ou mude para o carregamento manual."
     },
     "grid_control_unavailable": {
       "message": "O controle da rede não está disponível para este site."
@@ -346,6 +352,15 @@
     "battery_shutdown_level_range": {
       "message": "O nível de desligamento da bateria deve estar entre {minimum} e {maximum}."
     },
+    "selected_system_profile_unavailable": {
+      "message": "O perfil de sistema selecionado não está disponível."
+    },
+    "start_charging_rejected": {
+      "message": "O início da carga foi rejeitado pela Enphase (HTTP {status})."
+    },
+    "stop_charging_rejected": {
+      "message": "A Enphase rejeitou a solicitação para interromper o carregamento (HTTP {status})."
+    },
     "storm_alert_opt_out_unavailable": {
       "message": "A desativação do Alerta de Tempestade não está disponível."
     },
@@ -363,9 +378,6 @@
     },
     "storm_guard_update_unauthorized": {
       "message": "A atualização do Storm Guard não pôde ser autenticada. Autentique novamente e tente novamente."
-    },
-    "selected_system_profile_unavailable": {
-      "message": "O perfil de sistema selecionado não está disponível."
     },
     "system_profile_update_forbidden": {
       "message": "A atualização do perfil do sistema foi rejeitada pela Enphase (HTTP 403 Forbidden)."

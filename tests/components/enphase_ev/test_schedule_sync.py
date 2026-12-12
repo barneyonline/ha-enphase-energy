@@ -1947,29 +1947,44 @@ async def test_schedule_sync_set_slot_enabled_off_peak_ineligible_skips_patch(
 
 
 @pytest.mark.asyncio
-async def test_schedule_sync_set_slot_enabled_sends_state_map(hass) -> None:
+@pytest.mark.parametrize(
+    "other, expected", [(True, True), ("false", False), ("0", False)]
+)
+async def test_schedule_sync_set_slot_enabled_sends_state_map(
+    hass, other, expected
+) -> None:
     slot_id = f"{RANDOM_SITE_ID}:{RANDOM_SERIAL}:slot-state-1"
     slot_id_two = f"{RANDOM_SITE_ID}:{RANDOM_SERIAL}:slot-state-2"
     payload = {
         "meta": {"serverTimeStamp": "2025-01-01T00:00:00.000+00:00"},
         "config": {"isOffPeakEligible": True},
         "slots": [
-            _slot(slot_id, enabled=True),
+            _slot(slot_id, enabled=other),
             _slot(slot_id_two, enabled=False),
         ],
     }
     entry = MockConfigEntry(domain=DOMAIN, data={"site_id": RANDOM_SITE_ID}, options={})
     sync, client = await _setup_sync(hass, entry, payload)
+    assert sync.get_slot(RANDOM_SERIAL, slot_id)["enabled"] is expected
     client.patch_schedule_states = AsyncMock()
 
     await sync.async_set_slot_enabled(RANDOM_SERIAL, slot_id_two, True)
 
     assert client.patch_schedule_states.await_args.kwargs["slot_states"] == {
-        slot_id: True,
+        slot_id: expected,
         slot_id_two: True,
     }
-    assert sync.get_slot(RANDOM_SERIAL, slot_id)["enabled"] is True
+    assert sync.get_slot(RANDOM_SERIAL, slot_id)["enabled"] is expected
     assert sync.get_slot(RANDOM_SERIAL, slot_id_two)["enabled"] is True
+
+
+async def test_empty_schedule_refresh_keeps_existing_slots(hass):
+    entry = MockConfigEntry(domain=DOMAIN, data={"site_id": RANDOM_SITE_ID}, options={})
+    sync, client = await _setup_sync(hass, entry, {"slots": [_slot("existing")]})
+    client.get_schedules.reset_mock()
+    await sync.async_refresh(serials=[])
+    client.get_schedules.assert_not_awaited()
+    assert sync.get_slot(RANDOM_SERIAL, "existing") is not None
 
 
 @pytest.mark.asyncio

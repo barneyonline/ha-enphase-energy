@@ -192,6 +192,7 @@ def battery_entity_serial_from_unique_id(
         prefix=prefix,
         suffixes=suffixes,
         blocked_unique_ids={
+            f"{DOMAIN}_site_{site_id}_battery_cfg_schedule_status",
             f"{DOMAIN}_site_{site_id}_battery_overall_status",
             f"{DOMAIN}_site_{site_id}_battery_last_reported",
         },

@@ -4,7 +4,7 @@ import copy
 import time
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock, Mock, call, patch
+from unittest.mock import ANY, AsyncMock, MagicMock, Mock, call, patch
 from zoneinfo import ZoneInfo
 
 import aiohttp
@@ -2836,7 +2836,12 @@ async def test_async_start_stop_trigger_paths(hass, monkeypatch):
 
     await coord.async_start_charging(RANDOM_SERIAL, connector_id=None, fallback_amps=24)
     coord.client.start_charging.assert_awaited_once_with(
-        RANDOM_SERIAL, 20, 1, include_level=None, strict_preference=False
+        RANDOM_SERIAL,
+        20,
+        1,
+        include_level=None,
+        strict_preference=False,
+        on_dispatch=ANY,
     )
     coord.set_desired_charging.assert_called_with(RANDOM_SERIAL, True)
 
@@ -2848,7 +2853,7 @@ async def test_async_start_stop_trigger_paths(hass, monkeypatch):
     assert result == {"status": "not_ready"}
 
     await coord.async_stop_charging(RANDOM_SERIAL, allow_unplugged=False)
-    coord.client.stop_charging.assert_awaited_once_with(RANDOM_SERIAL)
+    coord.client.stop_charging.assert_awaited_once_with(RANDOM_SERIAL, on_dispatch=ANY)
     coord.require_plugged.assert_called()
 
     coord.evse_status_health.available = False
@@ -2890,7 +2895,12 @@ async def test_async_start_charging_manual_mode_sends_requested_amps(hass, monke
     await coord.async_start_charging(RANDOM_SERIAL)
 
     coord.client.start_charging.assert_awaited_once_with(
-        RANDOM_SERIAL, 26, 1, include_level=True, strict_preference=False
+        RANDOM_SERIAL,
+        26,
+        1,
+        include_level=True,
+        strict_preference=False,
+        on_dispatch=ANY,
     )
     coord.client.set_charge_mode.assert_not_awaited()
 
@@ -2924,7 +2934,12 @@ async def test_async_start_charging_manual_mode_explicit_request_stays_strict(
     await coord.async_start_charging(RANDOM_SERIAL, requested_amps=24)
 
     coord.client.start_charging.assert_awaited_once_with(
-        RANDOM_SERIAL, 24, 1, include_level=True, strict_preference=True
+        RANDOM_SERIAL,
+        24,
+        1,
+        include_level=True,
+        strict_preference=True,
+        on_dispatch=ANY,
     )
     coord.client.set_charge_mode.assert_not_awaited()
 
@@ -2955,7 +2970,12 @@ async def test_async_start_and_stop_preserve_scheduled_mode(hass, monkeypatch):
 
     await coord.async_start_charging(RANDOM_SERIAL)
     coord.client.start_charging.assert_awaited_once_with(
-        RANDOM_SERIAL, 18, 1, include_level=True, strict_preference=False
+        RANDOM_SERIAL,
+        18,
+        1,
+        include_level=True,
+        strict_preference=False,
+        on_dispatch=ANY,
     )
     coord.client.set_charge_mode.assert_awaited_once_with(
         RANDOM_SERIAL, "SCHEDULED_CHARGING", previous_mode=None
@@ -2965,7 +2985,7 @@ async def test_async_start_and_stop_preserve_scheduled_mode(hass, monkeypatch):
     await coord.async_stop_charging(RANDOM_SERIAL)
     # The accepted mode intent is still pending; Stop must remain usable without
     # issuing a conflicting duplicate mode write.
-    coord.client.stop_charging.assert_awaited_once_with(RANDOM_SERIAL)
+    coord.client.stop_charging.assert_awaited_once_with(RANDOM_SERIAL, on_dispatch=ANY)
     coord.client.set_charge_mode.assert_not_awaited()
 
 
@@ -2998,7 +3018,12 @@ async def test_async_start_charging_scheduled_mode_explicit_request_stays_strict
     await coord.async_start_charging(RANDOM_SERIAL, requested_amps=24)
 
     coord.client.start_charging.assert_awaited_once_with(
-        RANDOM_SERIAL, 24, 1, include_level=True, strict_preference=True
+        RANDOM_SERIAL,
+        24,
+        1,
+        include_level=True,
+        strict_preference=True,
+        on_dispatch=ANY,
     )
     coord.client.set_charge_mode.assert_awaited_once_with(
         RANDOM_SERIAL, "SCHEDULED_CHARGING", previous_mode=None
@@ -3032,7 +3057,12 @@ async def test_async_start_charging_green_mode_omits_amp_payload(hass, monkeypat
     await coord.async_start_charging(RANDOM_SERIAL)
 
     coord.client.start_charging.assert_awaited_once_with(
-        RANDOM_SERIAL, 30, 1, include_level=False, strict_preference=True
+        RANDOM_SERIAL,
+        30,
+        1,
+        include_level=False,
+        strict_preference=True,
+        on_dispatch=ANY,
     )
     coord.client.set_charge_mode.assert_not_awaited()
 

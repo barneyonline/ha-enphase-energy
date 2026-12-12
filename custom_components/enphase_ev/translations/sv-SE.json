@@ -115,8 +115,14 @@
     "auth_required": {
       "message": "Det går inte att börja ladda eftersom {name} kräver autentisering via Enphase-appen eller RFID."
     },
-    "start_charging_rejected": {
-      "message": "Start av laddning avvisades av Enphase (HTTP {status})."
+    "charging_command_unconfirmed": {
+      "message": "Laddningskommandot kunde inte bekräftas. Kontrollera laddarens status innan du försöker igen."
+    },
+    "charging_level_invalid": {
+      "message": "Välj ett helt antal ampere inom det intervall som laddaren stöder."
+    },
+    "charging_level_managed": {
+      "message": "Det här läget styr laddströmmen. Utelämna laddningsnivån eller växla till manuell laddning."
     },
     "grid_control_unavailable": {
       "message": "Nätstyrning är inte tillgänglig för den här anläggningen."
@@ -346,6 +352,15 @@
     "battery_shutdown_level_range": {
       "message": "Batteriavstängningsnivån måste vara mellan {minimum} och {maximum}."
     },
+    "selected_system_profile_unavailable": {
+      "message": "Den valda systemprofilen är inte tillgänglig."
+    },
+    "start_charging_rejected": {
+      "message": "Start av laddning avvisades av Enphase (HTTP {status})."
+    },
+    "stop_charging_rejected": {
+      "message": "Enphase avvisade begäran om att stoppa laddningen (HTTP {status})."
+    },
     "storm_alert_opt_out_unavailable": {
       "message": "Storm Alert-opt-out är inte tillgängligt."
     },
@@ -363,9 +378,6 @@
     },
     "storm_guard_update_unauthorized": {
       "message": "Storm Guard-uppdateringen kunde inte autentiseras. Autentisera igen och försök igen."
-    },
-    "selected_system_profile_unavailable": {
-      "message": "Den valda systemprofilen är inte tillgänglig."
     },
     "system_profile_update_forbidden": {
       "message": "Uppdatering av systemprofilen avvisades av Enphase (HTTP 403 förbjuden)."

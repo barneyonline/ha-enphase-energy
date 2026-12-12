@@ -44,7 +44,6 @@ from .const import (
     DEFAULT_PRICING_EDITS_ENABLED,
     DEFAULT_SCHEDULE_SYNC_ENABLED,
     DEFAULT_SYSTEM_EVENT_REPAIR_ISSUES,
-    DEFAULT_SLOW_POLL_INTERVAL,
     DEFAULT_WEATHER_ENABLED,
     DEFAULT_VPP_EVENTS_ENABLED,
     DOMAIN,
@@ -122,7 +121,11 @@ from .grid_profile_runtime import (
     GridProfile,
     GridProfileRuntime,
 )
-from .config_selection import normalize_serials, normalize_selected_type_keys
+from .config_selection import (
+    legacy_type_defaults,
+    normalize_serials,
+    normalize_selected_type_keys,
+)
 from .log_redaction import redact_site_id, redact_text
 from .runtime_data import EnphaseConfigEntry
 from .runtime_helpers import normalize_poll_intervals
@@ -161,6 +164,7 @@ from .config_flow_support import (
     _coerce_int_value as _coerce_int_value,
     _bounded_int as _bounded_int,
     _clamped_int as _clamped_int,
+    setup_scan_interval,
     _hems_heatpump_available as _hems_heatpump_available,
     _legacy_microinverters_available as _legacy_microinverters_available,
 )
@@ -203,19 +207,7 @@ class OptionsFlowHandler(config_entries.OptionsFlow):  # type: ignore[misc]
     def _normalize_any_type_keys(value: Any) -> list[str]:
         return normalize_selected_type_keys(value)
 
-    def _legacy_selected_type_keys(
-        self,
-        serials: list[str],
-        include_inverters: bool,
-        *,
-        site_only: bool = False,
-    ) -> list[str]:
-        selected = ["envoy", "encharge"]
-        if serials and not site_only:
-            selected.append("iqevse")
-        if include_inverters:
-            selected.append("microinverter")
-        return selected
+    _legacy_selected_type_keys = staticmethod(legacy_type_defaults)
 
     def _stored_selected_type_keys(self) -> list[str]:
         if CONF_SELECTED_TYPE_KEYS in self._entry.data:
@@ -428,11 +420,18 @@ class OptionsFlowHandler(config_entries.OptionsFlow):  # type: ignore[misc]
             }
         )
 
-    def _build_general_settings_schema(self) -> probatio.Schema:
-        fast_default, slow_default = normalize_poll_intervals(
-            self._entry.options.get(OPT_FAST_POLL_INTERVAL, DEFAULT_FAST_POLL_INTERVAL),
-            self._entry.options.get(OPT_SLOW_POLL_INTERVAL, DEFAULT_SLOW_POLL_INTERVAL),
+    def _poll_intervals(self, changes: dict[str, Any] | None = None) -> tuple[int, int]:
+        """Use the setup scan interval until an explicit slow interval is saved."""
+        options = {**self._entry.options, **(changes or {})}
+        scan_interval = setup_scan_interval(self._entry.data.get(CONF_SCAN_INTERVAL))
+        return normalize_poll_intervals(
+            options.get(OPT_FAST_POLL_INTERVAL, DEFAULT_FAST_POLL_INTERVAL),
+            options.get(OPT_SLOW_POLL_INTERVAL),
+            slow_default=scan_interval,
         )
+
+    def _build_general_settings_schema(self) -> probatio.Schema:
+        fast_default, slow_default = self._poll_intervals()
         schema_fields: dict[probatio.Marker, object] = {
             probatio.Optional(
                 OPT_FAST_POLL_INTERVAL,
@@ -1551,10 +1550,7 @@ class OptionsFlowHandler(config_entries.OptionsFlow):  # type: ignore[misc]
                     data_schema=self.add_suggested_values_to_schema(schema, user_input),
                     errors=errors,
                 )
-            fast_poll, slow_poll = normalize_poll_intervals(
-                option_data.get(OPT_FAST_POLL_INTERVAL, DEFAULT_FAST_POLL_INTERVAL),
-                option_data.get(OPT_SLOW_POLL_INTERVAL, DEFAULT_SLOW_POLL_INTERVAL),
-            )
+            fast_poll, slow_poll = self._poll_intervals(option_data)
             option_data[OPT_FAST_POLL_INTERVAL] = fast_poll
             option_data[OPT_SLOW_POLL_INTERVAL] = slow_poll
             for field_key in _TYPE_FIELD_BY_KEY.values():

@@ -38,3 +38,15 @@ def normalize_selected_type_keys(
             if (key := normalize_type_key(item)) and (allowed is None or key in allowed)
         )
     )
+
+
+def legacy_type_defaults(
+    serials: list[str], include_inverters: bool, *, site_only: bool = False
+) -> list[str]:
+    """Reconstruct device choices for entries predating explicit type selection."""
+    selected = ["envoy", "encharge"]
+    if serials and not site_only:
+        selected.append("iqevse")
+    if include_inverters:
+        selected.append("microinverter")
+    return selected

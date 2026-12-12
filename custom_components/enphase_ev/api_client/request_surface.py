@@ -29,6 +29,7 @@ from .errors import (
     InvalidPayloadError,
     HttpUnauthorized,
     UnclassifiedForbiddenResponse,
+    _interpret_start_error,
     _is_enphase_login_wall,
     _is_scheduler_charging_mode_endpoint,
     _scheduler_error_context_from_text,
@@ -219,7 +220,7 @@ async def _json(
     ``allow_empty_success`` accepts an empty body after a successful status while
     preserving normal JSON validation for non-empty responses.
     ``retry_after_from_headers`` surfaces a valid error retry delay without
-    waiting for the body, so a caller's shorter timeout cannot hide the delay.
+    waiting for the body. Charging commands also surface a bare 429 immediately.
     """
     extra_headers = kwargs.pop("headers", None)
     use_cookie_header_only = kwargs.pop("use_cookie_header_only", False)
@@ -323,7 +324,7 @@ async def _json(
                                 allow_reauth
                                 and not hems_api_endpoint
                                 and not (
-                                    check_forbidden_login
+                                    (check_forbidden_login or retry_after_from_headers)
                                     and retry_after_seconds(retry_after)
                                 )
                             )
@@ -388,9 +389,14 @@ async def _json(
                                 self._mark_payload_healthy(endpoint or None)
                             return {}
                         if r.status >= 400:
-                            if (
-                                retry_after_from_headers
-                                and retry_after_seconds(r.headers.get("Retry-After"))
+                            if retry_after_from_headers and (
+                                (
+                                    r.status == 429
+                                    and endpoint.endswith(
+                                        ("/start_charging", "/stop_charging")
+                                    )
+                                )
+                                or retry_after_seconds(r.headers.get("Retry-After"))
                                 is not None
                             ):
                                 raise make_response_error(r, None)
@@ -507,6 +513,13 @@ async def _json(
                                     and self._is_invalid_charge_level_error(body_text)
                                 ),
                             )
+                            if r.status == 400 and endpoint.endswith("/start_charging"):
+                                # Preserve only the known outcome before discarding the body.
+                                setattr(
+                                    response_error,
+                                    "enphase_start_result",
+                                    _interpret_start_error(body_text or ""),
+                                )
                             if _is_scheduler_charging_mode_endpoint(endpoint):
                                 code, display = _scheduler_error_context_from_text(
                                     body_text

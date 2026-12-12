@@ -4,6 +4,7 @@ import asyncio
 from datetime import date, datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, Mock
+from zoneinfo import ZoneInfo
 
 import aiohttp
 import pytest
@@ -1206,6 +1207,41 @@ def test_next_tariff_rate_change_finds_time_and_season_boundaries() -> None:
     ) == datetime(2026, 3, 1, 0, 0, tzinfo=timezone.utc)
 
 
+@pytest.mark.parametrize(
+    ("local_time", "fold", "start", "end", "expected_utc"),
+    [
+        ((11, 1, 0, 15), 0, 90, 180, (8, 30)),
+        ((11, 1, 1, 45), 0, 90, 180, (9, 0)),
+        ((11, 1, 1, 15), 1, 90, 180, (9, 30)),
+        ((11, 1, 1, 45), 1, 90, 180, (11, 0)),
+        # Spring gaps can enter a window at 03:00, or skip it completely.
+        ((3, 8, 1, 45), 0, 150, 240, (10, 0)),
+        ((3, 8, 1, 45), 0, 90, 150, (10, 0)),
+    ],
+)
+def test_next_tariff_rate_change_tracks_clock_jumps(
+    local_time, fold, start, end, expected_utc
+) -> None:
+    zone = ZoneInfo("America/Los_Angeles")
+    when = datetime(2026, *local_time, tzinfo=zone, fold=fold)
+    periods = [
+        {"type": "off-peak", "rate": "0.1"},
+        {"type": "peak", "rate": "0.5", "startTime": start, "endTime": end},
+    ]
+    snapshot = parse_tariff_rate(
+        {"purchase": {"typeId": "tou", "seasons": [{"days": [{"periods": periods}]}]}},
+        "purchase",
+    )
+    boundary = next_tariff_rate_change(snapshot, when)
+    assert boundary.astimezone(timezone.utc) == datetime(
+        2026, when.month, when.day, *expected_utc, tzinfo=timezone.utc
+    )
+    assert boundary.timestamp() > when.timestamp()
+    assert current_tariff_rate_sensor_spec(snapshot, when)["state"] != (
+        current_tariff_rate_sensor_spec(snapshot, boundary)["state"]
+    )
+
+
 def test_next_tariff_rate_change_handles_missing_naive_and_unchanged_rates() -> None:
     snapshot = parse_tariff_rate(
         {
@@ -1231,6 +1267,8 @@ def test_next_tariff_rate_change_handles_missing_naive_and_unchanged_rates() -> 
     )
 
     assert next_tariff_rate_change(None, datetime(2026, 1, 1, 12, 0)) is None
+    empty = parse_tariff_rate({"buyback": {"typeId": "tou", "seasons": []}}, "buyback")
+    assert next_tariff_rate_change(empty, datetime(2026, 1, 1, 12)) is None
     assert (
         next_tariff_rate_change(
             snapshot,
@@ -1602,6 +1640,55 @@ async def test_tariff_runtime_uses_dated_buyback_when_export_seasons_empty(
     assert current is not None
     assert current["state"] == 0.0426
     assert "tariff_locator" not in current["attributes"]
+
+
+@pytest.mark.parametrize("read_failure", [False, True])
+async def test_dated_export_expires_at_site_midnight_without_new_rates(
+    hass, coordinator_factory, monkeypatch, read_failure
+) -> None:
+    coord = coordinator_factory()
+    coord._battery_timezone = None
+    coord.inventory_state.cloud_metadata["timezone"] = "Australia/Melbourne"
+    now = datetime(2026, 11, 30, 12, 59, tzinfo=timezone.utc)
+    monkeypatch.setattr(sensor_mod.dt_util, "now", lambda tz=None: now.astimezone(tz))
+    monkeypatch.setattr(sensor_mod.dt_util, "utcnow", lambda: now)
+    coord.client.site_tariff_bundle = AsyncMock(
+        return_value=({}, {"buyback": {"typeId": "tou", "seasons": []}})
+    )
+    coord.client.site_tariff_rates = AsyncMock(
+        side_effect=[
+            {"data": {"buyback": [{"start": 0, "end": 1439, "rate": 0.28}]}},
+            TimeoutError(),
+        ]
+    )
+    runtime = TariffRuntime(coord)
+    await runtime.async_refresh()
+    sensor = EnphaseCurrentTariffRateSensor(coord, is_import=False)
+    sensor.hass = hass
+    sensor.async_write_ha_state = MagicMock()
+    track = MagicMock()
+    monkeypatch.setattr(sensor_mod, "async_track_point_in_utc_time", track)
+    sensor._ensure_tariff_boundary_timer()
+    assert sensor.native_value == 0.28
+    assert coord.tariff_export_rate.request_date == date(2026, 11, 30)
+    _, callback, fire_at = track.call_args.args
+    assert fire_at == datetime(2026, 11, 30, 13, 0, tzinfo=timezone.utc)
+
+    now = fire_at
+    callback(now)
+    sensor.async_write_ha_state.assert_called_once_with()
+    assert sensor.native_value is None
+    assert not sensor.available
+    assert track.call_count == 1
+
+    if read_failure:
+        coord._endpoint_family_state(
+            TARIFF_DATED_RATES_ENDPOINT_FAMILY
+        ).next_retry_mono = None
+    await runtime.async_refresh(force=True)
+    assert coord.client.site_tariff_rates.await_count == (2 if read_failure else 1)
+    assert tariff_rate_sensor_specs(coord.tariff_export_rate) == ()
+    assert sensor.native_value is None
 
 
 @pytest.mark.asyncio
@@ -2735,6 +2822,30 @@ async def test_tariff_runtime_rejects_structural_time_and_tier_bounds(
         with pytest.raises(ServiceValidationError) as err:
             await TariffRuntime(coord).async_update_tariff(**kwargs)
         assert err.value.translation_key == "tariff_structure_invalid"
+    for start, end, weekdays in (
+        (-0.5, 60, [1]),
+        (0, 60.5, [1]),
+        (0, 60, [1.9]),
+        (0, 60, ["1.0000000000000001"]),
+        (0, 60, ["_1"]),
+        ("1__5", 60, [1]),
+        (0, 60, []),
+        (0, 60, "1"),
+    ):
+        period = {"id": "peak", "rate": "0.2", "startTime": start, "endTime": end}
+        branch = {
+            "typeKind": "single",
+            "typeId": "tou",
+            "seasons": [
+                {
+                    "id": "default",
+                    "days": [{"id": "week", "days": weekdays, "periods": [period]}],
+                }
+            ],
+        }
+        with pytest.raises(ServiceValidationError) as err:
+            await TariffRuntime(coord).async_update_tariff(purchase_tariff=branch)
+        assert err.value.translation_key == "tariff_structure_invalid"
     coord.client.site_tariff.assert_not_awaited()
     coord.client.site_tariff_update.assert_not_awaited()
 
@@ -2930,15 +3041,16 @@ async def test_tariff_runtime_rejects_invalid_billing_and_duplicates(
         )
     assert err.value.translation_key == "tariff_billing_frequency_invalid"
 
-    with pytest.raises(ServiceValidationError) as err:
-        await TariffRuntime(coord).async_update_tariff(
-            billing={
-                "billing_start_date": "2026-04-01",
-                "billing_frequency": "MONTH",
-                "billing_interval_value": 25,
-            }
-        )
-    assert err.value.translation_key == "tariff_billing_interval_invalid"
+    for interval in (25, 1.9, "1.0000000000000001", "NaN", "1e100000"):
+        with pytest.raises(ServiceValidationError) as err:
+            await TariffRuntime(coord).async_update_tariff(
+                billing={
+                    "billing_start_date": "2026-04-01",
+                    "billing_frequency": "MONTH",
+                    "billing_interval_value": interval,
+                }
+            )
+        assert err.value.translation_key == "tariff_billing_interval_invalid"
 
     duplicate_update = {
         "locator": {
