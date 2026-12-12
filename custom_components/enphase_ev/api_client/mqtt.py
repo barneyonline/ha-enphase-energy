@@ -27,6 +27,7 @@ from urllib.parse import urlencode
 import aiohttp
 
 from ..api_models import (
+    ALL_LIVE_FIELDS,
     LiveChargerPower,
     LiveStatusFrame,
     LiveStatusFrameRejection,
@@ -43,6 +44,19 @@ _LIVE_STATUS_GRID_RELAY_ENUM = {
     3: "OPER_RELAY_OFFGRID_AC_GRID_PRESENT",
     4: "OPER_RELAY_OFFGRID_READY_FOR_RESYNC_CMD",
     5: "OPER_RELAY_WAITING_TO_INITIALIZE_ON_GRID",
+}
+_GATEWAY_BATTERY_MODES = {
+    0: "backup_only",
+    1: "self-consumption",
+    2: "cost_savings",
+}
+_GENERATOR_RELAY_STATES = {
+    6: "OPER_RELAY_GEN_OPEN",
+    7: "OPER_RELAY_GEN_CLOSED",
+    8: "OPER_RELAY_GEN_STARTUP",
+    9: "OPER_RELAY_GEN_SYNC_READY",
+    10: "OPER_RELAY_GEN_AC_STABLE",
+    11: "OPER_RELAY_GEN_AC_UNSTABLE",
 }
 _LIVE_STATUS_MAX_PACKET = 64 * 1024
 _LIVE_STATUS_KEEPALIVE_S = 15
@@ -143,6 +157,7 @@ class MqttStreamSurface:
 
     _site: str
     _s: aiohttp.ClientSession
+    live_power_fields: frozenset[str] = ALL_LIVE_FIELDS
 
     @staticmethod
     def _coerce_text(value: object) -> str | None:
@@ -211,6 +226,7 @@ class MqttStreamSurface:
         first_frame_only: bool = False,
         chargers: ChargerMqttSubscription | None = None,
         first_site_deadline: float | None = None,
+        skip_site: Callable[[], bool] | None = None,
     ) -> None:
         """Read the live subscription until it closes or the caller cancels."""
         async with self._mqtt_subscription(
@@ -231,6 +247,7 @@ class MqttStreamSurface:
                     receive,
                     first_frame_only=first_frame_only,
                     chargers=chargers,
+                    skip_site=skip_site,
                     first_site_deadline=first_site_deadline,
                 )
             finally:
@@ -246,11 +263,17 @@ class MqttStreamSurface:
         first_frame_only: bool,
         chargers: ChargerMqttSubscription | None,
         first_site_deadline: float | None,
+        skip_site: Callable[[], bool] | None = None,
     ) -> None:
         topic_field = self._mqtt_string(topic)
         if chargers is None:
             await self._consume_live_readings(
-                ws, buffer, topic_field, receive, first_frame_only=first_frame_only
+                ws,
+                buffer,
+                topic_field,
+                receive,
+                first_frame_only=first_frame_only,
+                skip_site=skip_site,
             )
             return
         topics = (
@@ -290,6 +313,7 @@ class MqttStreamSurface:
         first_frame_only: bool,
         charger_read: _ChargerMqttRead | None = None,
         first_site_deadline: float | None = None,
+        skip_site: Callable[[], bool] | None = None,
     ) -> None:
         received_site = False
         loop = asyncio.get_running_loop()
@@ -307,6 +331,8 @@ class MqttStreamSurface:
                 if header == 0x90 and charger_read is not None and charger_read.pending:
                     charger_read.acknowledge(payload)
                 elif header == 0x30 and payload.startswith(topic_field):
+                    if skip_site is not None and skip_site():
+                        continue
                     if not (first_frame_only and received_site):
                         frame = self._decode_live_status_frame(
                             payload[len(topic_field) :]
@@ -783,17 +809,25 @@ class MqttStreamSurface:
             values[number] = value
         return values
 
-    @classmethod
-    def _decode_live_status_frame(cls, payload: bytes) -> LiveStatusObservation:
+    def _decode_live_status_frame(self, payload: bytes) -> LiveStatusObservation:
         """Decode one frame or return safe evidence of its rejected structure."""
         received_at = datetime.now(timezone.utc)
         try:
-            meters = cast(bytes | None, cls._live_status_fields(payload, {3: 2}).get(3))
+            meters = cast(
+                bytes | None, self._live_status_fields(payload, {3: 2}).get(3)
+            )
             if meters is None:
                 return LiveStatusFrameRejection(received_at, ("meters",))
-            fields = cls._live_status_fields(
-                meters, {1: 2, 2: 2, 3: 2, 4: 2, 5: 0, 6: 0}
-            )
+            groups = {1: "solar_w", 2: "battery_w", 3: "grid_w", 4: "home_w"}
+            wanted = {
+                group: 2
+                for group, field in groups.items()
+                if field in self.live_power_fields
+            }
+            wanted[5] = 0
+            if "battery_w" in self.live_power_fields:
+                wanted[6] = 0
+            fields = self._live_status_fields(meters, wanted)
             relay = _LIVE_STATUS_GRID_RELAY_ENUM.get(cast(int, fields.get(5, -1)))
             # Enphase declares both SoC and aggregate watts as implicit-presence
             # proto3 scalars. A present meter can omit its zero watts value.
@@ -801,35 +835,54 @@ class MqttStreamSurface:
             if charge > 100:
                 return LiveStatusFrameRejection(received_at)
             missing = []
-            powers = []
-            for group in (1, 2, 3, 4):
+            powers: dict[str, float] = {}
+            for group, field in groups.items():
+                if field not in self.live_power_fields:
+                    continue
                 group_bytes = cast(bytes | None, fields.get(group))
                 if group_bytes is None:
                     missing.append(f"meters.{group}")
                     continue
-                raw = cast(int, cls._live_status_fields(group_bytes, {1: 0}).get(1, 0))
+                raw = cast(int, self._live_status_fields(group_bytes, {1: 0}).get(1, 0))
                 signed = raw - (1 << 64) if raw >= 1 << 63 else raw
                 watts = signed / 1000
                 if abs(watts) >= EXTREME_SITE_POWER_W or (
                     group in {1, 4} and watts < 0
                 ):
                     return LiveStatusFrameRejection(received_at)
-                powers.append(watts)
+                powers[field] = watts
             if missing:
                 return LiveStatusFrameRejection(received_at, tuple(missing))
-            solar, battery, grid, home = powers
         except ValueError:
             return LiveStatusFrameRejection(received_at)
         return LiveStatusFrame(
-            solar,
-            home,
-            grid,
-            battery,
-            charge,
+            powers["solar_w"],
+            powers.get("home_w"),
+            powers.get("grid_w"),
+            powers.get("battery_w"),
+            charge if "battery_w" in powers else None,
             received_at,
             relay,
-            cls._decode_live_status_power_match(payload),
+            self._decode_live_status_power_match(payload),
+            gateway_battery_mode=self._optional_live_enum(
+                payload, 4, _GATEWAY_BATTERY_MODES
+            ),
+            generator_relay_status=self._optional_live_enum(
+                meters, 8, _GENERATOR_RELAY_STATES
+            ),
         )
+
+    @classmethod
+    def _optional_live_enum(
+        cls, message: bytes, field_number: int, states: dict[int, str]
+    ) -> str | None:
+        # Missing mode is ambiguous on older gateways. Only explicit zero
+        # establishes Full Backup. Ignore conflicting or mistyped optional data.
+        try:
+            fields = cls._live_status_fields(message, {field_number: 0})
+        except ValueError:
+            return None
+        return states.get(cast(int, fields.get(field_number, -1)))
 
     @classmethod
     def _decode_live_status_power_match(

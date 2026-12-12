@@ -6,6 +6,17 @@ from datetime import datetime
 type CookieJar = dict[str, str]
 type HeaderMap = dict[str, str]
 
+# Map stable entity keys to the fields used by the capture response.
+LIVE_STATUS_FIELDS = {
+    "current_production_power": "solar_w",
+    "site_consumption_power": "home_w",
+    "grid_power": "grid_w",
+    "battery_power": "battery_w",
+    "battery_overall_charge": "battery_charge_pct",
+}
+# Battery watts and charge are required together on battery sites.
+ALL_LIVE_FIELDS = frozenset(LIVE_STATUS_FIELDS.values())
+
 
 @dataclass(slots=True)
 class AuthTokens:
@@ -73,13 +84,15 @@ class LiveStatusFrame:
     """Measurements from one complete frame, with local UTC receipt time."""
 
     solar_w: float
-    home_w: float
-    grid_w: float
-    battery_w: float
-    battery_charge_pct: int
+    home_w: float | None
+    grid_w: float | None
+    battery_w: float | None
+    battery_charge_pct: int | None
     received_at: datetime
     grid_relay: str | None = None
     power_match: LiveStatusPowerMatch | None = None
+    gateway_battery_mode: str | None = None
+    generator_relay_status: str | None = None
 
     def as_dict(self) -> dict[str, object]:
         """Return measurements without authorizer or gateway identifiers."""
@@ -90,6 +103,8 @@ class LiveStatusFrame:
             "battery_w": self.battery_w,
             "battery_charge_pct": self.battery_charge_pct,
             "grid_relay": self.grid_relay,
+            "gateway_battery_mode": self.gateway_battery_mode,
+            "generator_relay_status": self.generator_relay_status,
             "power_match": self.power_match.as_dict() if self.power_match else None,
             "received_at_utc": self.received_at.isoformat(),
         }

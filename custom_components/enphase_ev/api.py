@@ -454,6 +454,7 @@ class EnphaseEVClient(MqttStreamSurface):
         await asyncio.shield(self._session_close_task)
 
     async def _async_close_sessions(self) -> None:
+        await self._live_status_sessions.stop_site_stream()
         sessions = (self._cookie_header_session, self._guarded_read_session)
         self._cookie_header_session = None
         self._guarded_read_session = None
@@ -2349,9 +2350,13 @@ class EnphaseEVClient(MqttStreamSurface):
             receive_charger=receive_charger,
         )
 
-    async def read_live_power_sample(self, serial_num: str) -> LiveStatusFrame | None:
+    async def read_live_power_sample(
+        self, serial_num: str, *, interval_s: float = 0
+    ) -> LiveStatusFrame | None:
         """Read the first complete frame for a scheduled update."""
-        return await api_dashboard_surface.read_live_power_sample(self, serial_num)
+        return await api_dashboard_surface.read_live_power_sample(
+            self, serial_num, interval_s=interval_s
+        )
 
     async def read_live_power_with_chargers(
         self,

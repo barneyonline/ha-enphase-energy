@@ -320,7 +320,8 @@ async def async_setup_entry(
     entry: EnphaseConfigEntry,
     async_add_entities: AddEntitiesCallback,
 ) -> None:
-    coord: EnphaseCoordinator = get_runtime_data(entry).coordinator
+    runtime = get_runtime_data(entry)
+    coord: EnphaseCoordinator = runtime.coordinator
     ent_reg = er.async_get(hass)
     registry_setup = EnphaseSensorRegistrySetup(
         ent_reg,
@@ -595,16 +596,28 @@ async def async_setup_entry(
             "current_production_power",
             EnphaseCurrentPowerConsumptionSensor(coord),
         )
-        if _site_lifetime_power_channel_present("consumption"):
+        has_consumption = _site_lifetime_power_channel_present("consumption")
+        has_grid = _site_lifetime_power_channel_present(
+            "grid_import"
+        ) or _site_lifetime_power_channel_present("grid_export")
+        # A missing or disabled battery entity is not evidence of a battery-free site.
+        battery_absent = not site_has_battery or (
+            inventory_ready
+            and getattr(coord, "battery_has_encharge", None) is None
+            and not _has_type(coord, "encharge")
+            and not battery_device_available
+        )
+        runtime.configure_live_meters(
+            battery=not battery_absent, consumption=has_consumption, grid=has_grid
+        )
+        if has_consumption:
             _add_site_entity(
                 "site_consumption_power",
                 EnphaseSiteConsumptionPowerSensor(coord),
             )
         else:
             _async_remove_site_sensor_entity("site_consumption_power")
-        if _site_lifetime_power_channel_present(
-            "grid_import"
-        ) or _site_lifetime_power_channel_present("grid_export"):
+        if has_grid:
             _add_site_entity("grid_power", EnphaseGridPowerSensor(coord))
         else:
             _async_remove_site_sensor_entity("grid_power")
@@ -1217,7 +1230,8 @@ async def async_setup_entry(
         return (
             _directional_battery_power_registration_ready(),
             bool(getattr(coord, "_devices_inventory_ready", False)),
-            _site_has_battery(coord),
+            getattr(coord, "battery_has_encharge", None),
+            _has_type(coord, "encharge"),
             getattr(coord, "battery_has_enpower", None),
             bool(getattr(coord, "include_inverters", True)),
             _type_available(coord, "envoy"),
@@ -4031,7 +4045,38 @@ class EnphaseBatteryLastReportedSensor(_SiteBaseEntity):
         }
 
 
-class EnphaseBatteryModeSensor(_SiteBaseEntity):
+class _LiveModeSensor(_SiteBaseEntity):
+    """Listen to shared frames without requiring these entities for sampling."""
+
+    _unrecorded_attributes = _SiteBaseEntity._unrecorded_attributes | {
+        "live_status_received_at_utc",
+        "gateway_battery_mode_received_at_utc",
+        "generator_relay_received_at_utc",
+    }
+    _live_status: LiveStatusRuntime | None = None
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        entry = getattr(self._coord, "config_entry", None)
+        runtime = getattr(entry, "runtime_data", None)
+        if isinstance(runtime, EnphaseRuntimeData):
+            self._live_status = runtime.live_status
+            self.async_on_remove(
+                self._live_status.subscribe_modes(self.async_write_ha_state)
+            )
+
+    def _mode_attributes(self, field: str, timestamp: str) -> dict[str, str]:
+        """Publish a reported mode with its own observation time."""
+        if (
+            self._live_status is not None
+            and (frame := self._live_status.mode_snapshot) is not None
+            and (value := getattr(frame, field)) is not None
+        ):
+            return {field: value, timestamp: frame.received_at.isoformat()}
+        return {}
+
+
+class EnphaseBatteryModeSensor(_LiveModeSensor):
     _attr_translation_key = "battery_mode"
     _attr_icon = "mdi:battery"
     _attr_entity_category = EntityCategory.DIAGNOSTIC
@@ -4065,7 +4110,11 @@ class EnphaseBatteryModeSensor(_SiteBaseEntity):
     def available(self) -> bool:
         if not super().available:
             return False
-        return self.native_value is not None
+        return self.native_value is not None or (
+            self._live_status is not None
+            and (frame := self._live_status.mode_snapshot) is not None
+            and frame.gateway_battery_mode is not None
+        )
 
     @property
     def native_value(self) -> Any:
@@ -4076,7 +4125,7 @@ class EnphaseBatteryModeSensor(_SiteBaseEntity):
 
     @property
     def extra_state_attributes(self) -> Any:
-        return {
+        attributes = {
             "mode_raw": self._mode_raw(),
             "charge_from_grid_allowed": self._coord.battery_charge_from_grid_allowed,
             "discharge_to_grid_allowed": self._coord.battery_discharge_to_grid_allowed,
@@ -4098,26 +4147,21 @@ class EnphaseBatteryModeSensor(_SiteBaseEntity):
             ),
         }
 
+        # Gateway operating mode is independent of grid import/export permissions
+        # and is not authoritative for the configured System Profile.
+        attributes.update(
+            self._mode_attributes(
+                "gateway_battery_mode", "gateway_battery_mode_received_at_utc"
+            )
+        )
+        return attributes
 
-class EnphaseGridModeSensor(_SiteBaseEntity):
+
+class EnphaseGridModeSensor(_LiveModeSensor):
     _attr_translation_key = "grid_mode"
-    _unrecorded_attributes = _SiteBaseEntity._unrecorded_attributes | {
-        "live_status_received_at_utc"
-    }
-    _live_status: LiveStatusRuntime | None = None
 
     def __init__(self, coord: EnphaseCoordinator) -> None:
         super().__init__(coord, "grid_mode", "Grid Mode", type_key="enpower")
-
-    async def async_added_to_hass(self) -> None:
-        await super().async_added_to_hass()
-        entry = getattr(self._coord, "config_entry", None)
-        runtime = getattr(entry, "runtime_data", None)
-        if isinstance(runtime, EnphaseRuntimeData):
-            self._live_status = runtime.live_status
-            self.async_on_remove(
-                self._live_status.subscribe_grid_mode(self.async_write_ha_state)
-            )
 
     @property
     def available(self) -> bool:
@@ -4130,7 +4174,11 @@ class EnphaseGridModeSensor(_SiteBaseEntity):
             return False
         if (
             self._live_status is not None
-            and self._live_status.grid_mode_snapshot is not None
+            and (frame := self._live_status.mode_snapshot) is not None
+            and (
+                self._live_status.grid_mode_snapshot is not None
+                or frame.generator_relay_status is not None
+            )
         ):
             return True
         if self._coord.last_success_utc is not None:
@@ -4186,6 +4234,11 @@ class EnphaseGridModeSensor(_SiteBaseEntity):
                 grid_relay=frame.grid_relay,
                 live_status_received_at_utc=frame.received_at.isoformat(),
             )
+        attributes.update(
+            self._mode_attributes(
+                "generator_relay_status", "generator_relay_received_at_utc"
+            )
+        )
         return attributes
 
     @property

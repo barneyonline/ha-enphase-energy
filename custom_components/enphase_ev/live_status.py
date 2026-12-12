@@ -15,6 +15,8 @@ import aiohttp
 
 from .api_client.errors import Unauthorized
 from .api_models import (
+    LIVE_STATUS_FIELDS as LIVE_STATUS_FIELDS,
+    ALL_LIVE_FIELDS,
     LiveChargerPower,
     LivePowerReading,
     LivePowerSample,
@@ -35,15 +37,6 @@ _LIVE_POWER_START_TIMEOUT_S = 25
 _MQTT_SAMPLE_MAX_AGE_INTERVALS = 2
 _LIVE_CHARGER_FRESHNESS_S = 25
 _LOGGER = logging.getLogger(__name__)
-
-# Map stable entity keys to the fields used by the capture response.
-LIVE_STATUS_FIELDS = {
-    "current_production_power": "solar_w",
-    "site_consumption_power": "home_w",
-    "grid_power": "grid_w",
-    "battery_power": "battery_w",
-    "battery_overall_charge": "battery_charge_pct",
-}
 
 
 @dataclass(frozen=True, slots=True)
@@ -66,6 +59,7 @@ class LiveStatusRuntime:
     """Own Live Status for one loaded entry alongside normal polling."""
 
     def __init__(self) -> None:
+        self._required_fields = ALL_LIVE_FIELDS
         self._snapshot: LiveStatusFrame | None = None
         self._sample: LiveStatusFrame | None = None
         self._sample_gateway: str | None = None
@@ -77,7 +71,7 @@ class LiveStatusRuntime:
         self._sample_set_interval: Callable[[timedelta], None] | None = None
         self._listeners: dict[str, LiveStatusSensorListener] = {}
         self._session_listeners: set[Callable[[], None]] = set()
-        self._grid_mode_listeners: set[Callable[[], None]] = set()
+        self._mode_listeners: set[Callable[[], None]] = set()
         self._charger_listeners: dict[str, Callable[[], None]] = {}
         self._charger_samples: dict[str, LiveChargerPower] = {}
         self._charger_sample_expiries: dict[str, tuple[float, asyncio.TimerHandle]] = {}
@@ -108,7 +102,7 @@ class LiveStatusRuntime:
 
     @property
     def snapshot(self) -> LiveStatusFrame | None:
-        """Return the current frame selected for the five display entities."""
+        """Return the current frame selected for the available display entities."""
         return self._snapshot or self._sample
 
     @property
@@ -128,10 +122,34 @@ class LiveStatusRuntime:
         """Expose the current on-demand session deadline."""
         return self._live_power_ends_at
 
+    def configure_fields(self, fields: frozenset[str]) -> None:
+        """Invalidate the old frame when discovery changes the meter requirements."""
+        if fields == self._required_fields:
+            return
+        self._required_fields = fields
+        self._capture_gateway = None
+        self._observed_battery_charge = False
+        self._observed_grid_import = False
+        self._clear_sample()
+        if self._session_gateway is not None:
+            assert self._task is not None
+            self._task.cancel()
+            self._end_session("meters_changed")
+        self.notify_session()
+        self.prime_sampling()
+
     @property
     def sensors_ready(self) -> bool:
-        """Return whether all five existing sensors can receive a frame."""
-        return LIVE_STATUS_FIELDS.keys() <= self._listeners.keys()
+        """Require every discovered power sensor, even when one was disabled."""
+        return self._required_fields <= {
+            LIVE_STATUS_FIELDS[key] for key in self._listeners
+        }
+
+    def frame_for(self, key: str) -> LiveStatusFrame | None:
+        """Exclude provisional listeners after inventory rules out their meter."""
+        return (
+            self.snapshot if LIVE_STATUS_FIELDS[key] in self._required_fields else None
+        )
 
     @property
     def sampling_enabled(self) -> bool:
@@ -139,10 +157,18 @@ class LiveStatusRuntime:
         return self._sample_tick is not None
 
     @property
+    def mode_snapshot(self) -> LiveStatusFrame | None:
+        """Use operational readings, excluding diagnostic-only captures."""
+        # A diagnostic overlay must neither supply relay data nor relabel an
+        # older scheduled reading with the overlay's live timestamp/source.
+        if self._snapshot is not None and not self.live_power_active:
+            return None
+        return self.snapshot
+
+    @property
     def grid_mode_snapshot(self) -> tuple[str, LiveStatusFrame] | None:
         """Return the meter frame and its usable relay mode for display."""
-        frame = self.snapshot
-        if (self.sampling_enabled or self.live_power_active) and frame is not None:
+        if (frame := self.mode_snapshot) is not None:
             if (mode := normalize_grid_mode_status_value(frame.grid_relay)) is not None:
                 return mode, frame
         return None
@@ -161,12 +187,10 @@ class LiveStatusRuntime:
         await ready.wait()
         return True
 
-    def subscribe_grid_mode(
-        self, write_state: Callable[[], None]
-    ) -> Callable[[], None]:
-        """Publish Grid Mode alongside the power entities."""
-        self._grid_mode_listeners.add(write_state)
-        return lambda: self._grid_mode_listeners.discard(write_state)
+    def subscribe_modes(self, write_state: Callable[[], None]) -> Callable[[], None]:
+        """Publish Battery Mode and Grid Mode alongside the power entities."""
+        self._mode_listeners.add(write_state)
+        return lambda: self._mode_listeners.discard(write_state)
 
     @property
     def charger_serials(self) -> tuple[str, ...]:
@@ -242,7 +266,7 @@ class LiveStatusRuntime:
         self._sample = without_relay(self._sample)
         self._snapshot = without_relay(self._snapshot)
         self._pending_frame = without_relay(self._pending_frame)
-        self._publish_grid_mode()
+        self._publish_modes()
 
     @property
     def sensor_entity_ids(self) -> dict[str, str]:
@@ -251,6 +275,7 @@ class LiveStatusRuntime:
             LIVE_STATUS_FIELDS[key]: listener.entity_id()
             for key, listener in self._listeners.items()
             if listener.entity_id is not None
+            and LIVE_STATUS_FIELDS[key] in self._required_fields
         }
 
     def subscribe_session(self, write_state: Callable[[], None]) -> Callable[[], None]:
@@ -387,12 +412,14 @@ class LiveStatusRuntime:
         async def sample(serial: str, ready: asyncio.Event) -> None:
             nonlocal retry_at, sampled_at
             seen_chargers: set[str] = set()
+            fields = self._required_fields
             published_site: LiveStatusFrame | None = None
 
             def current() -> bool:
                 return (
                     self._sample_tick is tick
                     and self.sensors_ready
+                    and fields == self._required_fields
                     and not self._unloading_platforms
                     and serial == gateway_serial()
                 )
@@ -595,7 +622,7 @@ class LiveStatusRuntime:
         *,
         display: bool,
     ) -> dict[str, object]:
-        """Start one capture or display session if the five entities are loaded."""
+        """Start one capture or display session if the required entities are loaded."""
         if self._task is not None and not self._task.done():
             return self.report("already_running")
         if not self.sensors_ready:
@@ -628,8 +655,12 @@ class LiveStatusRuntime:
             if display:
                 self._queue_frame(loop, frame)
             else:
-                self._observed_battery_charge |= frame.battery_w < 0
-                self._observed_grid_import |= frame.grid_w > 0
+                self._observed_battery_charge |= (
+                    frame.battery_w is not None and frame.battery_w < 0
+                )
+                self._observed_grid_import |= (
+                    frame.grid_w is not None and frame.grid_w > 0
+                )
 
         def stream_ended() -> None:
             nonlocal accepting_frames
@@ -798,10 +829,10 @@ class LiveStatusRuntime:
     def _publish(self) -> None:
         for listener in self._listeners.values():
             listener.write_state()
-        self._publish_grid_mode()
+        self._publish_modes()
         if self.source != self._notified_source:
             self.notify_session()
 
-    def _publish_grid_mode(self) -> None:
-        for write_state in self._grid_mode_listeners:
+    def _publish_modes(self) -> None:
+        for write_state in self._mode_listeners:
             write_state()
