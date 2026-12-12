@@ -683,8 +683,8 @@ async def test_short_authorizer_window_remains_available_to_the_site():
     client.start_live_stream.assert_not_awaited()
 
 
-@pytest.mark.parametrize("status", [429, 503])
-async def test_combined_handshake_retry_after_skips_a_second_socket(status):
+@pytest.mark.parametrize(("status", "header"), [(429, None), (429, "60"), (503, "60")])
+async def test_combined_handshake_rate_limit_skips_a_second_socket(status, header):
     client = make_client()
     client.site_livestream_authorizer = AsyncMock(return_value=_authorizer())
     client.start_live_stream = AsyncMock(
@@ -695,7 +695,10 @@ async def test_combined_handshake_retry_after_skips_a_second_socket(status):
         }
     )
     retry = aiohttp.ClientResponseError(
-        None, (), status=status, headers={"Retry-After": "60"}
+        None,
+        (),
+        status=status,
+        headers={"Retry-After": header} if header is not None else None,
     )
     client._s.ws_connect = Mock(side_effect=retry)
 
@@ -1004,9 +1007,12 @@ async def test_grid_readback_replaces_only_an_older_shared_relay(hass, trial_lis
         await trial.async_stop_sampling()
 
 
-async def test_scheduled_mqtt_refresh_and_expiry(hass, trial_listeners):
+async def test_scheduled_mqtt_refresh_and_expiry(hass, trial_listeners, monkeypatch):
     trial, writes, _ = trial_listeners
-    interval = 0.02
+    loop = asyncio.get_running_loop()
+    clock = loop.time
+    elapsed = 0
+    monkeypatch.setattr(loop, "time", lambda: clock() + elapsed)
     first, second = _frame(74), _frame(75)
     events = asyncio.Queue()
 
@@ -1017,16 +1023,19 @@ async def test_scheduled_mqtt_refresh_and_expiry(hass, trial_listeners):
 
     frames = iter((first, second))
     trial.start_sampling(
-        hass, lambda: RANDOM_SERIAL, sample, interval=timedelta(seconds=interval)
+        hass, lambda: RANDOM_SERIAL, sample, interval=timedelta(seconds=30)
     )
     try:
         assert await asyncio.wait_for(events.get(), 1) == "polling"
         assert trial.snapshot is first
+        elapsed = 31
         assert await asyncio.wait_for(events.get(), 1) == "mqtt_sample"
         assert trial.snapshot is second
+        elapsed = 62
         assert await asyncio.wait_for(events.get(), 1) == "mqtt_sample"
         assert trial.snapshot is second
-        await asyncio.sleep(5 * interval)
+        elapsed = 93
+        assert await asyncio.wait_for(events.get(), 1) == "polling"
         assert trial.snapshot is None
         assert trial.source == "polling"
         assert writes.call_count == 15
@@ -1524,29 +1533,53 @@ async def test_diagnostic_display_notifies_switch_on_source_changes(
         unsubscribe()
 
 
-@pytest.mark.parametrize("retry_after", [False, True])
-async def test_scheduled_mqtt_respects_retry_after(hass, trial_listeners, retry_after):
+@pytest.mark.parametrize(
+    ("status", "header", "cooldown"),
+    [(429, None, 120), (429, "900", 900), (503, None, 30)],
+)
+async def test_scheduled_mqtt_backs_off_and_recovers(
+    hass, trial_listeners, monkeypatch, status, header, cooldown
+):
     trial, _, _ = trial_listeners
+    loop = asyncio.get_running_loop()
+    clock = loop.time
+    elapsed = 0
+    monkeypatch.setattr(loop, "time", lambda: clock() + elapsed)
     error = aiohttp.ClientResponseError(
         request_info=Mock(),
         history=(),
-        status=429,
-        headers={"Retry-After": "1"} if retry_after else None,
+        status=status,
+        headers={"Retry-After": header} if header is not None else None,
     )
-    sample = AsyncMock(side_effect=error)
+    attempted = asyncio.Event()
+    frame = _frame()
+
+    async def read(_serial, _publish):
+        if sample.await_count == 1:
+            raise error
+        attempted.set()
+        return frame
+
+    sample = AsyncMock(side_effect=read)
     trial.start_sampling(
-        hass, lambda: RANDOM_SERIAL, sample, interval=timedelta(seconds=0.02)
+        hass, lambda: RANDOM_SERIAL, sample, interval=timedelta(seconds=30)
     )
     try:
-        await asyncio.wait_for(trial._sample_task, 1)
-        trial.update_sampling_interval(timedelta(seconds=0.025))
-        await asyncio.sleep(0.05)
-        if retry_after:
-            sample.assert_awaited_once()
-            assert trial._sample_timer.when() > asyncio.get_running_loop().time() + 0.5
-        else:
-            assert sample.await_count > 1
+        await trial._sample_task
+        elapsed = 31 if cooldown > 30 else 15
+        for _ in range(3):
+            await asyncio.sleep(0)
+        sample.assert_awaited_once()
         assert trial.source == "polling"
+        assert trial._sample_timer.when() == pytest.approx(
+            clock() + cooldown, abs=0.5, rel=0
+        )
+
+        elapsed = cooldown + 1
+        await asyncio.wait_for(attempted.wait(), 1)
+        await trial._sample_task
+        assert sample.await_count == 2
+        assert trial.snapshot is frame
     finally:
         await trial.async_stop_sampling()
 
@@ -1588,8 +1621,10 @@ async def test_live_power_expires_and_cleans_up(
     hass, trial_listeners, monkeypatch, first_frame
 ):
     trial, _, _ = trial_listeners
-    monkeypatch.setattr(live_status, "_LIVE_POWER_START_TIMEOUT_S", 0.02)
-    monkeypatch.setattr(live_status, "LIVE_STATUS_FRESHNESS_S", 0.02)
+    loop = asyncio.get_running_loop()
+    clock = loop.time
+    elapsed = 0
+    monkeypatch.setattr(loop, "time", lambda: clock() + elapsed)
     sample_closed = asyncio.Event()
     sample_started = asyncio.Event()
     stream_started = asyncio.Event()
@@ -1619,6 +1654,7 @@ async def test_live_power_expires_and_cleans_up(
         assert trial.live_power_active
         assert trial.live_power_ends_at
         assert trial.source == ("live_status" if first_frame else "polling")
+        elapsed = 6 if first_frame else 26
         with pytest.raises(asyncio.CancelledError):
             await asyncio.wait_for(trial._task, 1)
         assert not trial.live_power_active

@@ -9,7 +9,7 @@ from builtins import ExceptionGroup
 from collections.abc import Callable
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import date, datetime, timezone
 from functools import partial
 from typing import TYPE_CHECKING, Any, cast
@@ -24,7 +24,7 @@ from ..api_models import (
     LiveStatusFrame,
     LiveStatusObservation,
 )
-from ..cloud_retry import retry_after_delay
+from ..cloud_retry import live_status_retry_delay
 from ..const import (
     BASE_URL,
 )
@@ -72,7 +72,28 @@ _CHARGER_START_TIMEOUT_S = 3
 _CHARGER_LEASE_MAX_S = 15 * 60
 _COMBINED_SITE_START_TIMEOUT_S = 5
 _SITE_FALLBACK_BUDGET_S = 5
+_COMBINED_SAMPLE_RETRY_S = 5 * 60
 _EVSE_TOPIC = re.compile(r"v1/evse/[a-z0-9_-]{1,32}/live-stream/([A-Za-z0-9_-]{1,64})")
+
+
+@dataclass(slots=True)
+class _ScheduledCombinedRoute:
+    """Remember failures where only the site-only connection could read data."""
+
+    gateway: str
+    chargers: frozenset[str]
+    failed_once: bool = False
+    retry_at: float = 0.0
+
+    def record_success(self) -> None:
+        self.failed_once = False
+        self.retry_at = 0.0
+
+    def record_fallback(self, now: float) -> None:
+        if self.failed_once:
+            self.retry_at = now + _COMBINED_SAMPLE_RETRY_S
+        else:
+            self.failed_once = True
 
 
 class SiteLiveStatusSessions:
@@ -85,6 +106,20 @@ class SiteLiveStatusSessions:
         self.charger_topic_lease: tuple[float, dict[str, str]] = (0.0, {})
         self.charger_lease_generation = 0
         self.charger_monitoring_until = 0.0
+        self._scheduled_route: _ScheduledCombinedRoute | None = None
+
+    def scheduled_route(
+        self, gateway: str, serials: tuple[str, ...]
+    ) -> _ScheduledCombinedRoute | None:
+        """Keep evidence only for the latest gateway and active charger set."""
+        chargers = frozenset(serials)
+        route = self._scheduled_route
+        if not chargers:
+            route = None
+        elif route is None or route.gateway != gateway or route.chargers != chargers:
+            route = _ScheduledCombinedRoute(gateway, chargers)
+        self._scheduled_route = route
+        return route
 
     def invalidate_charger_lease(self) -> None:
         """Forget topics after an explicit stop of the shared EVSE stream."""
@@ -391,7 +426,7 @@ async def _live_charger_subscription(
         return None
 
     def defer_retry(error: Exception) -> bool:
-        if (delay := retry_after_delay(error)) is None:
+        if (delay := live_status_retry_delay(error)) is None:
             return False
         sessions.charger_retry_at = max(sessions.charger_retry_at, loop.time() + delay)
         return True
@@ -471,6 +506,11 @@ async def capture_live_status(
         return
     sessions.trial = asyncio.current_task()
     loop = asyncio.get_running_loop()
+    route = (
+        sessions.scheduled_route(serial_num, charger_serials)
+        if first_frame_only
+        else None
+    )
     max_session_s = (
         _LIVE_STATUS_MAX_SESSION_S if set_deadline is None else LIVE_POWER_MAX_SESSION_S
     )
@@ -514,21 +554,33 @@ async def capture_live_status(
             limit.reschedule(deadline)
             if set_deadline is not None:
                 set_deadline(deadline)
+            receive_site_only = receive
             if (
                 charger_serials
                 and receive_charger is not None
+                and (route is None or loop.time() >= route.retry_at)
                 and loop.time() + _CHARGER_START_TIMEOUT_S + _SITE_FALLBACK_BUDGET_S
                 < deadline
             ):
                 sessions.charger_monitoring_until = (
                     loop.time() + _CHARGER_START_TIMEOUT_S
                 )
+                received_charger = False
+
+                def combined_receive_charger(reading: LiveChargerPower) -> None:
+                    nonlocal received_charger
+                    received_charger = True
+                    assert receive_charger is not None
+                    receive_charger(reading)
+                    if route is not None:
+                        route.record_success()
+
                 try:
                     chargers = await _live_charger_subscription(
                         self,
                         charger_serials,
                         meter_requests,
-                        receive_charger,
+                        combined_receive_charger,
                         requested_until=deadline if set_deadline is not None else None,
                     )
                 finally:
@@ -544,7 +596,10 @@ async def capture_live_status(
 
                     def combined_receive(observation: LiveStatusObservation) -> None:
                         nonlocal received_site
-                        received_site |= isinstance(observation, LiveStatusFrame)
+                        if isinstance(observation, LiveStatusFrame):
+                            if not received_site and route is not None:
+                                route.record_success()
+                            received_site = True
                         receive(observation)
 
                     def combined_ended() -> None:
@@ -582,17 +637,28 @@ async def capture_live_status(
                         OSError,
                         OverflowError,
                     ) as err:
-                        if received_site or retry_after_delay(err) is not None:
+                        if received_site or live_status_retry_delay(err) is not None:
                             raise
                     else:
                         if received_site:
                             return
                     finally:
                         sessions.charger_monitoring_until = 0.0
+                    if route is not None and not received_charger:
+
+                        def receive_after_failed_combined(
+                            observation: LiveStatusObservation,
+                            observed_route: _ScheduledCombinedRoute = route,
+                        ) -> None:
+                            if isinstance(observation, LiveStatusFrame):
+                                observed_route.record_fallback(loop.time())
+                            receive(observation)
+
+                        receive_site_only = receive_after_failed_combined
             await self._read_live_status_frames(
                 *parameters,
                 connect_deadline=min(deadline, loop.time() + 10),
-                receive=receive,
+                receive=receive_site_only,
                 stream_ended=stream_ended,
                 first_frame_only=first_frame_only,
             )
@@ -634,8 +700,6 @@ async def read_live_power_with_chargers(
                 publish(observation)
 
     def receive_charger(observation: LiveChargerPower) -> None:
-        if observation.serial in chargers:
-            return
         chargers[observation.serial] = observation
         if publish is not None:
             publish(observation)
@@ -652,7 +716,9 @@ async def read_live_power_with_chargers(
             receive_charger=receive_charger,
         )
     except (aiohttp.ClientError, OSError, ValueError) as err:
-        if (sample is None and not chargers) or retry_after_delay(err) is not None:
+        if (sample is None and not chargers) or live_status_retry_delay(
+            err
+        ) is not None:
             raise
     return LivePowerSample(sample, tuple(chargers.values()))
 
