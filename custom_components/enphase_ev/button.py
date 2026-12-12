@@ -36,6 +36,7 @@ from .runtime_helpers import (
 )
 from .labels import battery_schedule_button_label
 from .runtime_data import EnphaseConfigEntry, get_runtime_data
+from .schedule_editor_helpers import schedule_submission
 from .serial_entity_metadata import CHARGER_BUTTON_UNIQUE_SUFFIXES
 
 PARALLEL_UPDATES = 0
@@ -330,7 +331,7 @@ class _BatteryScheduleButton(BatteryScheduleEditorEntity, ButtonEntity):  # type
 
     def _show_success_notification(self, *, action: str, body: str | None) -> None:
         message = str(body).strip() if isinstance(body, str) else ""
-        if not message:
+        if not message or not self._coord.runtime_active:
             return
         persistent_notification.async_create(
             self.hass,
@@ -388,6 +389,12 @@ class BatteryScheduleSaveButton(_BatteryScheduleButton):
         if self._editor is None:
             return
         success_label = self._schedule_result_label()
+        if (missing := self._editor.edit.missing_record) is not None:
+            raise ServiceValidationError(
+                translation_domain=DOMAIN,
+                translation_key="battery_schedule_id_not_found",
+                translation_placeholders={"schedule_id": missing.schedule_id},
+            )
         service = "add_schedule" if self._editor.is_creating else "update_schedule"
         selected_schedule = self._editor.get_schedule(
             self._editor.edit.selected_schedule_id
@@ -404,20 +411,23 @@ class BatteryScheduleSaveButton(_BatteryScheduleButton):
             "limit": int(self._editor.edit.limit),
             "days": days_list_from_editor(self._editor.edit.days),
         }
-        if self._editor.is_creating:
+        with schedule_submission(self._editor.edit, self._coord):
+            on_created = None
+            if self._editor.is_creating:
+                on_created = self._editor.create_acknowledgement()
+            elif self._editor.edit.selected_schedule_id is None:
+                return
+            else:
+                service_data["schedule_id"] = self._editor.edit.selected_schedule_id
+                service_data["confirm"] = True
             await self.hass.services.async_call(
                 DOMAIN, service, service_data, blocking=True
             )
+            if not self._coord.runtime_active:
+                return
+            if on_created is not None:
+                on_created()
             self._show_success_notification(action="save", body=success_label)
-            return
-        if self._editor.edit.selected_schedule_id is None:
-            return
-        service_data["schedule_id"] = self._editor.edit.selected_schedule_id
-        service_data["confirm"] = True
-        await self.hass.services.async_call(
-            DOMAIN, service, service_data, blocking=True
-        )
-        self._show_success_notification(action="save", body=success_label)
 
 
 class BatteryScheduleDeleteButton(_BatteryScheduleButton):
@@ -538,6 +548,11 @@ class EvseScheduleSaveButton(_EvseScheduleButton):
         if self._editor is None:
             return
         form = self._editor.form_state(self._sn)
+        if form.missing_record is not None:
+            raise ServiceValidationError(
+                translation_domain=DOMAIN,
+                translation_key="evse_schedule_change_rejected",
+            )
         if not any(form.days.values()):
             raise ServiceValidationError(
                 "Select at least one weekday for the schedule.",
@@ -555,12 +570,20 @@ class EvseScheduleSaveButton(_EvseScheduleButton):
             return
         slot = self._editor.build_slot_payload(self._sn)
         slot["days"] = evse_days_list_from_editor(form.days)
-        if not await schedule_sync.async_upsert_slot(self._sn, slot):
-            raise ServiceValidationError(
-                "Enphase rejected the schedule change.",
-                translation_domain=DOMAIN,
-                translation_key="evse_schedule_change_rejected",
+        with schedule_submission(form, self._coord, self._sn):
+            on_created = (
+                self._editor.create_acknowledgement(self._sn)
+                if form.create_mode
+                else None
             )
+            if not await schedule_sync.async_upsert_slot(
+                self._sn, slot, on_created=on_created
+            ):
+                raise ServiceValidationError(
+                    "Enphase rejected the schedule change.",
+                    translation_domain=DOMAIN,
+                    translation_key="evse_schedule_change_rejected",
+                )
 
 
 class EvseScheduleDeleteButton(_EvseScheduleButton):

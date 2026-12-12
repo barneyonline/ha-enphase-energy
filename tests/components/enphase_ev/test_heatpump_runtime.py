@@ -3286,12 +3286,16 @@ def test_heatpump_daily_window_handles_dst_transition_day(
     )
 
 
-def test_heatpump_daily_helper_and_property_edge_cases(
+async def test_heatpump_daily_helper_and_property_edge_cases(
     coordinator_factory,
 ) -> None:
     coord = coordinator_factory(serials=[])
-    coord._battery_timezone = "Not/A-Timezone"  # noqa: SLF001
-    assert coord._site_timezone_name() == "UTC"  # noqa: SLF001
+    coord.client.battery_site_settings = AsyncMock(
+        return_value={"data": {"timezone": "Not/A-Timezone"}}
+    )
+    await coord.battery_runtime.async_refresh_battery_site_settings(force=True)
+    assert coord.battery_timezone is None
+    assert coord._site_timezone_name() == coord.hass.config.time_zone  # noqa: SLF001
     monkeypatch = pytest.MonkeyPatch()
     monkeypatch.setattr(
         heatpump_runtime_mod,

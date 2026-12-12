@@ -176,6 +176,8 @@ Requires **Home Assistant 2026.11.0+** (Python 3.14+).
 After a manual **Reload**, recent charger readings can appear while the integration reconnects.
 Charger controls become available as Enphase confirms current charger status and any settings they require.
 
+When you sign in again, the integration verifies access to the configured site before replacing your credentials. Previously selected device categories stay available if discovery is incomplete. The slow polling interval initially follows the interval you chose during setup.
+
 See the [Wiki](https://github.com/barneyonline/ha-enphase-energy/wiki) for installation, setup and troubleshooting.
 
 <details>
@@ -196,9 +198,12 @@ See the [Wiki](https://github.com/barneyonline/ha-enphase-energy/wiki) for insta
 - Directional battery energy on the IQ Battery device for sites with verified daily Enphase lifetime reporting. Home Assistant 2026.12 can use the four lifetime kWh sensors for energy from the grid and solar into the battery and from the battery to the home and grid. Configure all four together in the Energy Dashboard. The sensors are enabled by default and can be turned off under **Features → Device Features → Enable Directional Battery Energy**. When Enphase corrects its totals, the sensors preserve previously reported values and count only net increases in charging or discharging energy. The directional sensors show unavailable while the integration cannot verify the lifetime history.
 - **Enable Directional Battery Power** adds four opt-in IQ Battery sensors for the same directions. They appear as **Unknown** while waiting for their first verified readings. They report watts derived from Enphase cloud data and support **Use 15-minute Power Average**. During a verified correction, the last reading remains visible until a fresh measurement window is available or the reading expires. Expect delays from Enphase reporting and the five-minute lifetime-energy refresh cadence. Configure all four power inputs together in the Home Assistant 2026.12 Energy Dashboard, which treats omitted directions as zero. [Source-window details](docs/api/directional_battery_power.md)
 - EV charging controls, actual charging status, and session history
+  - In **Smart** and **Green** modes, omit `charging_level` from **Start Charging**. These modes control the current. When you specify a charging level or a non-default connector, retries must support those settings. An explicit level outside the charger’s supported range is rejected. Omit the level to let the integration pick a supported current. A newer Start or Stop cancels pending retries for the same charger. If Enphase rate-limits a command, the action fails immediately. Automatic retries wait for the provider’s retry deadline. You can still issue a manual Stop.
   - In **Scheduled Charging** mode, the charger follows its Enphase schedule even when **Enable EV Charger Scheduler** is off in Home Assistant. Before resuming automatically, the integration verifies **Manual Charging** with Enphase. You can still use **Start Charging** to start a session explicitly.
 - **Export Limit**, **System Profile**, and **Charge Mode** show the requested selection while it is pending. Further selections are rejected while the write is blocked. Use **Update Status** for progress and the corresponding read-only sensor for the confirmed value.
 - Charging and schedule sync actions can target an area or group and exclude individual charger devices.
+  - Battery and charger schedule editors keep your unsaved changes while refreshing untouched fields. If Enphase changes the same field, your edit takes priority. If a schedule with unsaved edits disappears, saving is blocked until it returns or you select a different schedule. Select the schedule again to reload its saved values. A new draft stays separate from existing schedules until creation is confirmed.
+  - Battery schedules keep the time zone reported by Enphase for the schedule or its schedule type. When that information is missing, schedules and tariffs use the site's time zone from battery settings or cloud metadata, then Home Assistant's time zone.
 - Battery profiles, reserve settings, schedules, and supported PowerMatch controls
   - Open the **System Profile** or **Restrict Battery Discharge Schedule** control details to see the status of its latest request. The switch reflects confirmed readback.
   - On MQTT-capable sites, a matching Enphase response can trigger a fresh System Profile read if the initial refresh still shows the previous mode. The fresh read confirms the change when it returns the requested mode.
@@ -207,6 +212,8 @@ See the [Wiki](https://github.com/barneyonline/ha-enphase-energy/wiki) for insta
 - Heat-pump status, SG-Ready mode, and energy monitoring
 - Gateway and charger firmware information with release-note links
 - Editable tariffs, optional installer Grid Profile controls, and OTP-confirmed Grid Mode changes
+  - For guided tariff changes, periods without a day group ID are grouped by their days. If you reuse an ID, use the same days each time. Enter valid clock times such as `15:30` or whole minutes from midnight. Weekdays, months, and billing intervals must be whole numbers.
+  - A dated export rate expires at site-local midnight. If no current rate is available, **Current Export Rate** becomes unavailable until a refresh provides one. Rate changes follow the site clock through daylight saving transitions.
   - For seasonal time-of-use tariffs, **Current Import Rate** and **Current Export Rate** use the active day-group period. The season's off-peak rate applies when no period in that season covers the current time. The sensors show unavailable if overlapping seasons or day groups leave the current rate ambiguous.
 - Opted-in Grid Profile and Export Limit readings can remain available during an Activation outage. Export Limit verifies the editable Enlighten form, and Grid Profile can submit a confirmed change for a verified gateway when legacy installer status is inconclusive. Enphase decides whether to accept either write.
 - Storm Alert controls and guided battery profile recovery through Repairs

@@ -16,6 +16,7 @@ from custom_components.enphase_ev.api import (
 )
 from custom_components.enphase_ev.config_flow import (
     CONF_TYPE_IQEVSE,
+    CONF_TYPE_MICROINVERTER,
     EnphaseEVConfigFlow,
 )
 from custom_components.enphase_ev.const import (
@@ -235,7 +236,11 @@ async def test_reconfigure_allows_disabling_all_devices(hass, monkeypatch) -> No
         assert result["step_id"] == "devices"
 
         result = await flow.async_step_devices(
-            {CONF_TYPE_IQEVSE: False, CONF_SCAN_INTERVAL: 60}
+            {
+                CONF_TYPE_IQEVSE: False,
+                CONF_TYPE_MICROINVERTER: False,
+                CONF_SCAN_INTERVAL: 60,
+            }
         )
 
     assert result["type"] is FlowResultType.ABORT

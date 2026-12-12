@@ -115,8 +115,14 @@
     "auth_required": {
       "message": "Δεν είναι δυνατή η έναρξη της φόρτισης επειδή το {name} απαιτεί έλεγχο ταυτότητας μέσω της εφαρμογής Enphase ή RFID."
     },
-    "start_charging_rejected": {
-      "message": "Η έναρξη φόρτισης απορρίφθηκε από την Enphase (HTTP {status})."
+    "charging_command_unconfirmed": {
+      "message": "Δεν ήταν δυνατή η επιβεβαίωση της εντολής φόρτισης. Ελέγξτε την κατάσταση του φορτιστή πριν δοκιμάσετε ξανά."
+    },
+    "charging_level_invalid": {
+      "message": "Επιλέξτε ακέραιο αριθμό αμπέρ εντός του εύρους που υποστηρίζει ο φορτιστής."
+    },
+    "charging_level_managed": {
+      "message": "Αυτή η λειτουργία ελέγχει το ρεύμα φόρτισης. Παραλείψτε το επίπεδο φόρτισης ή επιλέξτε χειροκίνητη φόρτιση."
     },
     "grid_control_unavailable": {
       "message": "Ο έλεγχος δικτύου δεν είναι διαθέσιμος για αυτόν τον χώρο."
@@ -346,6 +352,15 @@
     "battery_shutdown_level_range": {
       "message": "Το επίπεδο απενεργοποίησης της μπαταρίας πρέπει να είναι μεταξύ {minimum} και {maximum}."
     },
+    "selected_system_profile_unavailable": {
+      "message": "Το επιλεγμένο προφίλ συστήματος δεν είναι διαθέσιμο."
+    },
+    "start_charging_rejected": {
+      "message": "Η έναρξη φόρτισης απορρίφθηκε από την Enphase (HTTP {status})."
+    },
+    "stop_charging_rejected": {
+      "message": "Η Enphase απέρριψε το αίτημα διακοπής της φόρτισης (HTTP {status})."
+    },
     "storm_alert_opt_out_unavailable": {
       "message": "Η εξαίρεση από το Storm Alert δεν είναι διαθέσιμη."
     },
@@ -363,9 +378,6 @@
     },
     "storm_guard_update_unauthorized": {
       "message": "Δεν ήταν δυνατή η ταυτοποίηση της ενημέρωσης Storm Guard. Κάντε ξανά έλεγχο ταυτότητας και δοκιμάστε ξανά."
-    },
-    "selected_system_profile_unavailable": {
-      "message": "Το επιλεγμένο προφίλ συστήματος δεν είναι διαθέσιμο."
     },
     "system_profile_update_forbidden": {
       "message": "Η ενημέρωση προφίλ συστήματος απορρίφθηκε από το Enphase (HTTP 403 Forbidden)."

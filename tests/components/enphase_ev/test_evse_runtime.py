@@ -5,18 +5,22 @@ import time
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock, Mock, call
+from unittest.mock import ANY, AsyncMock, MagicMock, Mock, call
 
 import aiohttp
 from aiohttp import web
 from aiohttp.test_utils import TestServer
 import pytest
 
-from homeassistant.exceptions import ServiceValidationError
+from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.util import dt as dt_util
 
 from custom_components.enphase_ev.api import SchedulerUnavailable, guarded_read_scope
-from custom_components.enphase_ev.const import AUTH_APP_SETTING, EVSE_STATUS_VALID_UNTIL
+from custom_components.enphase_ev.const import (
+    AUTH_APP_SETTING,
+    DOMAIN,
+    EVSE_STATUS_VALID_UNTIL,
+)
 from custom_components.enphase_ev.evse_runtime import (
     CHARGE_MODE_CACHE_TTL,
     CHARGE_MODE_CONFIRMATION_FAST_S,
@@ -840,6 +844,11 @@ async def test_authoritative_pruning_cancels_only_removed_charger_reads(
     assert runtime.resolve_cached_auth_settings(["EV1", "EV2"]) == result
 
 
+async def _accept_level_start(*args, on_dispatch, **kwargs):
+    on_dispatch(True)
+    return {"status": "ok"}
+
+
 @pytest.mark.asyncio
 async def test_evse_runtime_start_stop_and_auto_resume_use_coordinator_hooks(
     coordinator_factory,
@@ -863,7 +872,7 @@ async def test_evse_runtime_start_stop_and_auto_resume_use_coordinator_hooks(
     coord._ensure_charge_mode = AsyncMock()
     coord.async_request_refresh = AsyncMock()
     coord.require_plugged = MagicMock()
-    coord.client.start_charging = AsyncMock(return_value={"status": "ok"})
+    coord.client.start_charging = AsyncMock(side_effect=_accept_level_start)
     coord.client.stop_charging = AsyncMock(return_value={"status": "ok"})
 
     await runtime.async_start_charging("EV1", fallback_amps=24)
@@ -946,7 +955,7 @@ async def test_evse_runtime_start_charging_sends_explicit_amps_when_already_char
     coord.kick_fast = MagicMock()
     coord.async_start_streaming = AsyncMock()
     coord.async_request_refresh = AsyncMock()
-    coord.client.start_charging = AsyncMock(return_value={"status": "ok"})
+    coord.client.start_charging = AsyncMock(side_effect=_accept_level_start)
 
     await runtime.async_start_charging("EV1", requested_amps=24)
 
@@ -956,6 +965,7 @@ async def test_evse_runtime_start_charging_sends_explicit_amps_when_already_char
         1,
         include_level=True,
         strict_preference=True,
+        on_dispatch=ANY,
     )
     coord.set_last_set_amps.assert_called_once_with("EV1", 24)
 
@@ -993,6 +1003,7 @@ async def test_evse_runtime_start_charging_invalid_level_falls_back_and_caches(
         1,
         include_level=True,
         strict_preference=False,
+        on_dispatch=ANY,
     )
     assert coord.client.start_charging.await_args_list[1] == call(
         "EV1",
@@ -1000,6 +1011,7 @@ async def test_evse_runtime_start_charging_invalid_level_falls_back_and_caches(
         1,
         include_level=False,
         strict_preference=True,
+        on_dispatch=ANY,
     )
     assert coord._start_without_level_fallback == {"EV1": True}  # noqa: SLF001
 
@@ -1036,6 +1048,7 @@ async def test_evse_runtime_start_charging_invalid_level_flag_falls_back(
         1,
         include_level=False,
         strict_preference=True,
+        on_dispatch=ANY,
     )
     assert coord._start_without_level_fallback == {"EV1": True}  # noqa: SLF001
 
@@ -1066,6 +1079,7 @@ async def test_evse_runtime_start_charging_uses_cached_no_level_fallback(
         1,
         include_level=False,
         strict_preference=True,
+        on_dispatch=ANY,
     )
     assert coord._start_without_level_fallback == {"EV1": True}  # noqa: SLF001
 
@@ -1096,12 +1110,13 @@ async def test_evse_runtime_explicit_start_clears_cached_no_level_fallback(
         1,
         include_level=True,
         strict_preference=True,
+        on_dispatch=ANY,
     )
     assert coord._start_without_level_fallback == {}  # noqa: SLF001
 
 
 @pytest.mark.asyncio
-async def test_evse_runtime_start_charging_reraises_non_fallback_errors(
+async def test_evse_runtime_start_charging_translates_non_fallback_errors(
     coordinator_factory,
 ) -> None:
     coord = coordinator_factory(serials=["EV1"])
@@ -1116,8 +1131,10 @@ async def test_evse_runtime_start_charging_reraises_non_fallback_errors(
         )
     )
 
-    with pytest.raises(aiohttp.ClientResponseError):
+    with pytest.raises(HomeAssistantError) as exc:
         await runtime.async_start_charging("EV1")
+    assert exc.value.translation_key == "start_charging_rejected"
+    assert exc.value.__cause__.status == 500
 
     coord.client.start_charging.assert_awaited_once_with(
         "EV1",
@@ -1125,6 +1142,7 @@ async def test_evse_runtime_start_charging_reraises_non_fallback_errors(
         1,
         include_level=True,
         strict_preference=False,
+        on_dispatch=ANY,
     )
 
 
@@ -1155,6 +1173,7 @@ async def test_evse_runtime_start_charging_maps_client_errors_to_validation(
         1,
         include_level=True,
         strict_preference=False,
+        on_dispatch=ANY,
     )
 
 
@@ -1383,7 +1402,8 @@ async def test_explicit_charging_intent_supersedes_amp_restart(
     release = asyncio.Event()
     calls = []
 
-    async def stop(_sn):
+    async def stop(_sn, *, on_dispatch):
+        on_dispatch()
         calls.append("stop")
         if phase == "stop" and len(calls) == 1:
             entered.set()
@@ -1546,7 +1566,7 @@ async def test_removed_charger_rejects_deferred_amp_restart_without_affecting_re
     coord.schedule_amp_restart("EV2", delay=0, expected_token=retained_token)
     await coord._amp_restart_tasks["EV2"]
 
-    coord.client.stop_charging.assert_awaited_once_with("EV2")
+    coord.client.stop_charging.assert_awaited_once_with("EV2", on_dispatch=ANY)
     coord.client.start_charging.assert_awaited_once()
     assert coord.client.start_charging.await_args.args[0] == "EV2"
     assert coord.charging_command_token("EV2") is retained_token
@@ -1659,7 +1679,7 @@ async def test_amp_restart_starts_despite_stale_charging_telemetry(coordinator_f
     coord.async_request_refresh = AsyncMock()
     coord.schedule_amp_restart("EV1", delay=0)
     await coord._amp_restart_tasks["EV1"]
-    coord.client.stop_charging.assert_awaited_once_with("EV1")
+    coord.client.stop_charging.assert_awaited_once_with("EV1", on_dispatch=ANY)
     coord.client.start_charging.assert_awaited_once()
 
 
@@ -1721,7 +1741,7 @@ async def test_cancelled_waiter_keeps_other_command_lock_and_other_chargers_free
         await waiting
     assert coord.evse_runtime._charging_command_lock("EV1").locked()
     await asyncio.wait_for(coord.async_stop_charging("EV2"), 1)
-    coord.client.stop_charging.assert_awaited_once_with("EV2")
+    coord.client.stop_charging.assert_awaited_once_with("EV2", on_dispatch=ANY)
     release.set()
     await owner
     assert not coord.evse_runtime._charging_command_lock("EV1").locked()
@@ -2214,7 +2234,7 @@ async def test_start_after_completed_stop_ignores_stale_charging_telemetry(
     coord.async_request_refresh = AsyncMock()
     await coord.async_stop_charging("EV1")
     await coord.async_start_charging("EV1")
-    coord.client.stop_charging.assert_awaited_once_with("EV1")
+    coord.client.stop_charging.assert_awaited_once_with("EV1", on_dispatch=ANY)
     coord.client.start_charging.assert_awaited_once()
     assert coord.get_desired_charging("EV1") is True
 
@@ -2718,14 +2738,16 @@ async def test_auto_resume_retry_observes_status_before_refresh_publication(
 
 
 @pytest.mark.parametrize("include_level", [False, True])
+@pytest.mark.parametrize("cached_reload", [False, True])
 @pytest.mark.usefixtures("loopback_sockets")
-async def test_reload_start_records_amps_only_for_an_accepted_level_variant(
-    coordinator_factory, monkeypatch, include_level
+async def test_start_records_amps_only_for_an_accepted_level_variant(
+    coordinator_factory, monkeypatch, include_level, cached_reload
 ):
     coord = coordinator_factory()
     serial = coord.iter_serials()[0]
-    coord.begin_cached_reload(None)
-    confirm_cached_reload_chargers(coord, serial)
+    if cached_reload:
+        coord.begin_cached_reload(None)
+        confirm_cached_reload_chargers(coord, serial)
     coord.data[serial].update(
         charging_amps_supported=True,
         charge_mode_pref="MANUAL_CHARGING" if include_level else "SMART_CHARGING",
@@ -3385,3 +3407,362 @@ async def test_green_battery_acknowledgement_retirement_and_readback(
         await action
     write.assert_awaited_once_with(enabled=True, limit=90)
     assert read.await_count == (1 if retired_at == "acknowledgement" else 2)
+
+
+@pytest.fixture
+def ready_enphase_charger(coordinator_factory):
+    coord = coordinator_factory(serials=["EV1"])
+    coord.data["EV1"].update(
+        plugged=True,
+        charging=False,
+        min_amp=6,
+        max_amp=32,
+        charging_amps_supported=True,
+    )
+    coord.async_start_streaming = AsyncMock()
+    coord.async_request_refresh = AsyncMock()
+    coord.kick_fast = Mock()
+    return coord
+
+
+@pytest.mark.parametrize("status", [405, 429])
+@pytest.mark.parametrize("first,second", [("start", "stop"), ("stop", "start")])
+@pytest.mark.usefixtures("loopback_sockets")
+async def test_new_charging_command_blocks_older_http_retry(
+    ready_enphase_charger, monkeypatch, first, second, status
+):
+    coord = ready_enphase_charger
+    requests = []
+    sent = asyncio.Event()
+    release = asyncio.Event()
+
+    async def respond(request):
+        requests.append(request.path.split("/")[-1])
+        if len(requests) == 1:
+            sent.set()
+            await release.wait()
+            headers = {"Retry-After": "300"} if status == 429 else {}
+            return web.json_response({}, status=status, headers=headers)
+        return web.json_response({"status": "ok"})
+
+    async with _serve_guarded_charger_requests(coord, monkeypatch, respond):
+        initial = asyncio.create_task(getattr(coord, f"async_{first}_charging")("EV1"))
+        try:
+            await asyncio.wait_for(sent.wait(), 15)
+            token = coord.evse_runtime.charging_command_token("EV1")
+            newer = asyncio.create_task(
+                getattr(coord, f"async_{second}_charging")("EV1")
+            )
+            await asyncio.sleep(0)
+            assert token is not coord.evse_runtime.charging_command_token("EV1")
+        finally:
+            release.set()
+        assert await initial == {"status": "superseded"}
+        await newer
+    assert requests == [f"{first}_charging", f"{second}_charging"]
+    assert coord.evse_runtime._auto_resume_blocked("EV1") is (status == 429)
+
+
+@pytest.fixture
+def enphase_charger_device(
+    hass, ready_enphase_charger, config_entry, bind_loaded_enphase_entry
+):
+    from homeassistant.helpers import device_registry as dr
+    from custom_components.enphase_ev.services import async_setup_services
+
+    bind_loaded_enphase_entry(ready_enphase_charger)
+    device = dr.async_get(hass).async_get_or_create(
+        config_entry_id=config_entry.entry_id, identifiers={(DOMAIN, "EV1")}
+    )
+    async_setup_services(hass)
+    return device
+
+
+@pytest.mark.parametrize("action", ["start", "stop"])
+@pytest.mark.parametrize(
+    "status,headers",
+    [
+        (429, {}),
+        (429, {"Retry-After": "300"}),
+        (405, {"Retry-After": "300"}),
+        (503, {"Retry-After": "300"}),
+        (500, {"Retry-After": "300"}),
+        (401, {"Retry-After": "300"}),
+    ],
+)
+@pytest.mark.usefixtures("loopback_sockets")
+async def test_rate_limited_command_never_tries_a_second_route(
+    hass,
+    ready_enphase_charger,
+    enphase_charger_device,
+    monkeypatch,
+    action,
+    status,
+    headers,
+):
+    requests = []
+    release_body = asyncio.Event()
+    refresh = AsyncMock(return_value=True)
+    monkeypatch.setattr(ready_enphase_charger.client, "_reauth_cb", refresh)
+
+    async def respond(request):
+        requests.append(request.method)
+        response = web.StreamResponse(
+            status=status,
+            headers=headers,
+            reason="Invalid charge level" if status == 500 else None,
+        )
+        await response.prepare(request)
+        await release_body.wait()
+        return response
+
+    async with _serve_guarded_charger_requests(
+        ready_enphase_charger, monkeypatch, respond
+    ):
+        try:
+            with pytest.raises(HomeAssistantError) as exc:
+                async with asyncio.timeout(10):
+                    await hass.services.async_call(
+                        DOMAIN,
+                        f"{action}_charging",
+                        {},
+                        target={"device_id": enphase_charger_device.id},
+                        blocking=True,
+                    )
+            assert not isinstance(exc.value, ServiceValidationError)
+            assert exc.value.translation_key == f"{action}_charging_rejected"
+            error = exc.value.__cause__
+            assert error.status == status
+            if status == 401:
+                assert error.retry_after == "300"
+            else:
+                assert error.headers.get("Retry-After") == headers.get("Retry-After")
+            refresh.assert_not_awaited()
+        finally:
+            release_body.set()
+    assert len(requests) == 1
+
+
+@pytest.mark.parametrize("mode", ["SMART_CHARGING", "GREEN_CHARGING"])
+@pytest.mark.usefixtures("loopback_sockets")
+async def test_managed_start_service_omits_current_and_targets_second_connector(
+    hass, ready_enphase_charger, enphase_charger_device, monkeypatch, mode
+):
+    coord = ready_enphase_charger
+    coord.data["EV1"].update(
+        charge_mode_pref=mode, charging=True, connector_status="CHARGING"
+    )
+    requests = []
+
+    async def respond(request):
+        requests.append(await request.json())
+        return web.json_response({"status": "ok"})
+
+    async with _serve_guarded_charger_requests(coord, monkeypatch, respond):
+        await hass.services.async_call(
+            DOMAIN,
+            "start_charging",
+            {"connector_id": 2},
+            target={"device_id": enphase_charger_device.id},
+            blocking=True,
+        )
+    assert requests == [{"connectorId": 2}]
+    assert "EV1" not in coord.last_set_amps
+
+
+@pytest.mark.parametrize("mode", ["MANUAL_CHARGING", None])
+@pytest.mark.usefixtures("loopback_sockets")
+async def test_start_cannot_drop_explicit_connector_or_current(
+    ready_enphase_charger, monkeypatch, mode
+):
+    coord = ready_enphase_charger
+    coord.data["EV1"]["charge_mode_pref"] = mode
+    coord.last_set_amps["EV1"] = 24
+    # Previous success with the default connector and a level-only body.
+    coord.client._start_variant_idx_with_level = 7
+    requests = []
+
+    async def respond(request):
+        requests.append(await request.json() if request.can_read_body else {})
+        return web.json_response({}, status=405)
+
+    async with _serve_guarded_charger_requests(coord, monkeypatch, respond):
+        with pytest.raises(ServiceValidationError) as exc:
+            await coord.async_start_charging("EV1", requested_amps=6, connector_id=2)
+    assert exc.value.translation_key == "start_charging_rejected"
+    assert len(requests) == 4
+    for body in requests:
+        assert body.get("chargingLevel", body.get("charging_level")) == 6
+        assert body.get("connectorId", body.get("connector_id")) == 2
+    assert coord.last_set_amps["EV1"] == 24
+
+
+@pytest.mark.parametrize(
+    "settings,level,reason",
+    [
+        ({"charge_mode_pref": mode}, 6, "charging_level_managed")
+        for mode in ("SMART_CHARGING", "GREEN_CHARGING")
+    ]
+    + [
+        ({"min_amp": 10, "max_amp": 16}, level, "charging_level_invalid")
+        for level in (6, 20, 10.5, "invalid", 50)
+    ]
+    + [({"charging_amps_supported": False}, 6, "charger_status_unavailable")],
+)
+async def test_unsupported_explicit_level_never_replaces_stop(
+    ready_enphase_charger, settings, level, reason
+):
+    coord = ready_enphase_charger
+    coord.data["EV1"].update(settings)
+    coord.client.start_charging = AsyncMock()
+    token = coord.evse_runtime.charging_command_token("EV1")
+    with pytest.raises(ServiceValidationError) as exc:
+        await coord.async_start_charging("EV1", requested_amps=level)
+    assert exc.value.translation_key == reason
+    assert token is coord.evse_runtime.charging_command_token("EV1")
+    coord.client.start_charging.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "code,expected",
+    [("iqevc_ms-10008", "not_ready"), ("iqevc_ms-10012", "already_charging")],
+)
+@pytest.mark.usefixtures("loopback_sockets")
+async def test_known_start_rejection_stops_http_retries(
+    ready_enphase_charger, monkeypatch, code, expected
+):
+    coord = ready_enphase_charger
+    requests = []
+
+    async def respond(request):
+        requests.append(request.path)
+        return web.json_response({"error": {"errorMessageCode": code}}, status=400)
+
+    async with _serve_guarded_charger_requests(coord, monkeypatch, respond):
+        result = await coord.async_start_charging("EV1", requested_amps=10)
+    assert result == {"status": expected}
+    assert len(requests) == 1
+    assert "EV1" not in coord.last_set_amps
+
+
+@pytest.mark.parametrize("action", ["start", "stop"])
+async def test_unreadable_charging_response_is_not_a_rejection(
+    ready_enphase_charger, action
+):
+    from aiohttp.http_exceptions import HttpProcessingError
+
+    coord = ready_enphase_charger
+    error = _client_response_error(400)
+    error.__cause__ = HttpProcessingError(code=400)
+    coord.client._json = AsyncMock(side_effect=error)
+    with pytest.raises(HomeAssistantError) as exc:
+        await getattr(coord, f"async_{action}_charging")("EV1")
+    assert not isinstance(exc.value, ServiceValidationError)
+    assert exc.value.translation_key == "charging_command_unconfirmed"
+    assert exc.value.__cause__ is error
+    coord.client._json.assert_awaited_once()
+    coord.async_start_streaming.assert_not_awaited()
+
+
+async def test_auto_resume_respects_provider_deadline_without_blocking_stop(
+    ready_enphase_charger, monkeypatch
+):
+    from custom_components.enphase_ev import evse_runtime
+
+    coord = ready_enphase_charger
+    runtime = coord.evse_runtime
+    now = time.monotonic()
+    monkeypatch.setattr(evse_runtime, "time", SimpleNamespace(monotonic=lambda: now))
+    runtime.async_get_charge_mode = AsyncMock(return_value="MANUAL_CHARGING")
+    coord.data["EV1"].update(
+        connector_status="SUSPENDED_EVSE", charge_mode_pref="MANUAL_CHARGING"
+    )
+    coord.set_desired_charging("EV1", True)
+    coord.client.start_charging = AsyncMock(
+        side_effect=[
+            _client_response_error(429, headers={"Retry-After": "300"}),
+            {"status": "ok"},
+        ]
+    )
+    runtime.sync_desired_charging(coord.data)
+    await coord._auto_resume_tasks["EV1"]
+    now += 121
+    runtime.sync_desired_charging(coord.data)
+    await asyncio.sleep(0)
+    coord.client.start_charging.assert_awaited_once()
+    runtime.async_get_charge_mode.assert_awaited_once()
+    coord.client.stop_charging = AsyncMock(return_value={"status": "ok"})
+    await coord.async_stop_charging("EV1")
+    coord.client.stop_charging.assert_awaited_once()
+    now += 179
+    coord.set_desired_charging("EV1", True)
+    runtime.sync_desired_charging(coord.data)
+    await coord._auto_resume_tasks["EV1"]
+    assert coord.client.start_charging.await_count == 2
+
+
+async def test_negative_amp_capability_allows_automatic_start(
+    ready_enphase_charger,
+):
+    coord = ready_enphase_charger
+    coord.data["EV1"].update(
+        charging_amps_supported=False, charge_mode_pref="MANUAL_CHARGING"
+    )
+    coord.client.start_charging = AsyncMock(return_value={"status": "ok"})
+    await coord.async_start_charging("EV1")
+    assert coord.client.start_charging.await_args.kwargs["include_level"] is False
+    assert coord.client.start_charging.await_args.kwargs["strict_preference"] is True
+
+
+@pytest.mark.parametrize(
+    "action,reply",
+    [
+        ("start", False),
+        ("stop", False),
+        ("start", {"status": "already_charging", "connectorId": 2}),
+        ("start", {"status": "rejected"}),
+        ("start", {"status": "accepted", "chargingLevel": 16}),
+        ("start", {"status": "accepted", "connectorId": 2}),
+        ("stop", {"success": False}),
+        ("stop", {"status": "already_charging"}),
+        ("start", {"status": "not_active"}),
+        ("stop", {"error": {"code": "unavailable"}}),
+    ],
+)
+@pytest.mark.usefixtures("loopback_sockets")
+async def test_charging_does_not_apply_contradictory_acknowledgements(
+    ready_enphase_charger, monkeypatch, action, reply
+):
+    coord = ready_enphase_charger
+    coord.last_set_amps["EV1"] = 24
+    coord.set_charging_expectation = Mock()
+    requests = []
+
+    async def respond(request):
+        requests.append(request.path)
+        return web.json_response(reply)
+
+    async with _serve_guarded_charger_requests(coord, monkeypatch, respond):
+        with pytest.raises(HomeAssistantError) as err:
+            if action == "start":
+                await coord.async_start_charging("EV1", requested_amps=6)
+            else:
+                await coord.async_stop_charging("EV1")
+    assert err.value.translation_key == "charging_command_unconfirmed"
+    assert coord.last_set_amps["EV1"] == 24
+    assert len(requests) == 1
+    coord.set_charging_expectation.assert_not_called()
+    coord.async_start_streaming.assert_not_awaited()
+
+
+@pytest.mark.parametrize("status", [" NOT_READY ", "ALREADY_CHARGING"])
+async def test_normalized_benign_start_never_changes_current(
+    ready_enphase_charger, status
+):
+    coord = ready_enphase_charger
+    coord.last_set_amps["EV1"] = 24
+    coord.client._json = AsyncMock(return_value={"status": status})
+    result = await coord.async_start_charging("EV1", requested_amps=6)
+    assert result["status"] == status.strip().lower()
+    assert coord.last_set_amps["EV1"] == 24
+    assert coord.async_start_streaming.called is (status == "ALREADY_CHARGING")

@@ -93,6 +93,12 @@ def _schedule_payload() -> dict[str, object]:
     }
 
 
+def _schedule_coordinator():
+    return SimpleNamespace(
+        inventory_view=SimpleNamespace(), _battery_schedules_payload=_schedule_payload()
+    )
+
+
 def _prepare_battery_schedule_coord(coord) -> dict[str, object]:
     payload = _schedule_payload()
     coord._devices_inventory_ready = True  # noqa: SLF001
@@ -132,9 +138,7 @@ def _attach_editor_runtime(config_entry, coord) -> BatteryScheduleEditorManager:
 
 
 def test_battery_schedule_inventory_normalizes_payload_and_fallbacks() -> None:
-    records = battery_schedule_inventory(
-        SimpleNamespace(_battery_schedules_payload=_schedule_payload())
-    )
+    records = battery_schedule_inventory(_schedule_coordinator())
 
     assert _time_to_text(dt_time(2, 15)) == "02:15"
     assert _time_to_text(None, default="09:00") == "09:00"
@@ -201,7 +205,7 @@ def test_battery_schedule_inventory_normalizes_payload_and_fallbacks() -> None:
 
 
 def test_battery_schedule_overlap_record_detects_same_day_and_wraparound() -> None:
-    coord = SimpleNamespace(_battery_schedules_payload=_schedule_payload())
+    coord = _schedule_coordinator()
 
     conflict = battery_schedule_overlap_record(
         coord,
@@ -408,7 +412,7 @@ def test_battery_scheduler_enabled_defaults_true_when_option_missing() -> None:
 
 
 def test_battery_schedule_editor_manager_syncs_and_resets_selection() -> None:
-    coord = SimpleNamespace(_battery_schedules_payload=_schedule_payload())
+    coord = _schedule_coordinator()
     manager = BatteryScheduleEditorManager(coord)
     notifications: list[str] = []
     unsub = manager.async_add_listener(lambda: notifications.append("updated"))
@@ -488,10 +492,8 @@ def test_battery_schedule_editor_manager_syncs_and_resets_selection() -> None:
     assert notifications
 
 
-def test_battery_schedule_editor_manager_promotes_created_match_and_duplicate_labels() -> (
-    None
-):
-    coord = SimpleNamespace(_battery_schedules_payload=_schedule_payload())
+def test_battery_schedule_editor_preserves_unsaved_match_and_duplicate_labels() -> None:
+    coord = _schedule_coordinator()
     manager = BatteryScheduleEditorManager(coord)
     manager.sync_from_coordinator()
     manager.select_schedule(NEW_SCHEDULE_OPTION)
@@ -509,8 +511,8 @@ def test_battery_schedule_editor_manager_promotes_created_match_and_duplicate_la
 
     manager.sync_from_coordinator()
 
-    assert manager.edit.selected_schedule_id == "abc123"
-    assert manager.is_creating is False
+    assert manager.current_selection == NEW_SCHEDULE_OPTION
+    assert manager.is_creating is True
 
     coord._battery_schedules_payload = {
         "cfg": {
@@ -545,6 +547,236 @@ def test_battery_schedule_editor_manager_promotes_created_match_and_duplicate_la
     assert manager.schedule_id_for_option_label("missing") is None
 
 
+@pytest.fixture
+def battery_creation(hass, config_entry, coordinator_factory, monkeypatch):
+    """Prepare a new draft with an existing slot matching its initial times."""
+    from custom_components.enphase_ev.button import BatteryScheduleSaveButton
+
+    coord = coordinator_factory()
+    payload = _prepare_battery_schedule_coord(coord)
+    rows = payload["cfg"]["details"]
+    rows[0].update(
+        startTime="00:00", endTime="05:00", days=list(range(1, 8)), limit=100
+    )
+    editor = _attach_editor_runtime(config_entry, coord)
+    editor.select_schedule(NEW_SCHEDULE_OPTION)
+    editor.set_edit_time("end_time", dt_time(5))
+    editor.sync_from_coordinator()
+    assert editor.current_selection == NEW_SCHEDULE_OPTION
+    editor.set_edit_time("start_time", dt_time(21))
+    new = dict(rows[0], scheduleId="new-id", startTime="21:00")
+
+    button = BatteryScheduleSaveButton(coord, config_entry)
+    button.hass = hass
+    send = AsyncMock()
+    monkeypatch.setattr(hass.services.__class__, "async_call", send)
+    return button, editor, rows, new, send
+
+
+async def test_failed_battery_creation_cannot_claim_later_readback(battery_creation):
+    button, editor, rows, new, send = battery_creation
+    send.side_effect = TimeoutError
+    with pytest.raises(TimeoutError):
+        await button.async_press()
+    rows.append(new)
+    editor.sync_from_coordinator()
+    assert editor.is_creating
+
+
+async def test_retired_battery_creation_does_not_publish(battery_creation, monkeypatch):
+    button, editor, rows, new, send = battery_creation
+    published = Mock()
+
+    async def retire(*args, **kwargs):
+        rows.append(new)
+        editor.sync_from_coordinator()
+        button._coord.mark_runtime_stopped()
+        editor.async_add_listener(published)
+
+    send.side_effect = retire
+    monkeypatch.setattr(button, "_show_success_notification", published)
+    await button.async_press()
+    published.assert_not_called()
+    assert editor.is_creating
+
+
+@pytest.mark.parametrize("readback", ["immediate", "delayed", "edited"])
+async def test_battery_schedule_uses_new_id_only_after_successful_add(
+    battery_creation, readback
+):
+    button, editor, rows, new, send = battery_creation
+
+    async def add(domain, service, data, *, blocking):
+        assert (domain, service, blocking) == (DOMAIN, "add_schedule", True)
+        assert "schedule_id" not in data
+        assert data["start_time"] == "21:00"
+        if readback == "immediate":
+            from homeassistant.exceptions import ServiceValidationError
+
+            with pytest.raises(ServiceValidationError) as err:
+                await button.async_press()
+            assert err.value.translation_key == "control_change_pending"
+        if readback == "edited":
+            editor.set_edit_limit(80)
+        if readback != "delayed":
+            rows.append(new)
+            editor.sync_from_coordinator()
+            assert editor.is_creating
+
+    send.side_effect = add
+    await button.async_press()
+    if readback == "delayed":
+        assert editor.is_creating
+        # A pre-existing ID cannot own the draft even if its fields now match.
+        rows[0].update(startTime="21:00")
+        editor.sync_from_coordinator()
+        assert editor.is_creating
+        rows.append(new)
+        editor.sync_from_coordinator()
+    if readback == "edited":
+        assert editor.is_creating
+        assert editor.edit.limit == 80
+    else:
+        assert editor.current_selection == "new-id"
+
+
+@pytest.mark.parametrize("create", [False, True])
+async def test_pending_battery_save_keeps_original_acknowledgement(
+    hass, coordinator_factory, config_entry, create
+):
+    from homeassistant.exceptions import ServiceValidationError
+    from custom_components.enphase_ev.button import BatteryScheduleSaveButton
+    from custom_components.enphase_ev.services import async_setup_services
+
+    coord = coordinator_factory()
+    payload = _prepare_battery_schedule_coord(coord)
+    editor = _attach_editor_runtime(config_entry, coord)
+    async_setup_services(hass)
+    if create:
+        editor.select_schedule(NEW_SCHEDULE_OPTION)
+        editor.set_edit_time("start_time", dt_time(4))
+        editor.set_edit_time("end_time", dt_time(5))
+        write = coord.client.create_battery_schedule
+    else:
+        write = coord.client.update_battery_schedule
+    editor.set_edit_limit(80)
+    button = BatteryScheduleSaveButton(coord, config_entry)
+    button.hass = hass
+    await button.async_press()
+    if not create:
+        editor.set_edit_limit(90)
+    with pytest.raises(ServiceValidationError) as err:
+        await button.async_press()
+    assert err.value.translation_key == "control_change_pending"
+    write.assert_awaited_once()
+    assert write.await_args.kwargs["limit"] == 80
+    rows = payload["cfg"]["details"]
+    if create:
+        rows.append(
+            dict(
+                rows[0],
+                scheduleId="new-id",
+                startTime="04:00",
+                endTime="05:00",
+                days=list(range(1, 8)),
+                limit=80,
+            )
+        )
+    else:
+        rows[0]["limit"] = 80
+    editor.sync_from_coordinator()
+    if create:
+        assert editor.current_selection == "new-id"
+    else:
+        assert editor.edit.limit == 90
+
+
+async def test_battery_schedule_save_preserves_edits_across_refresh(
+    hass, config_entry, coordinator_factory, monkeypatch, caplog
+):
+    from custom_components.enphase_ev.button import BatteryScheduleSaveButton
+
+    coord = coordinator_factory()
+    payload = _prepare_battery_schedule_coord(coord)
+    editor = _attach_editor_runtime(config_entry, coord)
+    editor.set_edit_limit(85)
+    editor.set_edit_day("wed", False)
+    payload["dtg"]["details"][0]["startTime"] = "17:00"
+    editor.sync_from_coordinator()
+    assert editor.edit.limit == 85
+    payload["cfg"]["details"][0]["timezone"] = "America/Denver"
+    editor.sync_from_coordinator()
+    assert "changed the schedule during editing" in caplog.text
+    caplog.clear()
+    payload["cfg"]["details"][0].update(limit=95, endTime="04:00", days=[1, 3, 5, 6])
+    editor.sync_from_coordinator()
+    assert "changed the schedule during editing" in caplog.text
+    send = AsyncMock()
+    monkeypatch.setattr(hass.services.__class__, "async_call", send)
+    button = BatteryScheduleSaveButton(coord, config_entry)
+    button.hass = hass
+    await button.async_press()
+    _, service, data = send.await_args.args
+    assert service == "update_schedule"
+    assert data["schedule_id"] == "abc123"
+    assert data["limit"] == 85
+    assert data["days"] == [1, 5, 6]
+    assert data["end_time"] == "04:00"
+
+
+async def test_missing_edited_battery_schedule_cannot_save_over_another_schedule(
+    coordinator_factory, config_entry, caplog
+):
+    from homeassistant.exceptions import ServiceValidationError
+    from custom_components.enphase_ev.button import BatteryScheduleSaveButton
+
+    coord = coordinator_factory()
+    payload = _prepare_battery_schedule_coord(coord)
+    editor = _attach_editor_runtime(config_entry, coord)
+    editor.set_edit_day("wed", False)
+    selected = payload["cfg"]["details"].pop()
+    editor.sync_from_coordinator()
+    editor.sync_from_coordinator()
+    assert "edited schedule disappeared" in caplog.text
+    assert editor.current_selection == "abc123"
+    with pytest.raises(ServiceValidationError):
+        await BatteryScheduleSaveButton(coord, config_entry).async_press()
+    payload["cfg"]["details"].append(dict(selected, limit=91))
+    editor.sync_from_coordinator()
+    assert editor.edit.limit == 91
+    assert not editor.edit.days["wed"]
+    assert editor.edit.missing_record is None
+
+
+def test_battery_initial_inventory_does_not_replace_started_draft():
+    coord = SimpleNamespace(
+        inventory_view=SimpleNamespace(), _battery_schedules_payload={}
+    )
+    manager = BatteryScheduleEditorManager(coord)
+    manager.sync_from_coordinator()
+    manager.set_edit_limit(80)
+    coord._battery_schedules_payload = _schedule_payload()
+    manager.sync_from_coordinator()
+    assert manager.is_creating
+    assert manager.edit.limit == 80
+
+
+def test_battery_schedule_preserves_edits_when_optional_fields_arrive():
+    row = {"scheduleId": "cfg-1", "startTime": "01:00", "endTime": "03:00"}
+    coord = SimpleNamespace(
+        inventory_view=SimpleNamespace(),
+        _battery_schedules_payload={"cfg": {"details": [row]}},
+    )
+    manager = BatteryScheduleEditorManager(coord)
+    manager.sync_from_coordinator()
+    assert manager.edit.limit == 100
+    manager.set_edit_time("end_time", dt_time(4))
+    row.update(limit=75, timezone="Australia/Melbourne")
+    manager.sync_from_coordinator()
+    assert manager.edit.limit == 75
+    assert manager.edit.end_time == "04:00"
+
+
 def test_editor_days_from_list_marks_only_selected_days_true() -> None:
     assert editor_days_from_list([1, 2, 3, 4, 5]) == {
         "mon": True,
@@ -560,7 +792,7 @@ def test_editor_days_from_list_marks_only_selected_days_true() -> None:
 def test_battery_schedule_editor_manager_handles_missing_selection_without_fallback() -> (
     None
 ):
-    coord = SimpleNamespace(_battery_schedules_payload=_schedule_payload())
+    coord = _schedule_coordinator()
     manager = BatteryScheduleEditorManager(coord)
     notifications: list[str] = []
     manager.async_add_listener(lambda: notifications.append("updated"))

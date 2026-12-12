@@ -244,7 +244,6 @@ from .runtime_helpers import (
     redact_battery_payload,
     resolve_inverter_start_date,
     resolve_site_local_current_date,
-    resolve_site_timezone_name,
     site_battery_device_available,
 )
 from .session_history import (
@@ -3261,8 +3260,18 @@ class EnphaseCoordinator(
             getattr(self, "_battery_timezone", None),
         )
 
+    @property
+    def site_timezone(self) -> str:
+        """Use a reported site zone for schedules and tariffs, then Home Assistant."""
+        return (
+            self.battery_timezone
+            or coerce_optional_text(self.inventory_state.cloud_metadata.get("timezone"))
+            or self.hass.config.time_zone
+            or "UTC"
+        )
+
     def _site_timezone_name(self) -> str:
-        return resolve_site_timezone_name(getattr(self, "_battery_timezone", None))
+        return self.site_timezone
 
     def _directional_battery_site_timezone(self) -> str | None:
         if not site_battery_device_available(self):

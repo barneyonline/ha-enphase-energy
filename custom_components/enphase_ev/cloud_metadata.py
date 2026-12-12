@@ -6,6 +6,8 @@ import asyncio
 import time
 from typing import TYPE_CHECKING
 
+from homeassistant.util import dt as dt_util
+
 from .runtime_helpers import coerce_optional_text
 
 if TYPE_CHECKING:
@@ -46,15 +48,12 @@ class CloudMetadataRuntime:
             self.coordinator.client.system_dashboard_summary(allow_reauth=False),
             return_exceptions=True,
         )
-        # A manual read may finish while the older startup warmup is still running.
-        if generation != self._refresh_generation:
-            return
         state: dict[str, object] = {}
         if isinstance(bootstrap, dict):
             app = bootstrap.get("app")
             if isinstance(app, dict):
                 timezone = coerce_optional_text(app.get("timezone"))
-                if timezone:
+                if timezone and await dt_util.async_get_time_zone(timezone) is not None:
                     state["timezone"] = timezone
                 user = app.get("user")
                 owner = app.get("owner")
@@ -80,6 +79,9 @@ class CloudMetadataRuntime:
                 value = coerce_optional_text(summary.get(source))
                 if value:
                     state[target] = value
+        # A manual read may finish while the older startup warmup is still running.
+        if generation != self._refresh_generation:
+            return
         self.coordinator.inventory_state.cloud_metadata = state
         if "access" in state and all(
             key in state for key in ("timezone", "country", "currency")

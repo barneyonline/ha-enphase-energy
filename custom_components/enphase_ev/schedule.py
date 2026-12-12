@@ -55,6 +55,11 @@ def _coerce_int(value: Any) -> Any:
     return value
 
 
+def slot_enabled(slot: dict[str, Any]) -> bool:
+    """Interpret text flags before applying the scheduler's default."""
+    return bool(_coerce_bool(slot.get("enabled", True)))
+
+
 def normalize_slot_payload(slot: dict[str, Any]) -> dict[str, Any]:
     """Return the subset of a schedule slot safe to send back to Enphase."""
 
@@ -117,5 +122,9 @@ def accepted_slot_map(slots: object) -> dict[str, dict[str, Any]] | None:
         slot_id = str(raw_id)
         if slot_id != slot_id.strip() or slot_id in result:
             return None
-        result[slot_id] = slot
+        result[slot_id] = (
+            {**slot, "enabled": _coerce_bool(slot["enabled"])}
+            if "enabled" in slot
+            else slot
+        )
     return result

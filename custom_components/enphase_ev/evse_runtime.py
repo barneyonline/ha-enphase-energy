@@ -11,12 +11,12 @@ from datetime import timedelta
 from datetime import timezone as _tz
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from functools import partial
-from typing import TYPE_CHECKING, Any, TypeVar, cast
+from typing import TYPE_CHECKING, TypeVar, cast
 
 import aiohttp
 
 from homeassistant.core import callback as ha_callback
-from homeassistant.exceptions import ServiceValidationError
+from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers.event import async_call_later
 from homeassistant.util import dt as dt_util
 
@@ -27,7 +27,12 @@ from .api import (
     runtime_read_scope,
 )
 from .api_client.common import check_enlighten_read_current, narrow_read_scope
-from .api_client.errors import EnlightenReadSuperseded
+from .api_client.errors import (
+    EnlightenReadSuperseded,
+    HttpUnauthorized,
+    provider_status_received,
+)
+from .cloud_retry import retry_after_delay
 from .api_client.evse_surface import (
     STATUS_CHARGE_MODE_PREFERENCE_FIELDS,
     VerifiedChargeModeResult,
@@ -85,6 +90,7 @@ from .scalar_helpers import (
     first_mapping_or_empty,
     mapping_or_empty,
 )
+from .service_validation import MAX_START_AMPS, MIN_START_AMPS
 from .session_history import MIN_SESSION_HISTORY_CACHE_TTL
 from .summary import (
     charger_sample_datetime,
@@ -134,6 +140,7 @@ EFFECTIVE_CHARGE_MODE_VALUES: frozenset[str] = frozenset(
 ENPHASE_MANAGED_CHARGE_MODES = frozenset(
     {"GREEN_CHARGING", "SCHEDULED_CHARGING", "SMART_CHARGING"}
 )
+_START_NOOP_STATUSES = ("not_ready", "already_charging")
 AMP_RESTART_DELAY_S = 30.0
 STREAMING_DEFAULT_DURATION_S = 900.0
 _MISSING_CHARGER_CONFIG_VALUE = object()
@@ -143,6 +150,44 @@ _MISSING_CHARGER_CONFIG_VALUE = object()
 class _SharedLookup:
     task: asyncio.Task[object]
     waiters: int = 0
+
+
+def _unconfirmed_charging_error() -> HomeAssistantError:
+    return HomeAssistantError(
+        translation_domain=DOMAIN, translation_key="charging_command_unconfirmed"
+    )
+
+
+def _charging_result(
+    result: object, *, level: int | None = None, connector: int | None = None
+) -> object:
+    """Normalize action-specific no-ops and reject contradictory acknowledgements."""
+    if result is False:
+        raise _unconfirmed_charging_error()
+    if not isinstance(result, dict):
+        return result
+    status = str(result.get("status", "")).strip().lower()
+    if (
+        status in {"error", "failed", "failure", "rejected", "denied"}
+        or result.get("success") is False
+        or result.get("error")
+    ):
+        raise _unconfirmed_charging_error()
+    for expected, keys in (
+        (level, ("chargingLevel", "charging_level")),
+        (connector, ("connectorId", "connector_id")),
+    ):
+        if expected is not None:
+            for key in keys:
+                if key in result and result[key] not in (expected, str(expected)):
+                    raise _unconfirmed_charging_error()
+    if status in _START_NOOP_STATUSES or status == "not_active":
+        # Only Start targets a connector. Stop can report an inactive charger.
+        valid = ("not_active",) if connector is None else _START_NOOP_STATUSES
+        if status not in valid:
+            raise _unconfirmed_charging_error()
+        return {**result, "status": status}
+    return result
 
 
 class _ChargingCommandSuperseded(Exception):
@@ -274,6 +319,7 @@ class EvseRuntime:
         self._charge_mode_scheduler_received_at: dict[str, datetime] = {}
         self._charge_mode_status_readbacks: dict[str, tuple[str, datetime]] = {}
         self._auto_resume_evidence: dict[str, _AutoResumeEvidence] = {}
+        self._auto_resume_retry_at: dict[str, float] = {}
         self._auto_resume_status_revision = object()
         self._reload_needs_fresh_status = False
         self._reload_observed_evse_serials: frozenset[str] = frozenset()
@@ -806,6 +852,7 @@ class EvseRuntime:
         self.state.prune(keep_serials)
         for readbacks in (
             self._auto_resume_evidence,
+            self._auto_resume_retry_at,
             self._charge_mode_scheduler_received_at,
             self._charge_mode_status_readbacks,
         ):
@@ -994,7 +1041,29 @@ class EvseRuntime:
             )
         self._auto_resume_evidence = observations
 
+    def _record_charging_failure(
+        self,
+        sn: str,
+        error: aiohttp.ClientResponseError | HttpUnauthorized,
+        token: object | None,
+    ) -> tuple[bool, float | None]:
+        """Honor the provider deadline on automatic retries without blocking a manual Stop."""
+        delay = retry_after_delay(error)
+        if delay is not None:
+            self._auto_resume_retry_at[sn] = max(
+                self._auto_resume_retry_at.get(sn, 0.0), time.monotonic() + delay
+            )
+        if token is not None and not self._charging_command_is_current(sn, token):
+            return False, delay
+        if isinstance(
+            error, aiohttp.ClientResponseError
+        ) and not provider_status_received(error):
+            raise _unconfirmed_charging_error() from error
+        return True, delay
+
     def _auto_resume_blocked(self, sn: str) -> bool:
+        if time.monotonic() < self._auto_resume_retry_at.get(sn, 0.0):
+            return True
         if self.coordinator.scheduler_backoff_active():
             return True
         evidence = self._auto_resume_evidence.get(sn)
@@ -1312,6 +1381,24 @@ class EvseRuntime:
                     results[sn] = ChargeModeResolution(response, "scheduler_endpoint")
         return results
 
+    def require_start_level(self, serial: str, requested: int | float | str) -> None:
+        """Reject an unsupported explicit current before superseding a command."""
+        require_evse_amp_capability(self.coordinator, serial)
+        if self.charge_mode_start_preferences(serial).include_level is False:
+            raise ServiceValidationError(
+                translation_domain=DOMAIN, translation_key="charging_level_managed"
+            )
+        level = self.coerce_amp(requested)
+        if (
+            level is None
+            or not MIN_START_AMPS <= level <= MAX_START_AMPS
+            or level != float(requested)
+            or self.apply_amp_limits(serial, level) != level
+        ):
+            raise ServiceValidationError(
+                translation_domain=DOMAIN, translation_key="charging_level_invalid"
+            )
+
     @tracked_control(
         "charging",
         arguments=(),
@@ -1345,6 +1432,7 @@ class EvseRuntime:
                 data = {}
             if (
                 requested_amps is None
+                and connector_id in (None, 1)
                 and not superseded_command
                 and not self._is_amp_restart_owner(sn_str)
                 and self.get_desired_charging(sn_str) is not False
@@ -1411,8 +1499,8 @@ class EvseRuntime:
         coord = self.coordinator
         sn_str = str(sn)
         amp_ready = evse_amp_capability_ready(coord, sn_str)
-        if not amp_ready and requested_amps is not None:
-            require_evse_amp_capability(coord, sn_str)
+        if requested_amps is not None:
+            self.require_start_level(sn_str, requested_amps)
         connector = connector_id if connector_id is not None else 1
         fallback_cache = getattr(coord, "_start_without_level_fallback", None)
         degraded = bool(
@@ -1422,16 +1510,15 @@ class EvseRuntime:
             and isinstance(fallback_cache, dict)
             and fallback_cache.get(sn_str)
         )
-        include_level = False if degraded or not amp_ready else prefs.include_level
-        # Keep explicit setpoint requests strict so service/action calls do not
-        # silently fall back to a no-level start and misreport the applied amps.
-        strict_preference = prefs.strict or (
-            requested_amps is not None and prefs.include_level is True
-        )
-        if degraded or not amp_ready:
-            strict_preference = True
+        include_level: bool | None
+        if requested_amps is not None:
+            # An unknown mode must not allow a connector-only fallback.
+            include_level, strict_preference = True, True
+        elif degraded or not amp_ready:
+            include_level, strict_preference = False, True
+        else:
+            include_level, strict_preference = prefs.include_level, prefs.strict
 
-        cached_reload = getattr(coord, "cached_reload", False) is True
         level_dispatched = False
 
         def authorize(has_level: bool) -> None:
@@ -1444,16 +1531,16 @@ class EvseRuntime:
             ):
                 raise _AutoResumeBlocked
             require_evse_control_status(coord, sn_str)
-            if has_level:
+            if requested_amps is not None:
+                self.require_start_level(sn_str, requested_amps)
+            elif has_level:
                 require_evse_amp_capability(coord, sn_str)
             level_dispatched = has_level
 
+        used_no_level_fallback = False
+
         async def dispatch(include_level: bool | None, strict: bool) -> object:
-            kwargs: dict[str, Any] = (
-                {"on_dispatch": authorize}
-                if cached_reload or expected_status_revision is not None
-                else {}
-            )
+            nonlocal used_no_level_fallback
             try:
                 return await coord.client.start_charging(
                     sn_str,
@@ -1461,49 +1548,54 @@ class EvseRuntime:
                     connector,
                     include_level=include_level,
                     strict_preference=strict,
-                    **kwargs,
+                    on_dispatch=authorize,
                 )
-            except _ChargingCommandSuperseded:
-                return {"status": "superseded"}
-
-        used_no_level_fallback = False
-        try:
-            result = await dispatch(include_level, strict_preference)
-        except aiohttp.ClientResponseError as err:
-            if expected_token is not None and not self._charging_command_is_current(
-                sn_str, expected_token
-            ):
-                return {"status": "superseded"}
-            if (
-                requested_amps is None
-                and include_level is True
-                and not strict_preference
-                and err.status == 500
-                and (
-                    getattr(err, "enphase_invalid_charge_level", False)
-                    or "invalid charge level" in str(err.message or "").lower()
+            except (aiohttp.ClientResponseError, HttpUnauthorized) as err:
+                current, delay = self._record_charging_failure(
+                    sn_str, err, expected_token
                 )
-            ):
-                # Some chargers reject starts with a charge level when no explicit
-                # setpoint was requested, but accept the same command without it.
-                require_evse_control_status(coord, sn_str)
-                result = await dispatch(False, True)
-                used_no_level_fallback = True
-            elif 400 <= err.status < 500:
-                raise ServiceValidationError(
+                if not current:
+                    return {"status": "superseded"}
+                if (
+                    requested_amps is None
+                    and include_level is True
+                    and not strict
+                    and err.status == 500
+                    and delay is None
+                    and (
+                        getattr(err, "enphase_invalid_charge_level", False)
+                        or "invalid charge level"
+                        in str(getattr(err, "message", "")).lower()
+                    )
+                ):
+                    # Retry only implicit levels explicitly rejected by the charger.
+                    require_evse_control_status(coord, sn_str)
+                    used_no_level_fallback = True
+                    return await dispatch(False, True)
+                error = (
+                    ServiceValidationError
+                    if err.status in (400, 404, 405) and delay is None
+                    else HomeAssistantError
+                )
+                raise error(
                     f"Start charging was rejected by Enphase (HTTP {err.status}).",
                     translation_domain=DOMAIN,
                     translation_key="start_charging_rejected",
                     translation_placeholders={"status": str(err.status)},
                 ) from err
-            else:
-                raise
+            except _ChargingCommandSuperseded:
+                return {"status": "superseded"}
+
+        result = await dispatch(include_level, strict_preference)
         if getattr(coord, "runtime_active", True) is False:
             return result
         if expected_token is not None and not self._charging_command_is_current(
             sn_str, expected_token
         ):
             return {"status": "superseded"}
+        result = _charging_result(
+            result, level=amps if level_dispatched else None, connector=connector
+        )
         if used_no_level_fallback:
             if not isinstance(fallback_cache, dict):
                 fallback_cache = {}
@@ -1513,10 +1605,9 @@ class EvseRuntime:
             if isinstance(fallback_cache, dict):
                 fallback_cache.pop(sn_str, None)
         accepted_level = level_dispatched and not (
-            isinstance(result, dict)
-            and result.get("status") in ("not_ready", "already_charging")
+            isinstance(result, dict) and result.get("status") in _START_NOOP_STATUSES
         )
-        if expected_token is not None and (not cached_reload or accepted_level):
+        if expected_token is not None and accepted_level:
             coord.set_last_set_amps(sn_str, amps)
         return result
 
@@ -1545,20 +1636,25 @@ class EvseRuntime:
             prefs = coord._charge_mode_start_preferences(sn_str)
             if not allow_unplugged:
                 coord.require_plugged(sn_str)
-            if getattr(coord, "cached_reload", False) is True:
-                try:
-                    result = await coord.client.stop_charging(
-                        sn_str,
-                        on_dispatch=partial(
-                            self._authorize_stop_dispatch, sn_str, token
-                        ),
-                    )
-                except _ChargingCommandSuperseded:
+            try:
+                raw_result = await coord.client.stop_charging(
+                    sn_str,
+                    on_dispatch=partial(self._authorize_stop_dispatch, sn_str, token),
+                )
+            except (aiohttp.ClientResponseError, HttpUnauthorized) as err:
+                current, _ = self._record_charging_failure(sn_str, err, token)
+                if not current:
                     return {"status": "superseded"}
-            else:
-                result = await coord.client.stop_charging(sn_str)
+                raise HomeAssistantError(
+                    translation_domain=DOMAIN,
+                    translation_key="stop_charging_rejected",
+                    translation_placeholders={"status": str(err.status)},
+                ) from err
+            except _ChargingCommandSuperseded:
+                return {"status": "superseded"}
             if not self._charging_command_is_current(sn_str, token):
-                return self._charging_result_after_command_change(result)
+                return self._charging_result_after_command_change(raw_result)
+            result = _charging_result(raw_result)
             runtime = getattr(coord, "control_updates", None)
             if runtime:
                 runtime.invalidate_observations("charging", sn_str)

@@ -4,6 +4,7 @@ import pytest
 
 from homeassistant.exceptions import ServiceValidationError
 
+from tests.components.enphase_ev.api_test_helpers import EnphaseChargingClient
 from tests.components.enphase_ev.random_ids import RANDOM_SERIAL, RANDOM_SITE_ID
 
 
@@ -39,23 +40,7 @@ async def test_charging_amps_number_reads_and_sets(hass, monkeypatch):
     }
     coord.last_set_amps = {}
 
-    class StubClient:
-        def __init__(self):
-            self.calls = []
-
-        async def start_charging(
-            self,
-            s,
-            amps,
-            connector_id=1,
-            *,
-            include_level=None,
-            strict_preference=False,
-        ):
-            self.calls.append((s, amps, connector_id))
-            return {"status": "ok"}
-
-    coord.client = StubClient()
+    coord.client = EnphaseChargingClient()
 
     # Avoid debouncer refresh
     async def _noop():
@@ -71,7 +56,7 @@ async def test_charging_amps_number_reads_and_sets(hass, monkeypatch):
 
     await ent.async_set_native_value(24)
     # Number entity no longer starts charging; only records desired amps
-    assert coord.client.calls == []
+    assert coord.client.start_calls == []
     assert coord.last_set_amps[sn] == 24
 
 
@@ -112,28 +97,7 @@ async def test_charging_switch_turn_on_off(hass, monkeypatch):
     }
     coord.last_set_amps = {}
 
-    class StubClient:
-        def __init__(self):
-            self.start_calls = []
-            self.stop_calls = []
-
-        async def start_charging(
-            self,
-            s,
-            amps,
-            connector_id=1,
-            *,
-            include_level=None,
-            strict_preference=False,
-        ):
-            self.start_calls.append((s, amps, connector_id))
-            return {"status": "ok"}
-
-        async def stop_charging(self, s):
-            self.stop_calls.append(s)
-            return {"status": "ok"}
-
-    coord.client = StubClient()
+    coord.client = EnphaseChargingClient()
 
     async def _noop():
         return None
@@ -191,23 +155,7 @@ async def test_charging_switch_requires_plugged(hass, monkeypatch):
     }
     coord.last_set_amps = {}
 
-    class StubClient:
-        def __init__(self):
-            self.start_calls = []
-
-        async def start_charging(
-            self,
-            s,
-            amps,
-            connector_id=1,
-            *,
-            include_level=None,
-            strict_preference=False,
-        ):
-            self.start_calls.append((s, amps, connector_id))
-            return {"status": "ok"}
-
-    coord.client = StubClient()
+    coord.client = EnphaseChargingClient()
 
     async def _noop():
         return None

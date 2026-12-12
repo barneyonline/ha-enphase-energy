@@ -10,6 +10,7 @@ from homeassistant.helpers.typing import ConfigType
 
 from .const import DOMAIN
 from .runtime_data import iter_coordinators
+from .service_validation import CHARGING_LEVEL_SCHEMA
 
 ACTION_START = "start_charging"
 ACTION_STOP = "stop_charging"
@@ -20,7 +21,7 @@ ACTION_SCHEMA = vol.Any(
     cv.DEVICE_ACTION_BASE_SCHEMA.extend(
         {
             vol.Required(CONF_TYPE): ACTION_START,
-            vol.Optional(CONF_CHARGING_LEVEL): vol.All(int, vol.Range(min=6, max=40)),
+            vol.Optional(CONF_CHARGING_LEVEL): CHARGING_LEVEL_SCHEMA,
             vol.Optional(CONF_CONNECTOR_ID, default=1): vol.All(
                 int, vol.Range(min=1, max=2)
             ),
@@ -111,11 +112,8 @@ async def async_get_action_capabilities(
 ) -> dict[str, Any]:
     typ = config[CONF_TYPE]
     fields: dict[object, object] = {}
-    if typ in (ACTION_START,):
-        fields[vol.Optional(CONF_CHARGING_LEVEL, default=32)] = vol.All(
-            int, vol.Range(min=6, max=40)
-        )
     if typ == ACTION_START:
+        fields[vol.Optional(CONF_CHARGING_LEVEL)] = CHARGING_LEVEL_SCHEMA
         fields[vol.Optional(CONF_CONNECTOR_ID, default=1)] = vol.All(
             int, vol.Range(min=1, max=2)
         )

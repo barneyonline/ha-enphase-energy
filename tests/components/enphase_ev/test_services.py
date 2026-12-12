@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import time
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, call
@@ -876,6 +877,21 @@ def test_update_tariff_schema_validates_billing_and_rates(
         {"import_rate_entity": "number.import_peak"},
         {"export_rate": 0.08},
         {"export_rate_entity": "number.export_peak"},
+        {
+            "billing_start_date": "2026-04-01",
+            "billing_frequency": "MONTH",
+            "billing_interval_value": 1.9,
+        },
+        {
+            "billing_start_date": "2026-04-01",
+            "billing_frequency": "DAY",
+            "billing_interval_value": "1.0000000000000001",
+        },
+        {
+            "billing_start_date": "2026-04-01",
+            "billing_frequency": "MONTH",
+            "billing_interval_value": "_1",
+        },
         {
             "billing_start_date": "2026-04-01",
             "billing_frequency": "MONTH",
@@ -2533,6 +2549,50 @@ async def test_update_tariff_guided_structural_fields_validate_inputs(
         },
         {
             "configure_import_tariff": True,
+            "import_tariff_type": "tou",
+            "import_periods": [{"rate": 0.2, "days": []}],
+        },
+        {
+            "configure_import_tariff": True,
+            "import_tariff_type": "tou",
+            "import_periods": [{"rate": 0.2, "days": [1.9]}],
+        },
+        {
+            "configure_import_tariff": True,
+            "import_tariff_type": "tou",
+            "import_periods": [{"rate": 0.2, "start_month": 3.5}],
+        },
+        {
+            "configure_import_tariff": True,
+            "import_tariff_type": "tou",
+            "import_periods": [{"rate": "nan"}],
+        },
+        {
+            "configure_import_tariff": True,
+            "import_tariff_type": "tou",
+            "import_periods": [
+                {"rate": 0.2, "day_group_id": 0, "days": [1]},
+                {"rate": 0.3, "day_group_id": 0, "days": [2]},
+            ],
+        },
+        {
+            "configure_import_tariff": True,
+            "import_tariff_type": "tou",
+            "import_periods": [
+                {"rate": 0.2, "day_group_id": "group", "days": [1]},
+                {"rate": 0.3, "day_group_id": "group", "days": [2]},
+            ],
+        },
+        {
+            "configure_import_tariff": True,
+            "import_tariff_type": "tou",
+            "import_periods": [
+                {"rate": 0.2, "day_group_id": "week", "days": [1, 2, 3, 4, 5]},
+                {"rate": 0.3},
+            ],
+        },
+        {
+            "configure_import_tariff": True,
             "import_tariff_type": "tiered",
             "import_tiers": ["bad"],
         },
@@ -2770,7 +2830,7 @@ async def test_charging_service_routes_ui_targets(
             blocking=True,
         )
     coord.async_start_charging.assert_awaited_once_with(
-        "charger-1", requested_amps=32, connector_id=1
+        "charger-1", requested_amps=None, connector_id=1
     )
     coord.async_stop_charging.assert_awaited_once_with("charger-1")
 
@@ -3255,6 +3315,103 @@ async def test_export_limit_actions_optional_slew(hass, monkeypatch):
         )
 
 
+@pytest.mark.parametrize(
+    "start_time", ["15:90", "01:-1", "24:01", "-1:60", "9:3", 45.5, "inf"]
+)
+async def test_guided_tariff_rejects_invalid_clock_before_cloud_read(
+    hass,
+    monkeypatch,
+    coordinator_factory,
+    config_entry,
+    bind_loaded_enphase_entry,
+    start_time,
+):
+    coord = coordinator_factory()
+    coord.client.site_tariff = AsyncMock()
+    coord.client.site_tariff_update = AsyncMock()
+    bind_loaded_enphase_entry(coord)
+    service = _register_service_metadata(hass, monkeypatch)[(DOMAIN, "update_tariff")]
+    data = service["schema"](
+        {
+            "config_entry_id": config_entry.entry_id,
+            "configure_import_tariff": True,
+            "import_tariff_type": "tou",
+            "import_periods": [
+                {"start_time": start_time, "end_time": "24:00", "rate": 0.42}
+            ],
+        }
+    )
+    with pytest.raises(ServiceValidationError) as err:
+        await service["handler"](SimpleNamespace(data=data))
+    assert err.value.translation_key == "tariff_structure_invalid"
+    coord.client.site_tariff.assert_not_awaited()
+    coord.client.site_tariff_update.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ("workdays", "other_days", "expected_ids"),
+    [
+        ([1, 2, 3, 4, 5], [6, 7], ["weekday", "weekend"]),
+        ([1, 3, 5], [2, 4, 6, 7], ["days-1-3-5", "days-2-4-6-7"]),
+    ],
+)
+async def test_guided_tariff_writes_distinct_unnamed_day_groups(
+    hass,
+    monkeypatch,
+    coordinator_factory,
+    config_entry,
+    bind_loaded_enphase_entry,
+    workdays,
+    other_days,
+    expected_ids,
+):
+    coord = coordinator_factory()
+    coord.client.site_tariff = AsyncMock(return_value={})
+    coord.client.site_tariff_update = AsyncMock(return_value={})
+    coord.tariff_runtime._async_finish_write = AsyncMock()
+    bind_loaded_enphase_entry(coord)
+    service = _register_service_metadata(hass, monkeypatch)[(DOMAIN, "update_tariff")]
+    data = service["schema"](
+        {
+            "config_entry_id": config_entry.entry_id,
+            "configure_import_tariff": True,
+            "import_tariff_type": "tou",
+            "import_variation": "weekends",
+            "import_periods": [
+                {
+                    "days": workdays,
+                    "period_type": "peak",
+                    "start_time": "15:00",
+                    "end_time": 1260,
+                    "rate": 0.42,
+                },
+                {"days": other_days, "period_type": "off-peak", "rate": 0.24},
+                {
+                    "days": workdays[::-1],
+                    "period_type": "off-peak",
+                    "start_time": 1260,
+                    "end_time": "24:00",
+                    "rate": 0.19,
+                },
+            ],
+        }
+    )
+    await service["handler"](SimpleNamespace(data=data))
+    coord.client.site_tariff_update.assert_awaited_once()
+    groups = coord.client.site_tariff_update.await_args.args[0]["purchase"]["seasons"][
+        0
+    ]["days"]
+    assert [g["id"] for g in groups] == expected_ids
+    assert [g["days"] for g in groups] == [workdays, other_days]
+    assert [
+        [(p["startTime"], p["endTime"], p["rate"]) for p in g["periods"]]
+        for g in groups
+    ] == [
+        [(900, 1260, "0.42"), (1260, 1440, "0.19")],
+        [("", "", "0.24")],
+    ]
+
+
 async def test_guided_tariff_combines_periods_in_same_day_group(hass, monkeypatch):
     handlers = _register_service_handlers(hass, monkeypatch)
     coord = _fake_service_coordinator(site_id="tariff-site", serials=set())
@@ -3282,6 +3439,65 @@ async def test_guided_tariff_combines_periods_in_same_day_group(hass, monkeypatc
         "purchase_tariff"
     ]
     assert len(tariff["seasons"][0]["days"][0]["periods"]) == 2
+
+
+@pytest.mark.parametrize("payload_timezone", [None, "America/Denver"])
+@pytest.mark.parametrize("create", [False, True])
+async def test_schedule_uses_report_then_site_timezone(
+    hass,
+    monkeypatch,
+    coordinator_factory,
+    config_entry,
+    bind_loaded_enphase_entry,
+    payload_timezone,
+    create,
+):
+    coord = coordinator_factory()
+    coord._battery_user_is_owner = True
+    coord._battery_timezone = None
+    coord.inventory_state.cloud_metadata["timezone"] = "Australia/Melbourne"
+    coord._battery_schedules_payload = {
+        "timezone": None if create else payload_timezone,
+        "cfg": {
+            "timezone": payload_timezone if create else None,
+            "details": (
+                []
+                if create
+                else [
+                    {"scheduleId": "abc123", "startTime": "02:00", "endTime": "05:00"}
+                ]
+            ),
+        },
+    }
+    coord.client.validate_battery_schedule = AsyncMock(return_value={"valid": True})
+    write = AsyncMock()
+    if create:
+        coord.client.create_battery_schedule = write
+    else:
+        coord.client.update_battery_schedule = write
+    coord.battery_runtime.async_commit_cfg_schedule_write = AsyncMock()
+    coord.async_request_refresh = AsyncMock()
+    bind_loaded_enphase_entry(coord)
+    service = _register_service_handlers(hass, monkeypatch)[
+        (DOMAIN, "add_schedule" if create else "update_schedule")
+    ]
+    await service(
+        SimpleNamespace(
+            data={
+                "config_entry_id": config_entry.entry_id,
+                **({} if create else {"schedule_id": "abc123"}),
+                "schedule_type": "cfg",
+                "start_time": time(2),
+                "end_time": time(5),
+                "days": [1, 2, 3, 4, 5, 6, 7],
+                "limit": 95,
+                "confirm": True,
+            }
+        )
+    )
+    assert write.await_args.kwargs["timezone"] == (
+        payload_timezone or "Australia/Melbourne"
+    )
 
 
 async def test_delete_schedule_without_cached_inventory(hass, monkeypatch):

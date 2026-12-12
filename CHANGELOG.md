@@ -11,6 +11,11 @@ All notable changes to this project will be documented in this file.
 ### 🐛 Bug fixes
 
 - Keep the Live Power card from jumping while scrolling when power changes direction, Grid Mode arrives late or charger readings refresh.
+- Stop retrying superseded or rate-limited charger commands. Keep the requested connector and charging level on each attempt, and only remember a current the charger accepted. Omitted levels stay automatic in service calls and device actions. Unsupported explicit levels are rejected.
+- Keep unsaved battery and charger schedule edits during refreshes. Creating a schedule no longer targets an existing schedule with matching times. Editing a disabled charger schedule keeps it disabled.
+- Preserve the battery schedule time zone when changing a limit, and retain the site’s Charge from Grid schedule status entity during registry cleanup.
+- Verify access to the configured site before replacing credentials. Keep selected device categories during partial discovery and preserve the setup polling interval until explicitly changed.
+- Keep separate tariff day groups when their IDs are omitted, reject invalid times, fractional billing intervals and conflicting day groups, expire dated export prices at local midnight, and update rates across daylight saving changes.
 - Back off scheduled MQTT reads after rate limits, including responses without Retry-After, while retaining any readings already received. Temporarily use site-only MQTT when combined site and charger reads repeatedly fail, and avoid decoding readings already collected for the current sample.
 
 ## v5.8.0b1 - 2026-12-11

@@ -15,6 +15,37 @@ from yarl import URL
 from custom_components.enphase_ev import api
 
 
+class EnphaseChargingClient:
+    """Record the authorised start and stop requests of a charger entity."""
+
+    def __init__(self, *, start_status="ok"):
+        self.start_status = start_status
+        self.start_calls = []
+        self.stop_calls = []
+
+    async def start_charging(
+        self,
+        serial,
+        amps,
+        connector_id=1,
+        *,
+        include_level,
+        strict_preference,
+        on_dispatch,
+    ):
+        on_dispatch(include_level is not False)
+        self.start_calls.append((serial, amps, connector_id))
+        return {"status": self.start_status}
+
+    async def stop_charging(self, serial, *, on_dispatch):
+        on_dispatch()
+        self.stop_calls.append(serial)
+        return {"status": "ok"}
+
+    async def start_live_stream(self):
+        return {"status": "accepted", "duration_s": 900}
+
+
 class RequestMock(AsyncMock):
     """Capture resolved request policies like the real transport boundary."""
 

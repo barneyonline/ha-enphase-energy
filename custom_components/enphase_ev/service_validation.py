@@ -1,6 +1,12 @@
 from __future__ import annotations
 
+import voluptuous as vol
+
 from homeassistant.exceptions import ServiceValidationError
+
+MIN_START_AMPS = 6
+MAX_START_AMPS = 40
+CHARGING_LEVEL_SCHEMA = vol.All(int, vol.Range(min=MIN_START_AMPS, max=MAX_START_AMPS))
 
 
 def raise_translated_service_validation(

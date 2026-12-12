@@ -448,7 +448,7 @@ async def test_rbd_schedule_time_uses_default_window_when_missing(
         end_time="16:00",
         limit=None,
         days=[1, 2, 3, 4, 5, 6, 7],
-        timezone="UTC",
+        timezone=coord.hass.config.time_zone,
         is_enabled=None,
     )
     coord.client.set_battery_settings.assert_awaited_once_with(
@@ -494,7 +494,7 @@ async def test_rbd_schedule_time_uses_default_window_when_missing(
         end_time="15:00",
         limit=None,
         days=[1, 2, 3, 4, 5, 6, 7],
-        timezone="UTC",
+        timezone=coord.hass.config.time_zone,
         is_enabled=None,
     )
     coord.client.set_battery_settings.assert_awaited_once_with(
@@ -3438,6 +3438,52 @@ async def test_atomic_cfg_schedule_update_reraises_unexpected_http_error(
         await coord.async_update_cfg_schedule(limit=95)
 
 
+@pytest.mark.parametrize(
+    ("row_zone", "family_zone", "payload_zone", "expected"),
+    [
+        ("Europe/Lisbon", "Europe/London", "UTC", "Europe/Lisbon"),
+        (" ", "Europe/London", "UTC", "Europe/London"),
+        (None, None, "America/New_York", "America/New_York"),
+        (None, None, None, "Australia/Melbourne"),
+    ],
+)
+async def test_cfg_limit_only_preserves_schedule_timezone(
+    coordinator_factory, row_zone, family_zone, payload_zone, expected
+) -> None:
+    coord = coordinator_factory()
+    _seed_cfg_schedule(coord)
+    coord._battery_timezone = None
+    coord.inventory_state.cloud_metadata["timezone"] = "Australia/Melbourne"
+    row = {
+        "scheduleId": "sched-1",
+        "startTime": "02:00",
+        "endTime": "05:00",
+        "limit": 80,
+        "days": [1, 2, 3, 4, 5, 6, 7],
+        "timezone": row_zone,
+    }
+    payload = {
+        "timezone": payload_zone,
+        "cfg": {"timezone": family_zone, "details": [row]},
+    }
+    coord._battery_schedules_payload = payload
+    coord.parse_battery_schedules_payload(payload)
+
+    await coord.async_update_cfg_schedule(limit=95)
+
+    coord.client.update_battery_schedule.assert_awaited_once_with(
+        "sched-1",
+        schedule_type="CFG",
+        start_time="02:00",
+        end_time="05:00",
+        days=row["days"],
+        limit=95,
+        timezone=expected,
+        is_enabled=None,
+        is_deleted=None,
+    )
+
+
 @pytest.mark.asyncio
 async def test_atomic_cfg_schedule_update_updates_state_on_success(
     coordinator_factory,
@@ -5217,7 +5263,7 @@ async def test_cfg_schedule_creates_when_none_exists(
         end_time="08:00",
         limit=100,
         days=[1, 2, 3, 4, 5, 6, 7],
-        timezone="UTC",
+        timezone=coord.hass.config.time_zone,
         is_enabled=False,
     )
     coord.client.set_battery_settings.assert_awaited_once()

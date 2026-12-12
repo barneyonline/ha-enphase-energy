@@ -3,7 +3,7 @@
 import asyncio
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import ANY, AsyncMock, Mock
 
 import aiohttp
 import pytest
@@ -425,7 +425,9 @@ async def test_charger_writes_blocked_but_explicit_stop_allowed(
         assert raised.value.translation_key == "charger_status_unavailable"
         coord.client.start_charging.assert_not_awaited()
         assert await coord.async_stop_charging(RANDOM_SERIAL) == {"status": "ok"}
-        coord.client.stop_charging.assert_awaited_once_with(RANDOM_SERIAL)
+        coord.client.stop_charging.assert_awaited_once_with(
+            RANDOM_SERIAL, on_dispatch=ANY
+        )
         coord.client.set_charge_mode.assert_not_awaited()
         assert coord.control_updates.pending("charging", RANDOM_SERIAL)
     finally:

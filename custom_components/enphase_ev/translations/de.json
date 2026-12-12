@@ -115,8 +115,14 @@
     "auth_required": {
       "message": "Der Ladevorgang kann nicht gestartet werden, da {name} eine Authentifizierung über die Enphase-App oder RFID erfordert."
     },
-    "start_charging_rejected": {
-      "message": "Ladestart wurde von Enphase abgelehnt (HTTP {status})."
+    "charging_command_unconfirmed": {
+      "message": "Der Ladebefehl konnte nicht bestätigt werden. Prüfen Sie den Status der Ladestation, bevor Sie es erneut versuchen."
+    },
+    "charging_level_invalid": {
+      "message": "Wählen Sie eine ganzzahlige Stromstärke in Ampere im unterstützten Bereich der Ladestation."
+    },
+    "charging_level_managed": {
+      "message": "Dieser Modus regelt den Ladestrom. Lassen Sie die Ladestufe weg oder wechseln Sie zum manuellen Laden."
     },
     "grid_control_unavailable": {
       "message": "Die Netzsteuerung ist für diese Site nicht verfügbar."
@@ -346,6 +352,15 @@
     "battery_shutdown_level_range": {
       "message": "Der Batterieabschaltwert muss zwischen {minimum} und {maximum} liegen."
     },
+    "selected_system_profile_unavailable": {
+      "message": "Das ausgewählte Systemprofil ist nicht verfügbar."
+    },
+    "start_charging_rejected": {
+      "message": "Ladestart wurde von Enphase abgelehnt (HTTP {status})."
+    },
+    "stop_charging_rejected": {
+      "message": "Enphase hat die Anfrage zum Beenden des Ladevorgangs abgelehnt (HTTP {status})."
+    },
     "storm_alert_opt_out_unavailable": {
       "message": "Die Abmeldung von der Sturmwarnung ist nicht möglich."
     },
@@ -363,9 +378,6 @@
     },
     "storm_guard_update_unauthorized": {
       "message": "Storm Guard-Update konnte nicht authentifiziert werden. Authentifizieren Sie sich erneut und versuchen Sie es erneut."
-    },
-    "selected_system_profile_unavailable": {
-      "message": "Das ausgewählte Systemprofil ist nicht verfügbar."
     },
     "system_profile_update_forbidden": {
       "message": "Die Aktualisierung des Systemprofils wurde von Enphase abgelehnt (HTTP 403 verboten)."

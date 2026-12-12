@@ -1410,9 +1410,25 @@ async def test_grid_profile_status_acknowledgement_survives_response_body_failur
         http_client = api.EnphaseEVClient(
             session, "123", "saved", None, cookie_header_session=session
         )
-        http_client._timeout = (
-            0.2 if body in {"timed-out-rejection", "retry-timed-out"} else 0.5
-        )
+        if body in {"timed-out-rejection", "retry-timed-out"}:
+            # Start the short deadline after the headers arrive. A busy test
+            # host can otherwise time out before reaching the stalled body.
+            probe_name = (
+                "is_forbidden_login_page"
+                if body == "timed-out-rejection"
+                else "is_retry_response_login_page"
+            )
+            login_check = getattr(activation_surface, probe_name)
+
+            async def check_with_body_deadline(response):
+                async with request_surface._request_deadline(0.1):
+                    return await login_check(response)
+
+            monkeypatch.setattr(
+                activation_surface, probe_name, check_with_body_deadline
+            )
+        else:
+            http_client._timeout = 0.5
         devices = _FakeGridProfileClient()
         read_status = AsyncMock(wraps=devices.async_get_activation_device_list)
         devices.async_get_activation_device_list = read_status

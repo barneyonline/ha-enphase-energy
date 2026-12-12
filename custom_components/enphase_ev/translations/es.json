@@ -115,8 +115,14 @@
     "auth_required": {
       "message": "No se puede comenzar a cargar porque {name} requiere autenticación a través de la aplicación Enphase o RFID."
     },
-    "start_charging_rejected": {
-      "message": "Enphase rechazó el inicio de la carga (HTTP {status})."
+    "charging_command_unconfirmed": {
+      "message": "No se pudo confirmar la orden de carga. Comprueba el estado del cargador antes de volver a intentarlo."
+    },
+    "charging_level_invalid": {
+      "message": "Elige un número entero de amperios dentro del rango admitido por el cargador."
+    },
+    "charging_level_managed": {
+      "message": "Este modo controla la corriente de carga. Omite el nivel de carga o cambia a la carga manual."
     },
     "grid_control_unavailable": {
       "message": "El control de red no está disponible para este sitio."
@@ -346,6 +352,15 @@
     "battery_shutdown_level_range": {
       "message": "El nivel de apagado de la batería debe estar entre {minimum} y {maximum}."
     },
+    "selected_system_profile_unavailable": {
+      "message": "El perfil del sistema seleccionado no está disponible."
+    },
+    "start_charging_rejected": {
+      "message": "Enphase rechazó el inicio de la carga (HTTP {status})."
+    },
+    "stop_charging_rejected": {
+      "message": "Enphase rechazó la solicitud de detener la carga (HTTP {status})."
+    },
     "storm_alert_opt_out_unavailable": {
       "message": "La exclusión de Storm Alert no está disponible."
     },
@@ -363,9 +378,6 @@
     },
     "storm_guard_update_unauthorized": {
       "message": "No se pudo autenticar la actualización de Storm Guard. Vuelve a autenticarte y vuelve a intentarlo."
-    },
-    "selected_system_profile_unavailable": {
-      "message": "El perfil del sistema seleccionado no está disponible."
     },
     "system_profile_update_forbidden": {
       "message": "La actualización del perfil del sistema fue rechazada por Enphase (HTTP 403 Forbidden)."

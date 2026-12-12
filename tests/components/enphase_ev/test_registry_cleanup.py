@@ -14,7 +14,13 @@ from custom_components.enphase_ev import (
     _remove_empty_inactive_serial_devices,
     _serial_entity_group_from_unique_id,
 )
-from custom_components.enphase_ev.const import CONF_SITE_ID
+from custom_components.enphase_ev.const import (
+    CONF_SITE_ID,
+    DIRECTIONAL_BATTERY_ENERGY_FIELDS,
+)
+from custom_components.enphase_ev.directional_battery_power import (
+    DIRECTIONAL_BATTERY_POWER_FIELDS,
+)
 from custom_components.enphase_ev.registry_sync import RegistryCleanupRetry
 from custom_components.enphase_ev.serial_discovery import (
     active_battery_serials_for_cleanup,
@@ -262,6 +268,30 @@ async def test_prune_inactive_serial_entities_removes_retired_charger_entities(
         f"{DOMAIN}_site_{site_id}_battery_{active_battery}_status",
         config_entry=config_entry,
     )
+    site_battery_sensors = [
+        ent_reg.async_get_or_create(
+            "sensor",
+            DOMAIN,
+            f"{DOMAIN}_site_{site_id}_{key}",
+            config_entry=config_entry,
+        )
+        for key in (
+            "battery_power",
+            "battery_mode",
+            "battery_overall_charge",
+            "battery_overall_status",
+            "battery_available_energy",
+            "battery_available_power",
+            "battery_last_reported",
+            "battery_cfg_schedule_status",
+            "battery_schedule_summary",
+            "battery_cfg_schedules",
+            "battery_dtg_schedules",
+            "battery_rbd_schedules",
+            *DIRECTIONAL_BATTERY_ENERGY_FIELDS,
+            *DIRECTIONAL_BATTERY_POWER_FIELDS,
+        )
+    ]
     stale_inverter_sensor = ent_reg.async_get_or_create(
         "sensor",
         DOMAIN,
@@ -279,6 +309,8 @@ async def test_prune_inactive_serial_entities_removes_retired_charger_entities(
     assert ent_reg.async_get(active_connector_sensor.entity_id) is not None
     assert ent_reg.async_get(active_authentication_sensor.entity_id) is not None
     assert ent_reg.async_get(active_battery_sensor.entity_id) is not None
+    for sensor in site_battery_sensors:
+        assert ent_reg.async_get(sensor.entity_id) is not None
     assert ent_reg.async_get(site_sensor.entity_id) is not None
     assert ent_reg.async_get(inverter_sensor.entity_id) is not None
 

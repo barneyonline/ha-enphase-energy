@@ -1164,25 +1164,137 @@ async def test_devices_step_shows_warning_when_inventory_unknown(hass) -> None:
     assert result["errors"] == {"base": "service_unavailable"}
 
 
-@pytest.mark.asyncio
-async def test_devices_step_unknown_inventory_preserves_hidden_selected_keys(
-    hass,
+@pytest.mark.parametrize(
+    "source", [config_entries.SOURCE_REAUTH, config_entries.SOURCE_RECONFIGURE]
+)
+@pytest.mark.parametrize(
+    "other_site_listed,inventory", [(True, None), (False, None), (True, {"result": []})]
+)
+async def test_existing_site_requires_evidence_from_new_login(
+    hass, monkeypatch, source, other_site_listed, inventory
 ) -> None:
-    flow = _make_flow(hass)
-    flow._reconfigure_entry = MockConfigEntry(
+    entry = MockConfigEntry(
         domain=DOMAIN,
+        unique_id="12345",
         data={
             CONF_SITE_ID: "12345",
-            CONF_EMAIL: "user@example.com",
-            CONF_SELECTED_TYPE_KEYS: ["envoy", "microinverter"],
+            CONF_SITE_NAME: "Garage",
+            CONF_EMAIL: "old@example.com",
+            CONF_COOKIE: "original",
         },
     )
-    flow._inventory_unknown = True
-    merged = flow._merged_selected_type_keys_for_unknown_inventory(
-        ["envoy"],
-        visible_type_keys=["envoy"],
+    entry.add_to_hass(hass)
+    original = dict(entry.data)
+    sites = [SiteInfo(site_id="67890", name="Backup")] if other_site_listed else []
+    monkeypatch.setattr(
+        config_flow, "async_authenticate", AsyncMock(return_value=(TOKENS, sites))
     )
-    assert merged == ["envoy", "microinverter"]
+    monkeypatch.setattr(
+        config_flow, "async_fetch_devices_inventory", AsyncMock(return_value=inventory)
+    )
+    for name in (
+        "async_fetch_hems_devices",
+        "async_fetch_inverters_inventory",
+    ):
+        monkeypatch.setattr(config_flow, name, AsyncMock(return_value=None))
+    chargers = AsyncMock(return_value=[])
+    monkeypatch.setattr(config_flow, "async_fetch_chargers", chargers)
+    flow = _make_flow(hass)
+    flow.context = {"source": source, "entry_id": entry.entry_id}
+    if source == config_entries.SOURCE_REAUTH:
+        await flow.async_step_reauth()
+    else:
+        await flow.async_step_reconfigure()
+    credentials = {CONF_EMAIL: "new@example.com", CONF_PASSWORD: "new"}
+    result = await flow.async_step_user(credentials)
+    assert entry.data == original
+    if other_site_listed and inventory is not None:
+        assert result["reason"] == "wrong_account"
+        assert result["description_placeholders"] == {
+            "configured_label": "Garage (12345)",
+            "requested_label": "Backup (67890)",
+        }
+    else:
+        assert result["step_id"] == "user"
+        assert result["errors"] == {"base": "service_unavailable"}
+        chargers.return_value = [ChargerInfo(serial="EV1", name="Garage")]
+        result = await flow.async_step_user(credentials)
+        assert result["step_id"] == "devices"
+        assert result["data_schema"]({})[CONF_TYPE_IQEVSE] is False
+        assert chargers.await_count == 2
+
+
+@pytest.mark.parametrize(
+    "inventory",
+    [None, {"result": [{"type": "envoy", "devices": [{"serial_number": "GW1"}]}]}],
+)
+@pytest.mark.parametrize("deselect", [False, True])
+async def test_reauth_preserves_selected_categories_during_partial_discovery(
+    hass, monkeypatch, inventory, deselect
+) -> None:
+    selected = ["envoy", "encharge", "iqevse", "heatpump", "microinverter"]
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id="12345",
+        data={
+            CONF_SITE_ID: "12345",
+            CONF_SITE_NAME: "Garage",
+            CONF_EMAIL: "old@example.com",
+            CONF_SELECTED_TYPE_KEYS: selected,
+            CONF_SERIALS: ["EV1"],
+            CONF_INCLUDE_INVERTERS: True,
+            CONF_SITE_ONLY: False,
+            CONF_HEATPUMP_DISCOVERY_HANDLED: True,
+        },
+    )
+    entry.add_to_hass(hass)
+    entry.add_update_listener(AsyncMock())
+    flow = _make_flow(hass)
+    flow.context = {"source": config_entries.SOURCE_REAUTH, "entry_id": entry.entry_id}
+    sites = (
+        [SiteInfo(site_id="12345", name="Garage")]
+        if inventory is None
+        else [SiteInfo(site_id="67890", name="Backup")]
+    )
+    monkeypatch.setattr(
+        config_flow, "async_authenticate", AsyncMock(return_value=(TOKENS, sites))
+    )
+    monkeypatch.setattr(
+        config_flow, "async_fetch_devices_inventory", AsyncMock(return_value=inventory)
+    )
+    monkeypatch.setattr(
+        config_flow, "async_fetch_hems_devices", AsyncMock(return_value=None)
+    )
+    monkeypatch.setattr(
+        config_flow,
+        "async_fetch_inverters_inventory",
+        AsyncMock(
+            return_value=(
+                {"inverters": [{"serial_number": "INV1"}]}
+                if inventory is None
+                else None
+            )
+        ),
+    )
+    monkeypatch.setattr(config_flow, "async_fetch_chargers", AsyncMock(return_value=[]))
+    await flow.async_step_reauth()
+    form = await flow.async_step_user(
+        {CONF_EMAIL: "new@example.com", CONF_PASSWORD: "new"}
+    )
+    assert form["step_id"] == "devices"
+    defaults = form["data_schema"]({})
+    assert defaults[CONF_TYPE_IQEVSE] and defaults[CONF_TYPE_HEATPUMP]
+    if deselect:
+        defaults[CONF_TYPE_IQEVSE] = defaults[CONF_TYPE_HEATPUMP] = False
+    result = await flow.async_step_devices(defaults)
+    assert result["reason"] == "reauth_successful"
+    assert entry.data[CONF_SITE_NAME] == "Garage"
+    assert entry.data[CONF_EMAIL] == "new@example.com"
+    assert entry.data[CONF_SELECTED_TYPE_KEYS] == (
+        ["envoy", "encharge", "microinverter"] if deselect else selected
+    )
+    assert entry.data[CONF_SERIALS] == ([] if deselect else ["EV1"])
+    assert entry.data[CONF_SITE_ONLY] is deselect
 
 
 @pytest.mark.asyncio
@@ -2052,10 +2164,17 @@ async def test_ensure_available_type_keys_ignores_retired_legacy_microinverters(
 
 
 @pytest.mark.asyncio
-async def test_ensure_available_type_keys_clears_unknown_when_legacy_fallback_succeeds(
+@pytest.mark.parametrize("existing", [True, False])
+async def test_only_inverters_succeed_preserves_existing_inventory_defaults(
     hass,
+    existing,
 ) -> None:
     flow = _make_flow(hass)
+    if existing:
+        flow._reconfigure_entry = MockConfigEntry(
+            domain=DOMAIN,
+            data={CONF_SELECTED_TYPE_KEYS: ["envoy", "encharge", "microinverter"]},
+        )
     flow._auth_tokens = TOKENS
     flow._selected_site_id = "12345"
 
@@ -2079,8 +2198,11 @@ async def test_ensure_available_type_keys_clears_unknown_when_legacy_fallback_su
     ):
         await flow._ensure_available_type_keys()
 
-    assert flow._inventory_unknown is False
+    assert flow._inventory_unknown is existing
     assert flow._available_type_keys == ["microinverter"]
+    assert set(flow._available_type_keys_for_form([])) == (
+        {"envoy", "encharge", "microinverter"} if existing else {"microinverter"}
+    )
 
 
 def test_legacy_microinverters_available_from_nested_result() -> None:
@@ -4415,6 +4537,26 @@ async def test_options_flow_preserves_enabled_mqtt_readings(hass) -> None:
     assert result["data"][OPT_MQTT_READINGS_ENABLED] is True
 
 
+@pytest.mark.parametrize(
+    "options, expected", [({}, 300), ({OPT_SLOW_POLL_INTERVAL: 180}, 180)]
+)
+async def test_polling_form_preserves_configured_interval(hass, options, expected):
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        data={CONF_SITE_ID: "12345", CONF_SCAN_INTERVAL: 300},
+        options=options,
+    )
+    entry.add_to_hass(hass)
+    handler = OptionsFlowHandler(entry)
+    handler.hass = hass
+    form = await handler.async_step_settings()
+    defaults = form["data_schema"]({})
+    assert defaults[OPT_SLOW_POLL_INTERVAL] == expected
+    for submitted in (defaults, {OPT_API_TIMEOUT: 20}):
+        result = await handler.async_step_settings(submitted)
+        assert result["data"][OPT_SLOW_POLL_INTERVAL] == expected
+
+
 @pytest.mark.asyncio
 async def test_options_flow_legacy_site_only_not_flipped_by_unrelated_save(
     hass,
@@ -6478,4 +6620,32 @@ async def test_descriptive_activity_notification_option_saves_and_preserves_othe
     )
     assert all(
         OPT_DESCRIPTIVE_ACTIVITY_ENTRIES not in fields for fields in sections.values()
+    )
+
+
+@pytest.mark.parametrize("include_inverters", [None, False, True])
+async def test_legacy_inverter_selection_survives_incomplete_discovery(
+    hass, monkeypatch, include_inverters
+):
+    data = {CONF_SITE_ID: "12345"}
+    if include_inverters is not None:
+        data[CONF_INCLUDE_INVERTERS] = include_inverters
+    flow = _make_flow(hass)
+    flow._reconfigure_entry = MockConfigEntry(domain=DOMAIN, data=data)
+    flow._auth_tokens = TOKENS
+    flow._selected_site_id = "12345"
+    flow._chargers_loaded = True
+    inventory = {"result": [{"type": "envoy", "devices": [{"serial_number": "GW-1"}]}]}
+    monkeypatch.setattr(
+        config_flow, "async_fetch_devices_inventory", AsyncMock(return_value=inventory)
+    )
+    monkeypatch.setattr(
+        config_flow, "async_fetch_hems_devices", AsyncMock(return_value=None)
+    )
+    monkeypatch.setattr(
+        config_flow, "async_fetch_inverters_inventory", AsyncMock(return_value=None)
+    )
+    result = await flow.async_step_devices()
+    assert result["data_schema"]({})[CONF_TYPE_MICROINVERTER] is (
+        include_inverters is not False
     )

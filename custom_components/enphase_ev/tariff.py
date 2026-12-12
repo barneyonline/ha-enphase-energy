@@ -6,7 +6,8 @@ import asyncio
 import calendar
 import copy
 from dataclasses import dataclass
-from datetime import date, datetime, time as dt_time, timedelta
+from datetime import UTC, date, datetime, time as dt_time, timedelta, tzinfo
+from decimal import Decimal, InvalidOperation
 import logging
 import math
 import re
@@ -178,7 +179,7 @@ class TariffBillingUpdate:
             )
             or ""
         ).upper()
-        interval = _int_or_none(
+        interval = tariff_integer_or_none(
             value.get("billingIntervalValue")
             if "billingIntervalValue" in value
             else value.get("billing_interval_value")
@@ -228,6 +229,11 @@ class TariffRateSnapshot:
     export_plan: str | None
     seasons: tuple[dict[str, object], ...]
     branch_key: str | None = None
+    request_date: date | None = None
+
+    def applies_on(self, day: date) -> bool:
+        """Recurring rates remain valid across dates, dated responses expire."""
+        return self.request_date in (None, day)
 
     @property
     def attributes(self) -> dict[str, object]:
@@ -542,6 +548,8 @@ def current_tariff_rate_sensor_spec(
 ) -> dict[str, object] | None:
     """Return the unambiguous current rate spec for an Energy price sensor."""
 
+    if snapshot is not None and not snapshot.applies_on(when.date()):
+        return None
     specs = tariff_rate_sensor_specs(snapshot)
     if not specs:
         return None
@@ -596,12 +604,45 @@ def current_tariff_rate_sensor_spec(
     return matches[0]
 
 
+def _tariff_boundaries_utc(
+    day: date, zone: tzinfo, times: set[dt_time]
+) -> list[datetime]:
+    """Include both folds of repeated wall times and skip nonexistent times."""
+    candidates: set[datetime] = set()
+    for clock in times:
+        local = datetime.combine(day, clock, zone)
+        for fold in (0, 1):
+            instant = local.replace(fold=fold).astimezone(UTC)
+            if instant.astimezone(zone) == local:
+                candidates.add(instant)
+
+    # The clock jump itself can enter or leave a window without passing
+    # through a configured boundary. Find the first minute on the new offset.
+    midnight = datetime.combine(day, dt_time.min, zone)
+    tomorrow = midnight + timedelta(days=1)
+    if midnight.utcoffset() != tomorrow.utcoffset():
+        minute = timedelta(minutes=1)
+        # A forward jump can start at midnight and skip midnight itself.
+        low = midnight.astimezone(UTC) - minute
+        high = tomorrow.astimezone(UTC)
+        while high - low > minute:
+            middle = low + ((high - low) // minute // 2) * minute
+            if middle.astimezone(zone).utcoffset() == midnight.utcoffset():
+                low = middle
+            else:
+                high = middle
+        candidates.add(high)
+    return sorted(candidates)
+
+
 def next_tariff_rate_change(
     snapshot: TariffRateSnapshot | None,
     when: datetime,
 ) -> datetime | None:
     """Return the next time the active tariff rate may change."""
 
+    if snapshot is None or not snapshot.applies_on(when.date()):
+        return None
     specs = tariff_rate_sensor_specs(snapshot)
     if not specs:
         return None
@@ -610,36 +651,32 @@ def next_tariff_rate_change(
     active = current_tariff_rate_sensor_spec(snapshot, when)
     active_key = None if active is None else active.get("key")
     active_state = None if active is None else active.get("state")
-    tzinfo = when.tzinfo
-    candidates: set[datetime] = set()
-    start_date = when.date()
-    for day_offset in range(0, 370):
-        day = start_date + timedelta(days=day_offset)
-        candidates.add(datetime.combine(day, dt_time.min, tzinfo))
-        for spec in specs:
-            attrs = _tariff_spec_attributes(spec)
-            for attr in ("start_time", "end_time"):
-                minute_of_day = _time_to_minutes(attrs.get(attr))
-                if minute_of_day is None:
-                    continue
-                candidates.add(
-                    datetime.combine(
-                        day,
-                        dt_time(minute_of_day // 60, minute_of_day % 60),
-                        tzinfo,
-                    )
-                )
+    zone = when.tzinfo or dt_util.DEFAULT_TIME_ZONE
+    now_utc = when.astimezone(UTC)
+    times = {dt_time.min}
+    for spec in specs:
+        attrs = _tariff_spec_attributes(spec)
+        for attr in ("start_time", "end_time"):
+            minute_of_day = _time_to_minutes(attrs.get(attr))
+            if minute_of_day is not None:
+                times.add(dt_time(*divmod(minute_of_day, 60)))
 
-    for candidate in sorted(candidates):
-        if candidate <= when:
-            continue
-        candidate_spec = current_tariff_rate_sensor_spec(snapshot, candidate)
-        candidate_key = None if candidate_spec is None else candidate_spec.get("key")
-        candidate_state = (
-            None if candidate_spec is None else candidate_spec.get("state")
-        )
-        if (candidate_key, candidate_state) != (active_key, active_state):
-            return candidate
+    # A dated response expires at the next local midnight, even for flat rates.
+    for day_offset in range(2 if snapshot.request_date else 370):
+        day = when.date() + timedelta(days=day_offset)
+        for instant in _tariff_boundaries_utc(day, zone, times):
+            if instant <= now_utc:
+                continue
+            candidate = instant.astimezone(zone)
+            candidate_spec = current_tariff_rate_sensor_spec(snapshot, candidate)
+            candidate_key = (
+                None if candidate_spec is None else candidate_spec.get("key")
+            )
+            candidate_state = (
+                None if candidate_spec is None else candidate_spec.get("state")
+            )
+            if (candidate_key, candidate_state) != (active_key, active_state):
+                return candidate
     return None
 
 
@@ -948,6 +985,8 @@ def parse_tariff_rate(
 def parse_dated_tariff_rate(
     payload: object,
     branch_key: str,
+    *,
+    request_date: date | None = None,
 ) -> TariffRateSnapshot | None:
     """Return a read-only tariff snapshot from the dated rates endpoint."""
 
@@ -1015,38 +1054,54 @@ def parse_dated_tariff_rate(
             },
         ),
         branch_key=None,
+        request_date=request_date,
     )
 
 
-def _format_write_rate(value: float) -> str:
-    if not math.isfinite(value) or value < 0:
-        _raise_tariff_validation(
-            "tariff_rate_invalid",
-            message="Tariff rate must be a non-negative number.",
-        )
-    return f"{value:.10f}".rstrip("0").rstrip(".") or "0"
-
-
-def _validate_write_rate(value: object) -> None:
+def format_tariff_write_rate(value: object) -> str:
+    """Validate and serialize a rate for either guided or direct tariff writes."""
     try:
-        _format_write_rate(float(str(value)))
+        rate = float(str(value))
     except (TypeError, ValueError):
         _raise_tariff_validation(
             "tariff_rate_invalid",
             message="Tariff rate must be a non-negative number.",
         )
+    if not math.isfinite(rate) or rate < 0:
+        _raise_tariff_validation(
+            "tariff_rate_invalid",
+            message="Tariff rate must be a non-negative number.",
+        )
+    return f"{rate:.10f}".rstrip("0").rstrip(".") or "0"
 
 
-def _minutes_or_empty(value: object) -> int | None:
-    if value == "":
+def tariff_integer_or_none(value: object, maximum: int = 100) -> int | None:
+    """Parse whole tariff values exactly, defaulting to the longest billing cycle."""
+    text = str(value).strip()
+    if "_" in text:  # Decimal silently removes even misplaced separators.
         return None
-    minutes = _int_or_none(value)
-    if minutes is None or minutes < 0 or minutes > 24 * 60:
+    try:
+        number = Decimal(text)
+    except InvalidOperation:
+        return None
+    if not number.is_finite() or not 0 <= number <= maximum:
+        return None
+    return int(number) if number == number.to_integral_value() else None
+
+
+def tariff_integer(value: object, minimum: int, maximum: int) -> int:
+    """Validate an integer calendar or clock field before sending a tariff."""
+    number = tariff_integer_or_none(value, maximum)
+    if number is None or number < minimum:
         _raise_tariff_validation(
             "tariff_structure_invalid",
             message="Tariff structure is invalid.",
         )
-    return minutes
+    return number
+
+
+def _minutes_or_empty(value: object) -> int | None:
+    return None if value == "" else tariff_integer(value, 0, 24 * 60)
 
 
 def _validate_tariff_period(period: object) -> None:
@@ -1055,7 +1110,7 @@ def _validate_tariff_period(period: object) -> None:
             "tariff_structure_invalid",
             message="Tariff structure is invalid.",
         )
-    _validate_write_rate(period.get("rate"))
+    format_tariff_write_rate(period.get("rate"))
     start = _minutes_or_empty(period.get("startTime", ""))
     end = _minutes_or_empty(period.get("endTime", ""))
     if (start is None) != (end is None) or (
@@ -1073,7 +1128,7 @@ def _validate_tariff_tier(tier: object) -> None:
             "tariff_structure_invalid",
             message="Tariff structure is invalid.",
         )
-    _validate_write_rate(tier.get("rate"))
+    format_tariff_write_rate(tier.get("rate"))
     for key in ("startValue", "endValue"):
         value = tier.get(key)
         if value in (None, "") or (key == "endValue" and _clean_text(value) == "-1"):
@@ -1102,12 +1157,7 @@ def _validate_tariff_season(season: object, *, type_id: str) -> None:
         value = season.get(key)
         if value in (None, ""):
             continue
-        month = _int_or_none(value)
-        if month is None or month < 1 or month > 12:
-            _raise_tariff_validation(
-                "tariff_structure_invalid",
-                message="Tariff structure is invalid.",
-            )
+        tariff_integer(value, 1, 12)
     if type_id == "tiered":
         tiers = season.get("tiers")
         if not isinstance(tiers, list):
@@ -1118,7 +1168,7 @@ def _validate_tariff_season(season: object, *, type_id: str) -> None:
         for tier in tiers:
             _validate_tariff_tier(tier)
         if "offPeak" in season:
-            _validate_write_rate(season.get("offPeak"))
+            format_tariff_write_rate(season.get("offPeak"))
         return
     days = season.get("days")
     if not isinstance(days, list) or not days:
@@ -1132,6 +1182,15 @@ def _validate_tariff_season(season: object, *, type_id: str) -> None:
                 "tariff_structure_invalid",
                 message="Tariff structure is invalid.",
             )
+        if "days" in day_group:
+            weekdays = day_group["days"]
+            if not isinstance(weekdays, list) or not weekdays:
+                _raise_tariff_validation(
+                    "tariff_structure_invalid",
+                    message="Tariff structure is invalid.",
+                )
+            for weekday in weekdays:
+                tariff_integer(weekday, 1, 7)
         periods = day_group.get("periods")
         if not isinstance(periods, list) or not periods:
             _raise_tariff_validation(
@@ -1592,17 +1651,25 @@ class TariffRuntime:
         site_tariff_rates = getattr(coord.client, "site_tariff_rates", None)
         if not callable(site_tariff_rates):
             return export_rate
+        request_date = _site_local_today(coord)
+        previous = getattr(coord, "tariff_export_rate", None)
+        cached = (
+            previous
+            if previous is not None
+            and previous.applies_on(request_date)
+            and tariff_rate_sensor_specs(previous)
+            else export_rate
+        )
         if not coord._endpoint_family_should_run(TARIFF_DATED_RATES_ENDPOINT_FAMILY):
-            previous = getattr(coord, "tariff_export_rate", None)
-            if tariff_rate_sensor_specs(previous):
-                return previous
-            return export_rate
+            return cached
         try:
             payload = await site_tariff_rates(
                 rate_type="BUYBACK",
-                request_date=_site_local_today(coord),
+                request_date=request_date,
             )
-            fallback = parse_dated_tariff_rate(payload, "buyback")
+            fallback = parse_dated_tariff_rate(
+                payload, "buyback", request_date=request_date
+            )
         except (
             aiohttp.ClientError,
             AttributeError,
@@ -1616,10 +1683,7 @@ class TariffRuntime:
                 redact_site_id(coord.site_id),
                 redact_text(err, site_ids=(coord.site_id,)),
             )
-            previous = getattr(coord, "tariff_export_rate", None)
-            if tariff_rate_sensor_specs(previous):
-                return previous
-            return export_rate
+            return cached
         if fallback is None:
             coord._note_endpoint_family_failure(
                 TARIFF_DATED_RATES_ENDPOINT_FAMILY,
@@ -1838,7 +1902,7 @@ class TariffRuntime:
                 update_payload["buyback"] = buyback_update
             located_updates: list[tuple[dict[str, object], str, str]] = []
             for update in parsed_rate_updates:
-                rate = _format_write_rate(update.rate)
+                rate = format_tariff_write_rate(update.rate)
                 target, field = _locate_tariff_rate(update_payload, update.locator)
                 located_updates.append((target, field, rate))
             for target, field, rate in located_updates:

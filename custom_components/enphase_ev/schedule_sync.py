@@ -43,7 +43,7 @@ from .const import (
 )
 from .log_redaction import redact_identifier, redact_text
 from .request_metrics import request_metrics_scope
-from .schedule import accepted_slot_map, normalize_slot_payload
+from .schedule import accepted_slot_map, normalize_slot_payload, slot_enabled
 
 if TYPE_CHECKING:
     from .coordinator import EnphaseCoordinator
@@ -576,7 +576,7 @@ class ScheduleSync:
             return False
         slot_states: dict[str, bool] = {}
         for cached_id, cached_slot in self._slot_cache.get(sn, {}).items():
-            desired = bool(cached_slot.get("enabled", True))
+            desired = slot_enabled(cached_slot)
             if cached_id == slot_id:
                 desired = bool(enabled)
             slot_states[str(cached_id)] = desired
@@ -850,7 +850,12 @@ class ScheduleSync:
         self._notify_listeners()
         return True
 
-    async def _create_slot(self, sn: str, slot: dict[str, Any]) -> bool:
+    async def _create_slot(
+        self,
+        sn: str,
+        slot: dict[str, Any],
+        on_created: Callable[[str], None] | None = None,
+    ) -> bool:
         if self._stopping:
             return False
         generation = self._lifecycle_generation
@@ -859,6 +864,7 @@ class ScheduleSync:
             self._last_error = getattr(self._coordinator, "scheduler_last_error", None)
             return False
         slot_payload = normalize_slot_payload(slot)
+        previous_ids = set(self._slot_cache.get(sn, {}))
         try:
             response = await self._coordinator.client.create_schedule(sn, slot_payload)
             if not self._lifecycle_active(generation):
@@ -901,7 +907,7 @@ class ScheduleSync:
             return False
 
         new_timestamp = None
-        created_slot_id = str(slot_payload.get("id") or "")
+        created_slot_id = ""
         if isinstance(response, dict):
             meta = response.get("meta")
             if isinstance(meta, dict):
@@ -918,7 +924,7 @@ class ScheduleSync:
                     created_slot_id = str(candidate_id).strip()
         if new_timestamp:
             self._meta_cache[sn] = new_timestamp
-        if created_slot_id:
+        if created_slot_id and created_slot_id not in previous_ids:
             slot_payload["id"] = created_slot_id
             runtime = getattr(self._coordinator, "control_updates", None)
             if runtime:
@@ -931,7 +937,17 @@ class ScheduleSync:
                     ),
                     sn,
                 )
-            self._slot_cache.setdefault(sn, {})[created_slot_id] = slot_payload
+            self._slot_cache.setdefault(sn, {}).setdefault(
+                created_slot_id, slot_payload
+            )
+        elif created_slot_id:
+            # A duplicate ID must never transfer the draft to an existing slot.
+            self._schedule_post_patch_refresh(sn)
+            return False
+        if on_created is not None:
+            # An empty response leaves the client-generated ID unconfirmed.
+            # Only a subsequent inventory containing it can select the slot.
+            on_created(created_slot_id or str(slot_payload.get("id") or ""))
         self._schedule_post_patch_refresh(sn)
         self._notify_listeners()
         return True
@@ -1143,16 +1159,24 @@ class ScheduleSync:
         serial_argument="sn",
         group="evse_schedule",
     )
-    async def async_upsert_slot(self, sn: str, slot: dict[str, Any]) -> bool:
+    async def async_upsert_slot(
+        self,
+        sn: str,
+        slot: dict[str, Any],
+        *,
+        on_created: Callable[[str], None] | None = None,
+    ) -> bool:
         return await self._async_mutate_serial(
-            sn, lambda: self._async_upsert_slot(sn, slot)
+            sn, lambda: self._async_upsert_slot(sn, slot, on_created)
         )
 
-    async def _async_upsert_slot(self, sn: str, slot: dict[str, Any]) -> bool:
+    async def _async_upsert_slot(
+        self, sn: str, slot: dict[str, Any], on_created: Callable[[str], None] | None
+    ) -> bool:
         slot_id = str(slot.get("id") or "")
         if slot_id and slot_id in self._slot_cache.get(sn, {}):
             return await self._patch_slot(sn, slot_id, slot)
-        return await self._create_slot(sn, slot)
+        return await self._create_slot(sn, slot, on_created)
 
     @tracked_control(
         "evse_schedule_delete",

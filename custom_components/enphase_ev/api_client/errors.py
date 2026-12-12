@@ -7,6 +7,7 @@ import math
 import re
 from dataclasses import dataclass
 from html.parser import HTMLParser
+from typing import Any
 
 import aiohttp
 from aiohttp.http_exceptions import HttpProcessingError
@@ -18,6 +19,71 @@ from ..const import BASE_URL
 from ..log_redaction import redact_text
 
 _ENPHASE_ERROR_STATUS_RE = re.compile(r"^[A-Z][A-Z0-9_]{0,63}$")
+
+
+def _start_message_outcome(text: str) -> dict[str, str] | None:
+    lower = text.lower()
+    if "already in charging state" in lower:
+        return {"status": "already_charging"}
+    if "not plugged" in lower:
+        return {"status": "not_ready"}
+    return None
+
+
+def _interpret_start_error(message: str) -> dict[str, str] | None:
+    """Return a benign response when backend reports non-fatal errors."""
+
+    if not message:
+        return None
+    text = message.strip()
+    if not text:
+        return None
+    if outcome := _start_message_outcome(text):
+        return outcome
+
+    def _load_payload(raw: str) -> Any:
+        try:
+            return json.loads(raw)
+        except Exception:
+            stripped = raw.strip("\"'")
+            if stripped == raw:
+                raise
+            return json.loads(stripped)
+
+    try:
+        parsed = _load_payload(text)
+    except Exception:
+        return None
+    if not isinstance(parsed, dict):
+        return None
+    error_obj = parsed.get("error") or parsed
+
+    def _extract_code(obj: Any) -> str | None:
+        if isinstance(obj, dict):
+            candidate = obj.get("errorMessageCode") or obj.get("code")
+            if isinstance(candidate, str):
+                return candidate.lower()
+        return None
+
+    def _extract_message(obj: Any) -> str | None:
+        if not isinstance(obj, dict):
+            return None
+        for key in ("displayMessage", "errorMessage", "message"):
+            val = obj.get(key)
+            if isinstance(val, str):
+                return val
+        return None
+
+    for candidate in (error_obj, parsed):
+        code = _extract_code(candidate)
+        if code == "iqevc_ms-10012":
+            return {"status": "already_charging"}
+        if code == "iqevc_ms-10008":
+            return {"status": "not_ready"}
+        display = _extract_message(candidate)
+        if display and (outcome := _start_message_outcome(display)):
+            return outcome
+    return None
 
 
 def provider_status_received(error: aiohttp.ClientResponseError) -> bool:

@@ -9,6 +9,7 @@ import pytest
 
 from homeassistant.exceptions import ServiceValidationError
 
+from tests.components.enphase_ev.api_test_helpers import EnphaseChargingClient
 from tests.components.enphase_ev.random_ids import RANDOM_SERIAL, RANDOM_SITE_ID
 from custom_components.enphase_ev.runtime_data import EnphaseRuntimeData
 
@@ -88,33 +89,7 @@ async def test_start_stop_charging_switch_commands(hass, monkeypatch):
     }
     coord.last_set_amps = {}
 
-    class StubClient:
-        def __init__(self):
-            self.start_calls = []
-            self.stop_calls = []
-            self.stream_start_calls = 0
-
-        async def start_charging(
-            self,
-            s,
-            amps,
-            connector_id=1,
-            *,
-            include_level=None,
-            strict_preference=False,
-        ):
-            self.start_calls.append((s, amps, connector_id))
-            return {"status": "ok"}
-
-        async def stop_charging(self, s):
-            self.stop_calls.append(s)
-            return {"status": "ok"}
-
-        async def start_live_stream(self):
-            self.stream_start_calls += 1
-            return {"status": "accepted", "duration_s": 900}
-
-    coord.client = StubClient()
+    coord.client = EnphaseChargingClient()
 
     # Avoid debouncer refresh
     async def _noop():
@@ -171,23 +146,7 @@ async def test_charging_switch_requires_plugged(hass, monkeypatch):
     }
     coord.last_set_amps = {}
 
-    class StubClient:
-        def __init__(self):
-            self.start_calls = []
-
-        async def start_charging(
-            self,
-            s,
-            amps,
-            connector_id=1,
-            *,
-            include_level=None,
-            strict_preference=False,
-        ):
-            self.start_calls.append((s, amps, connector_id))
-            return {"status": "ok"}
-
-    coord.client = StubClient()
+    coord.client = EnphaseChargingClient()
 
     async def _noop():
         return None
@@ -240,23 +199,7 @@ async def test_charging_switch_warns_when_auth_required(hass, monkeypatch, caplo
     }
     coord.last_set_amps = {}
 
-    class StubClient:
-        def __init__(self):
-            self.start_calls = []
-
-        async def start_charging(
-            self,
-            s,
-            amps,
-            connector_id=1,
-            *,
-            include_level=None,
-            strict_preference=False,
-        ):
-            self.start_calls.append((s, amps, connector_id))
-            return {"status": "ok"}
-
-    coord.client = StubClient()
+    coord.client = EnphaseChargingClient()
 
     async def _noop():
         return None
@@ -314,23 +257,7 @@ async def test_charging_switch_refreshes_after_not_ready_without_expectation(
     }
     coord.last_set_amps = {}
 
-    class StubClient:
-        def __init__(self):
-            self.start_calls = []
-
-        async def start_charging(
-            self,
-            s,
-            amps,
-            connector_id=1,
-            *,
-            include_level=None,
-            strict_preference=False,
-        ):
-            self.start_calls.append((s, amps, connector_id))
-            return {"status": "not_ready"}
-
-    coord.client = StubClient()
+    coord.client = EnphaseChargingClient(start_status="not_ready")
 
     expectation_calls = []
 
@@ -747,6 +674,7 @@ async def test_battery_schedule_save_button_shows_success_notification(
     from custom_components.enphase_ev.const import OPT_BATTERY_SCHEDULES_ENABLED
 
     coord = SimpleNamespace(
+        runtime_active=True,
         site_id="site",
         hass=hass,
         last_update_success=True,
@@ -825,6 +753,7 @@ async def test_battery_schedule_delete_button_shows_success_notification(
     from custom_components.enphase_ev.const import OPT_BATTERY_SCHEDULES_ENABLED
 
     coord = SimpleNamespace(
+        runtime_active=True,
         site_id="site",
         hass=hass,
         last_update_success=True,
