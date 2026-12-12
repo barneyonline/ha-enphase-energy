@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, Mock
 from zoneinfo import ZoneInfo
@@ -700,13 +700,16 @@ def test_current_tariff_rate_sensor_spec_prefers_timed_period_over_fallback() ->
 
 
 def _seasonal_tou_with_season_off_peak(
-    *, days: range = range(1, 8), branch: str = "purchase"
+    *, days: range = range(1, 8), branch: str = "purchase", inclusive_ends: bool = False
 ) -> dict[str, object]:
     """A two-season TOU tariff where each season also carries ``offPeak``.
 
     Use the PG&E EV2-A time windows and the Enlighten tariff shape, with the
     off-peak rate as both the season value and an untimed day-group period.
     """
+
+    def end_time(boundary: int) -> str:
+        return str(boundary - 1 if inclusive_ends else boundary)
 
     def season(
         season_id: str, start: str, end: str, peak: str, mid: str
@@ -733,21 +736,21 @@ def _seasonal_tou_with_season_off_peak(
                             "type": "peak",
                             "rate": peak,
                             "startTime": "960",
-                            "endTime": "1260",
+                            "endTime": end_time(1260),
                         },
                         {
                             "id": "mid-peak-1",
                             "type": "mid-peak",
                             "rate": mid,
                             "startTime": "1260",
-                            "endTime": "1440",
+                            "endTime": end_time(1440),
                         },
                         {
                             "id": "mid-peak-2",
                             "type": "mid-peak",
                             "rate": mid,
                             "startTime": "900",
-                            "endTime": "960",
+                            "endTime": end_time(960),
                         },
                     ],
                 }
@@ -766,6 +769,98 @@ def _seasonal_tou_with_season_off_peak(
             ],
         },
     }
+
+
+@pytest.mark.parametrize("branch", ["purchase", "buyback"])
+@pytest.mark.parametrize(
+    ("hour", "rate"), [(15, 0.39428), (20, 0.41099), (23, 0.39428)]
+)
+def test_inclusive_tariff_end_minute(branch: str, hour: int, rate: float) -> None:
+    snapshot = parse_tariff_rate(
+        _seasonal_tou_with_season_off_peak(branch=branch, inclusive_ends=True), branch
+    )
+    when = datetime(2026, 12, 11, hour, 59, tzinfo=timezone.utc)
+    spec = current_tariff_rate_sensor_spec(snapshot, when)
+    assert spec is not None and spec["state"] == rate
+    assert next_tariff_rate_change(
+        snapshot, when.replace(minute=30)
+    ) == when + timedelta(minutes=1)
+
+
+def _single_day_group_tariff(
+    branch: str, periods: list[dict[str, object]]
+) -> TariffRateSnapshot | None:
+    return parse_tariff_rate(
+        {branch: {"typeId": "tou", "seasons": [{"days": [{"periods": periods}]}]}},
+        branch,
+    )
+
+
+@pytest.mark.parametrize("branch", ["purchase", "buyback"])
+@pytest.mark.parametrize("end", [1439, 1440])
+def test_full_day_tariff_beats_untimed_fallback(branch: str, end: int) -> None:
+    periods = [
+        {"type": "off-peak", "rate": "0.1"},
+        {"type": "peak", "rate": "0.5", "startTime": 0, "endTime": end},
+    ]
+    snapshot = _single_day_group_tariff(branch, periods)
+    for hour, minute in [(0, 0), (12, 0), (23, 59)]:
+        when = datetime(2026, 12, 11, hour, minute, tzinfo=timezone.utc)
+        spec = current_tariff_rate_sensor_spec(snapshot, when)
+        assert spec is not None and spec["state"] == 0.5
+
+
+def test_equal_tariff_endpoints_remain_unrestricted() -> None:
+    periods = [
+        {"type": "off-peak", "rate": "0.1", "startTime": 959, "endTime": 959},
+        {"type": "peak", "rate": "0.5", "startTime": 960, "endTime": 1260},
+    ]
+    snapshot = _single_day_group_tariff("purchase", periods)
+    before = datetime(2026, 12, 11, 12, tzinfo=timezone.utc)
+    spec = current_tariff_rate_sensor_spec(snapshot, before)
+    assert spec is not None and spec["state"] == 0.1
+    assert next_tariff_rate_change(snapshot, before) == before.replace(hour=16)
+
+
+@pytest.mark.parametrize("end", [1439, 1440])
+@pytest.mark.parametrize("last_end", [1439, 1440])
+def test_peak_over_full_day_tariff(end: int, last_end: int) -> None:
+    periods = [
+        {"type": "mid-peak", "rate": "0.2", "startTime": 1439, "endTime": last_end},
+        {"type": "off-peak", "rate": "0.1", "startTime": 0, "endTime": end},
+        {"type": "peak", "rate": "0.5", "startTime": 960, "endTime": 1260},
+    ]
+    snapshot = _single_day_group_tariff("purchase", periods)
+    for hour, minute, expected in [
+        (15, 0, 0.1),
+        (17, 0, 0.5),
+        (21, 0, 0.1),
+        (23, 59, 0.2 if last_end == 1440 else 0.1),
+    ]:
+        when = datetime(2026, 12, 11, hour, minute, tzinfo=timezone.utc)
+        spec = current_tariff_rate_sensor_spec(snapshot, when)
+        assert spec is not None and spec["state"] == expected
+
+
+@pytest.mark.parametrize(
+    ("end", "start", "change_minute", "rate"),
+    [(929, 930, 30, 0.5), (959, 959, 59, 0.5), (959, 990, 59, 0.1)],
+)
+def test_tariff_transition_within_hour(
+    end: int, start: int, change_minute: int, rate: float
+) -> None:
+    """Respect adjacent last minutes, shared boundaries and explicit gaps."""
+    periods = [
+        {"type": "off-peak", "rate": "0.1"},
+        {"type": "mid-peak", "rate": "0.3", "startTime": 900, "endTime": end},
+        {"type": "peak", "rate": "0.5", "startTime": start, "endTime": 1260},
+    ]
+    snapshot = _single_day_group_tariff("purchase", periods)
+    before = datetime(2026, 12, 11, 15, 0, tzinfo=timezone.utc)
+    boundary = before.replace(minute=change_minute)
+    assert next_tariff_rate_change(snapshot, before) == boundary
+    spec = current_tariff_rate_sensor_spec(snapshot, boundary)
+    assert spec is not None and spec["state"] == rate
 
 
 def test_current_tariff_rate_sensor_spec_ignores_shadowed_season_off_peak() -> None:
