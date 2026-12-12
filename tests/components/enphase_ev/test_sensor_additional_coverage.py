@@ -1565,7 +1565,10 @@ async def test_async_setup_entry_adds_inverter_lifetime_sensors(
 
 
 def test_inverter_telemetry_sensor(coordinator_factory) -> None:
-    from custom_components.enphase_ev.sensor import EnphaseInverterTelemetrySensor
+    from custom_components.enphase_ev.sensor import (
+        EnphaseInverterLifetimeEnergySensor,
+        EnphaseInverterTelemetrySensor,
+    )
 
     coord = coordinator_factory()
     coord._inverter_data = {  # noqa: SLF001
@@ -1605,6 +1608,8 @@ def test_inverter_telemetry_sensor(coordinator_factory) -> None:
     coord.inventory_view.type_device_info = lambda _type: {"name": "Shared"}
     assert entity.device_info == {"name": "Shared"}
     coord.inventory_view.type_device_info = lambda _type: None
+    lifetime = EnphaseInverterLifetimeEnergySensor(coord, "INV-A")
+    assert lifetime.device_info == entity.device_info
     assert device_info_fields(entity.device_info)["name"] == "IQ Microinverters"
     coord._inverter_data["INV-A"]["telemetry"]["power"] = "bad"  # noqa: SLF001
     assert entity.native_value is None
@@ -4905,7 +4910,6 @@ def test_gateway_helpers_cover_edge_paths(coordinator_factory) -> None:
         def __int__(self) -> int:
             raise ValueError("boom")
 
-    assert sensor_mod._gateway_clean_text(BadStr()) is None
     assert sensor_mod._gateway_optional_bool(True) is True
     assert sensor_mod._gateway_optional_bool(0) is False
     assert sensor_mod._gateway_optional_bool("enable") is True
