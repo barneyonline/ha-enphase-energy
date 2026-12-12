@@ -24,7 +24,7 @@ from ..api_models import (
     LiveStatusFrame,
     LiveStatusObservation,
 )
-from ..cloud_retry import live_status_retry_delay
+from ..cloud_retry import live_status_retry_delay, retry_after_delay
 from ..const import (
     BASE_URL,
 )
@@ -716,9 +716,12 @@ async def read_live_power_with_chargers(
             receive_charger=receive_charger,
         )
     except (aiohttp.ClientError, OSError, ValueError) as err:
-        if (sample is None and not chargers) or live_status_retry_delay(
-            err
-        ) is not None:
+        # The scheduler has already received partial readings via publish.
+        # Return-only callers need the sample itself on a headerless 429.
+        retry_delay = (
+            live_status_retry_delay if publish is not None else retry_after_delay
+        )
+        if (sample is None and not chargers) or retry_delay(err) is not None:
             raise
     return LivePowerSample(sample, tuple(chargers.values()))
 

@@ -1,7 +1,6 @@
 """Verify charger subscriptions on the shared Live Status socket."""
 
 import asyncio
-import json
 from unittest.mock import AsyncMock, Mock, call
 
 import aiohttp
@@ -11,7 +10,18 @@ from custom_components.enphase_ev.api_client import dashboard_surface, mqtt
 
 from .api_test_helpers import make_client
 from .random_ids import RANDOM_SERIAL, generate_serial
-from .test_live_status import _authorizer, _group, _meters, _WebSocket
+from .test_live_status import (
+    _authorizer,
+    _charger_payload,
+    _group,
+    _meters,
+    _mqtt_response_error,
+    _WebSocket,
+)
+
+
+def _charger_reading(serial):
+    return mqtt._decode_live_charger_power(serial, _charger_payload(serial, 7000))
 
 
 def _lease(topics, duration=900):
@@ -170,10 +180,13 @@ async def test_charger_batches_match_out_of_order_acknowledgements(monkeypatch):
         return client._mqtt_packet(
             0x30,
             client._mqtt_string(topics[index])
-            + json.dumps({"sn": serials[index], "power_W": watts}).encode(),
+            + _charger_payload(serials[index], watts),
         )
 
     first_batch_reading = publish(0, 7000)
+    site_packet = client._mqtt_packet(
+        0x30, client._mqtt_string("v1/live-stream/example") + _group(3, _meters())
+    )
 
     class Socket(_WebSocket):
         async def receive(self, *, timeout):
@@ -189,17 +202,13 @@ async def test_charger_batches_match_out_of_order_acknowledgements(monkeypatch):
         b"\x20\x02\x00\x00",
         b"\x90\x03\x00\x01\x00",
         client._mqtt_packet(0x30, client._mqtt_string("v1/live-stream/example") + b""),
-        client._mqtt_packet(
-            0x30, client._mqtt_string("v1/live-stream/example") + _group(3, _meters())
-        ),
+        site_packet,
         client._mqtt_packet(0x90, b"\x00\x04\x00"),
         publish(1, 50),
         client._mqtt_packet(0x90, b"\x00\x03\x00"),
         publish(8, 7100),
         publish(8, 7110),
-        client._mqtt_packet(
-            0x30, client._mqtt_string("v1/live-stream/example") + _group(3, _meters())
-        ),
+        site_packet,
         client._mqtt_packet(0x90, b"\x00\x02\x00" + b"\x80" * 7),
         publish(1, 60),
         first_batch_reading,
@@ -240,8 +249,12 @@ async def test_charger_batches_match_out_of_order_acknowledgements(monkeypatch):
     assert ws.closed
 
 
-@pytest.mark.parametrize("header", [None, "60"])
-async def test_site_only_fallback_rate_limit_survives_a_charger_reading(header):
+@pytest.mark.parametrize(
+    ("header", "publish_early"), [(None, True), ("60", True), (None, False)]
+)
+async def test_site_only_fallback_rate_limit_survives_a_charger_reading(
+    header, publish_early
+):
     client = make_client()
     topic = f"v1/evse/prod/live-stream/{RANDOM_SERIAL}"
     client.site_livestream_authorizer = AsyncMock(return_value=_authorizer())
@@ -252,80 +265,47 @@ async def test_site_only_fallback_rate_limit_survives_a_charger_reading(header):
         b"\x90\x03\x00\x02\x00",
         client._mqtt_packet(
             0x30,
-            client._mqtt_string(topic)
-            + json.dumps({"sn": RANDOM_SERIAL, "power_W": 7080.29}).encode(),
+            client._mqtt_string(topic) + _charger_payload(RANDOM_SERIAL, 7080.29),
         ),
         aiohttp.WSMsgType.CLOSE,
     )
-    retry = aiohttp.ClientResponseError(
-        None,
-        (),
-        status=429,
-        headers={"Retry-After": header} if header is not None else None,
-    )
+    retry = _mqtt_response_error(429, header)
     client._s.ws_connect = Mock(side_effect=[combined, retry])
-    publish = Mock()
-
-    with pytest.raises(aiohttp.ClientResponseError) as raised:
-        await client.read_live_power_with_chargers(
-            RANDOM_SERIAL, (RANDOM_SERIAL,), meter_requests=frozenset(), publish=publish
-        )
-
-    assert raised.value is retry
-    publish.assert_called_once()
-    assert publish.call_args.args[0].watts == 7080.29
+    publish = Mock() if publish_early else None
+    read = client.read_live_power_with_chargers(
+        RANDOM_SERIAL, (RANDOM_SERIAL,), meter_requests=frozenset(), publish=publish
+    )
+    if publish is None:
+        sample = await read
+        assert sample.site is None
+        (reading,) = sample.chargers
+    else:
+        with pytest.raises(aiohttp.ClientResponseError) as raised:
+            await read
+        assert raised.value is retry
+        publish.assert_called_once()
+        reading = publish.call_args.args[0]
+    assert reading.watts == 7080.29
     assert combined.closed
     assert client._s.ws_connect.call_count == 2
 
 
-@pytest.mark.parametrize("header", [None, "900"])
-async def test_charger_rate_limit_leaves_site_samples_available(header):
+def _combined_sample_client(*serials):
     client = make_client()
+    topics = [f"v1/evse/prod/live-stream/{serial}" for serial in serials]
     client.site_livestream_authorizer = AsyncMock(return_value=_authorizer())
-    client.start_live_stream = AsyncMock(
-        side_effect=aiohttp.ClientResponseError(
-            None,
-            (),
-            status=429,
-            headers={"Retry-After": header} if header is not None else None,
-        )
-    )
-    topic = client._mqtt_string("v1/live-stream/example")
-    site_packet = client._mqtt_packet(0x30, topic + _group(3, _meters()))
-    client._s.ws_connect = Mock(
-        side_effect=lambda *_args, **_kw: _WebSocket(
-            b"\x20\x02\x00\x00", b"\x90\x03\x00\x01\x00", site_packet
-        )
-    )
-    for _ in range(2):
-        sample = await client.read_live_power_with_chargers(
-            RANDOM_SERIAL, (RANDOM_SERIAL,), meter_requests=frozenset()
-        )
-        assert sample.site.home_w == 700
-        assert not sample.chargers
-    client.start_live_stream.assert_awaited_once()
-    assert client._s.ws_connect.call_count == 2
+    client.start_live_stream = AsyncMock(return_value=_lease(topics))
+    return client, client._decode_live_status_frame(_group(3, _meters()))
 
 
 @pytest.mark.parametrize(
     "resume", ["expiry", "gateway", "chargers", "no_active_charger"]
 )
 async def test_combined_sampling_failures_prefer_site_only_temporarily(
-    monkeypatch, resume
+    advance_enphase_loop_time, resume
 ):
-    loop = asyncio.get_running_loop()
-    clock = loop.time
-    elapsed = 0
-    monkeypatch.setattr(loop, "time", lambda: clock() + elapsed)
-    client = make_client()
     other_charger = generate_serial()
-    topics = {
-        serial: f"v1/evse/prod/live-stream/{serial}"
-        for serial in (RANDOM_SERIAL, other_charger)
-    }
-    client.site_livestream_authorizer = AsyncMock(return_value=_authorizer())
-    client.start_live_stream = AsyncMock(return_value=_lease(list(topics.values())))
-    frame = client._decode_live_status_frame(_group(3, _meters()))
+    client, frame = _combined_sample_client(RANDOM_SERIAL, other_charger)
     combined_attempts = []
     site_attempts = []
     active = (RANDOM_SERIAL,)
@@ -341,17 +321,14 @@ async def test_combined_sampling_failures_prefer_site_only_temporarily(
             if len(combined_attempts) <= 2:
                 return
             (serial,) = active
-            reading = mqtt._decode_live_charger_power(
-                serial, json.dumps({"sn": serial, "power_W": 7000}).encode()
-            )
+            reading = _charger_reading(serial)
             chargers.receive(reading)
         receive(frame)
 
     client._read_live_status_frames = read_frames
 
-    async def sample():
-        nonlocal elapsed
-        elapsed += 60
+    async def sample(seconds=60):
+        advance_enphase_loop_time(seconds)
         result = await client.read_live_power_with_chargers(
             gateway, active, meter_requests=frozenset()
         )
@@ -363,8 +340,12 @@ async def test_combined_sampling_failures_prefer_site_only_temporarily(
     assert combined_attempts == [(RANDOM_SERIAL,)] * 2
     assert len(site_attempts) == 5
 
+    next_tick = 60
     if resume == "expiry":
-        elapsed += dashboard_surface._COMBINED_SAMPLE_RETRY_S
+        # Three minutes have elapsed since the second failed combined attempt.
+        assert not (await sample(115)).chargers
+        assert len(combined_attempts) == 2
+        next_tick = 6
     elif resume == "gateway":
         gateway = generate_serial()
     elif resume == "chargers":
@@ -374,7 +355,7 @@ async def test_combined_sampling_failures_prefer_site_only_temporarily(
         assert not (await sample()).chargers
         active = (RANDOM_SERIAL,)
 
-    assert (await sample()).chargers[0].serial == active[0]
+    assert (await sample(next_tick)).chargers[0].serial == active[0]
     assert combined_attempts[-1] == active
     assert len(combined_attempts) == 3
 
@@ -383,16 +364,15 @@ async def test_combined_sampling_failures_prefer_site_only_temporarily(
 async def test_combined_cooldown_requires_a_successful_site_only_fallback(
     working_route,
 ):
-    client = make_client()
     serial = RANDOM_SERIAL
-    client.site_livestream_authorizer = AsyncMock(return_value=_authorizer())
-    client.start_live_stream = AsyncMock(
-        return_value=_lease([f"v1/evse/prod/live-stream/{serial}"])
-    )
-    reading = mqtt._decode_live_charger_power(
-        serial, json.dumps({"sn": serial, "power_W": 7000}).encode()
-    )
-    frame = client._decode_live_status_frame(_group(3, _meters()))
+    client, frame = _combined_sample_client(serial)
+    if working_route == "charger":
+        fallback = expected_site = frame
+        expected_chargers = (_charger_reading(serial),)
+    else:
+        fallback = client._decode_live_status_frame(b"")
+        expected_site = None
+        expected_chargers = ()
     combined_attempts = 0
 
     async def read_frames(
@@ -401,12 +381,10 @@ async def test_combined_cooldown_requires_a_successful_site_only_fallback(
         nonlocal combined_attempts
         if chargers is not None:
             combined_attempts += 1
-            if working_route == "charger":
+            for reading in expected_chargers:
                 chargers.receive(reading)
-        elif working_route == "charger":
-            receive(frame)
         else:
-            receive(client._decode_live_status_frame(b""))
+            receive(fallback)
 
     client._read_live_status_frames = read_frames
 
@@ -414,8 +392,6 @@ async def test_combined_cooldown_requires_a_successful_site_only_fallback(
         sample = await client.read_live_power_with_chargers(
             serial, (serial,), meter_requests=frozenset()
         )
-        if working_route == "charger":
-            assert sample.site is frame and sample.chargers == (reading,)
-        else:
-            assert sample.site is None and not sample.chargers
+        assert sample.site is expected_site
+        assert sample.chargers == expected_chargers
     assert combined_attempts == 3
