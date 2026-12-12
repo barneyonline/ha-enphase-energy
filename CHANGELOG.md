@@ -4,25 +4,40 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+## v5.8.0 - 2026-12-13
+
 ### 🚧 Breaking changes
 
-- Require Home Assistant `2026.12.0` or newer. Upgrade Home Assistant before updating Enphase Energy.
+- **Upgrade Home Assistant to 2026.12.0 or newer before installing Enphase Energy 5.8.0.** (#1064)
+
+### ✨ New features
+
+- Start a **Live Power** session to see power flow between solar, home, grid, batteries and EV chargers on the bundled dashboard card. Metered IQ Gateway sites work with or without batteries. Sessions end automatically. (#1045, #1060, #1063)
+- Change the system profile from the card and see whether Enphase confirmed the change. The card also shows PowerMatch, battery microinverter counts and vehicle connection states when available. (#1045, #1065)
+- Turn on **Enable MQTT Readings** for shared snapshots between live sessions. This option is off by default. Cloud polling remains available as a fallback. IQ EV Charger Power uses MQTT watts when available and an energy-based estimate otherwise. (#1045)
 
 ### 🔧 Improvements
 
-- Let other entities update while hourly microinverter diagnostics run in the background.
-- Change the system profile directly from the Live Power card and see when a change is pending, failed or unconfirmed.
-- Show whole watts on the Live Power card and keep each source’s colour through to the destination arrows when power flows to multiple places.
-- Support Live Power and scheduled MQTT readings on IQ Gateway sites without batteries, including solar-only sites. The dashboard card follows the available meters.
-- Reuse eligible site-only MQTT connections between scheduled readings. Show the gateway battery mode and generator relay status on the existing Battery Mode and Grid Mode sensors when Enphase reports them.
+- Follow simultaneous power flows with colour-coded arrows and whole-watt readings. The card stays in place as readings and flow directions change. (#1060, #1065)
+- See pending selections for Export Limit, System Profile and Charge Mode while read-only sensors continue to show confirmed values. (#1054)
+- Reuse eligible site MQTT connections and show gateway battery mode and generator relay status on Battery Mode and Grid Mode when available. (#1063)
+- Keep other entities updating while hourly microinverter diagnostics run in the background. (#1067)
 
 ### 🐛 Bug fixes
 
-- Keep Current Import Rate and Current Export Rate on the scheduled price through the last minute of PG&E EV2-A periods, including 23:59. Shorter periods take priority over all-day rates, which take priority over untimed fallbacks. (#1052)
-- Keep Grid Profile retry deadlines across Home Assistant restarts after Enphase server errors or rate limits. During a server outage the integration can still show the Settings label once it verifies the gateway.
-- Report read-only AI Optimisation battery switches as available in diagnostics when Enphase supplies their effective state.
-- Retry failed Grid Mode reads after the cooldown even when MQTT supplies the relay state, so Cloud Service Status can recover without a restart.
-- Keep counting site energy after Enphase lowers historical totals when the daily and lifetime counters both increase. A recovery in earlier days alone adds no adjustment.
+- Require confirmed Manual Charging before IQ EV Charger auto-resume to protect Enphase schedules. Explicit **Start Charging** remains available. (#1051, #1055)
+- Stop retrying superseded or rate-limited charger commands. Preserve connector and current choices across retries and remember only accepted currents. (#1061)
+- Preserve unsaved schedule edits, disabled charger schedules, battery time zones and the Charge from Grid schedule status entity. Creating a schedule no longer overwrites one with matching times. (#1061)
+- Keep import and export rates active through the final minute of PG&E EV2-A periods, including 23:59. Shorter periods take priority over all-day rates, followed by untimed fallbacks. (#1052, #1068)
+- Restore seasonal off-peak tariff rates, handle daylight saving changes and expire dated export prices at local midnight. Keep distinct day groups and reject invalid or conflicting tariff periods. (#1053, #1061)
+- Verify site access before replacing credentials. Preserve device selections during partial discovery and keep the configured polling interval. (#1061)
+- Back off after MQTT rate limits and keep site readings available when combined charger and site requests repeatedly fail. (#1059)
+- Keep site energy totals advancing after Enphase corrects historical readings without counting a recovery in earlier days as new energy. (#1066)
+- Preserve Grid Profile retry deadlines across restarts and retry failed Grid Mode reads after cooldown so Cloud Service Status can recover. Report available read-only AI Optimisation battery switches correctly in diagnostics. (#1067)
+
+### 🔄 Other changes
+
+- Consolidate sensor handling and update the pinned setup-uv GitHub Action to 10.4.2. (#1050, #1064)
 
 ## v5.8.0b2 - 2026-12-12
 
