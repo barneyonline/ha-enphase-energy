@@ -225,6 +225,7 @@ See the [Wiki](https://github.com/barneyonline/ha-enphase-energy/wiki) for insta
   - Open the **System Profile** or **Restrict Battery Discharge Schedule** control details to see the status of its latest request. The switch reflects confirmed readback.
   - On MQTT-capable sites, a matching Enphase response can trigger a fresh System Profile read if the initial refresh still shows the previous mode. The fresh read confirms the change when it returns the requested mode.
   - In AI Optimisation, **Minimum battery for EV charging** shows the Battery Reserve. The affected battery charging and discharging entities report their effective state with a `read_only` attribute. Home Assistant still renders its standard controls. The integration rejects changes to these settings, including battery schedule actions that would write to the same controls.
+  - **Charge From Grid** and **Charge From Grid Schedule** have separate states. In AI Optimisation the schedule switch stays unavailable unless Enphase explicitly supports the schedule and reports its state. An unavailable schedule does not mean grid charging is off.
 - Array monitoring and optional per-microinverter energy and power sensors
 - Heat-pump status, SG-Ready mode, and energy monitoring
 - Gateway and charger firmware information with release-note links
@@ -233,6 +234,7 @@ See the [Wiki](https://github.com/barneyonline/ha-enphase-energy/wiki) for insta
   - A dated export rate expires at site-local midnight. If no current rate is available, **Current Export Rate** becomes unavailable until a refresh provides one. Rate changes follow the site clock through daylight saving transitions.
   - For seasonal time-of-use tariffs, **Current Import Rate** and **Current Export Rate** use the active day-group period. The season's off-peak rate applies when no period in that season covers the current time. The sensors show unavailable if overlapping seasons or day groups leave the current rate ambiguous.
 - Opted-in Grid Profile and Export Limit readings can remain available during an Activation outage. Export Limit verifies the editable Enlighten form, and Grid Profile can submit a confirmed change for a verified gateway when legacy installer status is inconclusive. Enphase decides whether to accept either write.
+- Grid Profile remembers when to retry after a rate limit or server error, even if Home Assistant restarts. During a server outage, the current profile name can come from Settings after the integration verifies the gateway. Only a fresh Activation reading can confirm a profile change.
 - Storm Alert controls and guided battery profile recovery through Repairs
   - During an active Storm Alert, the **Battery profile sources disagree** warning stays hidden. After the alert, the warning requires ten minutes of continued disagreement.
 - On supported AI Optimisation sites, authorized users can edit Battery Reserve while Enphase locks the restricted discharge schedule, provided Enphase exposes the reserve control.

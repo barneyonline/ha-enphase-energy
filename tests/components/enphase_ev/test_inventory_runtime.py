@@ -3495,38 +3495,37 @@ async def test_inventory_runtime_refresh_inverters_pagination_and_error_paths(
 
     pages: list[tuple[int, int]] = []
 
-    async def inventory_fetcher(*args, **kwargs):
-        if kwargs:
-            offset = kwargs["offset"]
-            pages.append((kwargs["limit"], offset))
-            if offset == 0:
-                return {
-                    "total": 3,
-                    "normal_count": 5,
-                    "warning_count": 5,
-                    "error_count": 5,
-                    "not_reporting": 5,
-                    "inverters": [
-                        {"serial_number": "INV-A", "name": "IQ8", "status": "normal"},
-                        {"serial_number": "INV-B", "name": "IQ8", "status": "offline"},
-                    ],
-                    "panel_info": {
-                        "manufacturer": "  ",
-                        "model": None,
-                        "rating": [],
-                    },
-                }
-            if offset == 2:
-                return {
-                    "total": 3,
-                    "inverters": [
-                        {"serial_number": "INV-C", "name": "IQ7", "status": "warning"},
-                        {"serial_number": "   ", "name": "blank"},
-                        {"serial_number": "INV-RET", "name": "retired"},
-                    ],
-                }
-            raise AssertionError(offset)
-        return {"total": 1, "inverters": [{"serial_number": "INV-FB", "name": "IQ7"}]}
+    inventory_pages = {
+        0: {
+            "total": 3,
+            "normal_count": 5,
+            "warning_count": 5,
+            "error_count": 5,
+            "not_reporting": 5,
+            "inverters": [
+                {"serial_number": "INV-A", "name": "IQ8", "status": "normal"},
+                {"serial_number": "INV-B", "name": "IQ8", "status": "offline"},
+            ],
+            "panel_info": {
+                "manufacturer": "  ",
+                "model": None,
+                "rating": [],
+            },
+        },
+        2: {
+            "total": 3,
+            "inverters": [
+                {"serial_number": "INV-C", "name": "IQ7", "status": "warning"},
+                {"serial_number": "   ", "name": "blank"},
+                {"serial_number": "INV-RET", "name": "retired"},
+            ],
+        },
+    }
+
+    async def inventory_fetcher(*, limit, offset, search):
+        assert search == ""
+        pages.append((limit, offset))
+        return inventory_pages[offset]
 
     coord.client.inverters_inventory = AsyncMock(side_effect=inventory_fetcher)
     coord.client.inverter_status = AsyncMock(
@@ -4313,3 +4312,128 @@ async def test_parameter_diagnostics_poll_hourly_and_retain_two_hour_cache(
     )
     result = await runtime._async_refresh_inverter_parameter_telemetry(["INV-A"])
     assert result == {}
+
+
+@pytest.mark.parametrize("still_due", [True, False])
+async def test_hourly_inverter_poll_does_not_block_or_duplicate(
+    coordinator_factory, monkeypatch, still_due
+):
+    from custom_components.enphase_ev.request_metrics import (
+        record_request_attempt,
+        request_metrics_scope,
+    )
+
+    coord = coordinator_factory()
+    runtime = coord.inventory_runtime
+    runtime._set_shared_state_attr("_inverter_parameter_ids", ["power", "ac_voltage"])
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    monkeypatch.setattr(runtime, "inverters_refresh_due", lambda: still_due)
+
+    async def read():
+        record_request_attempt()
+        started.set()
+        await release.wait()
+
+    reader = AsyncMock(side_effect=read)
+    monkeypatch.setattr(runtime, "_async_read_inverters", reader)
+    published = MagicMock()
+    monkeypatch.setattr(coord, "publish_enrichment", published)
+    async with asyncio.timeout(2):
+        with request_metrics_scope("core_refresh") as metrics:
+            await coord.async_start_inverter_poll()
+            await started.wait()
+            assert metrics.attempts == 0
+        await coord.async_start_inverter_poll()
+        await coord.async_start_inverter_poll()
+        reader.assert_awaited_once()
+        published.assert_not_called()
+        coord.data = {"new": {"amps": 16}}
+        release.set()
+        await coord._inverter_poll_task
+    batches = 2 if still_due else 1
+    assert reader.await_count == published.call_count == batches
+    published.assert_called_with(coord.data, only_when_changed=True)
+    await coord.async_start_inverter_poll()
+    await coord._inverter_poll_task
+    assert reader.await_count == batches + 1
+    assert coord._inverter_poll_task.done()
+
+
+async def test_inverter_poll_cleanup(coordinator_factory, monkeypatch, caplog):
+    caplog.set_level("DEBUG", logger="custom_components.enphase_ev.coordinator")
+    coord = coordinator_factory()
+    runtime = coord.inventory_runtime
+    runtime._set_shared_state_attr("_inverter_parameter_ids", ["ac_voltage"])
+    reader = AsyncMock(side_effect=TimeoutError)
+    published = MagicMock()
+    monkeypatch.setattr(coord, "publish_enrichment", published)
+    monkeypatch.setattr(runtime, "_async_read_inverters", reader)
+    await coord.async_start_inverter_poll()
+    await coord._inverter_poll_task
+    reader.assert_awaited_once()
+    published.assert_not_called()
+    assert "Background inverter poll failed (TimeoutError)" in caplog.text
+    reader.side_effect = asyncio.Event().wait
+    await coord.async_start_inverter_poll()
+    task = coord._inverter_poll_task
+    assert task in coord._entry_background_tasks
+    await coord.async_quiesce_for_reload()
+    assert task.cancelled()
+
+
+@pytest.mark.parametrize("site_only", [True, False])
+async def test_inverter_poll_catalogue_recovery_runs_off_core_path(
+    coordinator_factory, monkeypatch, site_only
+):
+    from custom_components.enphase_ev.refresh_plan import (
+        build_post_session_followup_plan,
+        build_site_only_followup_plan,
+    )
+
+    coord = coordinator_factory(serials=[] if site_only else ["EVSE"])
+    monkeypatch.setattr(coord.inventory_runtime, "inverters_refresh_due", lambda: True)
+    plan = (
+        build_site_only_followup_plan(coord)
+        if site_only
+        else build_post_session_followup_plan(
+            coord, datetime(2026, 12, 12, tzinfo=timezone.utc)
+        )
+    )
+    runtime = coord.inventory_runtime
+    runtime._set_shared_state_attr("_inverter_parameter_ids", ["power"])
+    coord.client.system_dashboard_master_data = AsyncMock(
+        return_value={"parameters": [{"id": "power"}, {"id": "temperature"}]}
+    )
+    coord.client.system_dashboard_data_columns = None
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def parameter(_serials, key, **_kwargs):
+        if key == "temperature":
+            started.set()
+            await release.wait()
+        return {"intervals": [{"serial_number": "INV-A", "value": 42}]}
+
+    coord.client.system_dashboard_parameter_view = AsyncMock(side_effect=parameter)
+
+    async def read():
+        await runtime._async_refresh_inverter_parameter_telemetry(["INV-A"])
+
+    monkeypatch.setattr(runtime, "_async_read_inverters", read)
+    published = asyncio.Event()
+    unsubscribe = coord.async_add_listener(published.set)
+    try:
+        async with asyncio.timeout(3):
+            await coord.refresh_runner.async_run_refresh_plan({}, plan=plan)
+            await started.wait()
+            assert "INV-A" not in coord._inverter_parameter_telemetry
+            published.clear()
+            release.set()
+            await coord._inverter_poll_task
+            assert published.is_set()
+    finally:
+        release.set()
+        unsubscribe()
+    assert coord._inverter_parameter_telemetry["INV-A"]["temperature"] == 42

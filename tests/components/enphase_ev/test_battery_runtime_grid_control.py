@@ -1478,3 +1478,30 @@ def test_grid_envoy_serial_edge_paths(coordinator_factory) -> None:
 
     coord.inventory_view.type_bucket = lambda _key: {"devices": ["bad"]}  # type: ignore[method-assign]
     assert coord._grid_envoy_serial() is None  # noqa: SLF001
+
+
+async def test_grid_mode_retries_failed_read_despite_mqtt(
+    coordinator_factory, monkeypatch
+):
+    coord = coordinator_factory()
+    battery = coord.battery_runtime
+    live = Mock(
+        covers_grid_mode_read=True, async_wait_for_sample=AsyncMock(return_value=False)
+    )
+    monkeypatch.setattr(battery, "_grid_mode_live_status", lambda: live)
+    dedicated = coord.client.site_livestream_payload = AsyncMock(
+        side_effect=[TimeoutError(), {"meters": {"gridRelay": "OPER_RELAY_CLOSED"}}]
+    )
+    assert not await battery.async_refresh_grid_mode_status(force=True)
+    health = coord._endpoint_family_state("grid_mode_status")
+    assert health.cooldown_active
+    assert not battery.grid_mode_status_refresh_due()
+    assert not await battery.async_refresh_grid_mode_status()
+    assert dedicated.await_count == 1
+    health.next_retry_mono = 0
+    battery.battery_state._grid_mode_status_cache_until = 0
+    assert battery.grid_mode_status_refresh_due()
+    assert await battery.async_refresh_grid_mode_status()
+    assert dedicated.await_count == 2
+    assert not health.consecutive_failures
+    assert not battery.grid_mode_status_refresh_due()
