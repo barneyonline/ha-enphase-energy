@@ -7,7 +7,7 @@ from packaging.utils import canonicalize_name
 import pytest
 import yaml
 
-MIN_HOME_ASSISTANT_VERSION = "2026.11.0"
+MIN_HOME_ASSISTANT_VERSION = "2026.12.0"
 
 
 def test_manifest_keys_present():
@@ -74,6 +74,10 @@ def test_development_requirements_cover_minimum_homeassistant_version():
         for line in requirements_dev.splitlines()
         if line.startswith("homeassistant==")
     )
+    compose = yaml.safe_load((root / "devtools/docker/docker-compose.yml").read_text())
+    assert compose["services"]["ha-runtime"]["image"] == (
+        f"ghcr.io/home-assistant/home-assistant:{current_pin}"
+    )
     # The pinned runtime must exercise the exact advertised minimum.
     assert current_pin == MIN_HOME_ASSISTANT_VERSION
     assert f"pytest-homeassistant=={current_pin}" in requirements_dev.splitlines()
@@ -86,7 +90,7 @@ def test_development_requirements_cover_minimum_homeassistant_version():
             if step.get("name") == "Install deps"
         )
         assert "-r devtools/docker/requirements-dev.txt" in install_step["run"]
-        assert f"== '{current_pin}'" in install_step["run"]
+        assert "python scripts/check_ha_version.py" in install_step["run"]
 
 
 def test_development_constraints_leave_minimum_runtime_dependency_pins_to_upstream():
@@ -127,7 +131,7 @@ def test_hacs_validator_uses_supported_homeassistant_version():
     )
 
     assert f"== '{expected_version}'" in dockerfile
-    assert f"== '{expected_version}'" in version_step["run"]
+    assert "/github/workspace/scripts/check_ha_version.py" in version_step["run"]
 
 
 def test_service_actions_have_icons():

@@ -12,7 +12,7 @@ from homeassistant.components.sensor import (
     SensorStateClass,
 )
 from homeassistant.const import UnitOfEnergy, UnitOfPower
-from homeassistant.helpers.entity import EntityCategory
+from homeassistant.helpers.entity import DeviceInfo, EntityCategory
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import DOMAIN
@@ -28,6 +28,17 @@ from .runtime_helpers import (
 from .sensor_base import EnphaseSiteSensorEntity as _SiteBaseEntity
 from .sensor_common import _battery_parse_timestamp, _title_case_status
 from .sensor_snapshot_helpers import parse_gateway_timestamp as _gateway_parse_timestamp
+
+
+def _microinverter_device_info(coord: EnphaseCoordinator) -> DeviceInfo:
+    info = _type_device_info(coord, "microinverter")
+    if info is not None:
+        return info
+    return DeviceInfo(
+        identifiers={(DOMAIN, f"type:{coord.site_id}:microinverter")},
+        manufacturer="Enphase",
+        name="IQ Microinverters",
+    )
 
 
 class EnphaseInverterTelemetrySensor(CoordinatorEntity, SensorEntity):  # type: ignore[misc]
@@ -107,16 +118,7 @@ class EnphaseInverterTelemetrySensor(CoordinatorEntity, SensorEntity):  # type: 
 
     @property
     def device_info(self) -> Any:
-        from homeassistant.helpers.entity import DeviceInfo
-
-        info = _type_device_info(self._coord, "microinverter")
-        if info is not None:
-            return info
-        return DeviceInfo(
-            identifiers={(DOMAIN, f"type:{self._coord.site_id}:microinverter")},
-            manufacturer="Enphase",
-            name="IQ Microinverters",
-        )
+        return _microinverter_device_info(self._coord)
 
 
 class EnphaseInverterLifetimeEnergySensor(CoordinatorEntity, RestoreSensor):  # type: ignore[misc]
@@ -255,16 +257,7 @@ class EnphaseInverterLifetimeEnergySensor(CoordinatorEntity, RestoreSensor):  # 
 
     @property
     def device_info(self) -> Any:
-        from homeassistant.helpers.entity import DeviceInfo
-
-        info = _type_device_info(self._coord, "microinverter")
-        if info is not None:
-            return info
-        return DeviceInfo(
-            identifiers={(DOMAIN, f"type:{self._coord.site_id}:microinverter")},
-            manufacturer="Enphase",
-            name="IQ Microinverters",
-        )
+        return _microinverter_device_info(self._coord)
 
 
 def _microinverter_connectivity_state(snapshot: dict[str, object]) -> str | None:

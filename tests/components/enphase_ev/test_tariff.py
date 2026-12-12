@@ -3356,6 +3356,8 @@ def test_tariff_sensors_expose_state_attributes_and_gateway_device(
     assert billing_sensor.device_class == "date"
     assert billing_sensor.extra_state_attributes["start_date"] == "2025-08-18"
     assert billing_sensor.extra_state_attributes["billing_cycle"] == "Monthly"
+    assert import_sensor.translation_key == "tariff_import_rate"
+    assert export_sensor.translation_key == "tariff_export_rate"
     assert import_sensor.native_value == "Flat"
     assert import_sensor.icon == "mdi:cash-minus"
     assert export_sensor.icon == "mdi:cash-plus"
@@ -3856,7 +3858,14 @@ def test_rate_value_sensor_uses_home_assistant_currency_for_unit(
     sensor.hass = hass
     monkeypatch.setattr(hass.config, "currency", "AUD")
 
-    assert sensor.native_unit_of_measurement == "AUD/kWh"
+    current = EnphaseCurrentTariffRateSensor(coord, is_import=True)
+    current.hass = hass
+    assert current.native_value == sensor.native_value == 0.31
+    assert (
+        current.native_unit_of_measurement
+        == sensor.native_unit_of_measurement
+        == "AUD/kWh"
+    )
     assert sensor.extra_state_attributes["currency"] == "$"
     assert sensor.extra_state_attributes["formatted_rate"] == "$0.31"
 
