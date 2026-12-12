@@ -190,7 +190,7 @@ much each source contributes to each destination.
 
 Enter your Home Assistant URL if prompted by the link.
 
-Requires **Home Assistant 2026.11.0+** (Python 3.14+).
+Requires **Home Assistant 2026.12.0+** (Python 3.14+).
 
 See the [Wiki](https://github.com/barneyonline/ha-enphase-energy/wiki) for installation, setup and troubleshooting.
 

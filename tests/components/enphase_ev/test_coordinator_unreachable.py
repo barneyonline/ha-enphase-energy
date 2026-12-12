@@ -11,31 +11,15 @@ from unittest.mock import AsyncMock
 import aiohttp
 import pytest
 from homeassistant.exceptions import ConfigEntryAuthFailed
-from homeassistant.helpers import update_coordinator
-from homeassistant.helpers.update_coordinator import CoordinatorEntity, UpdateFailed
+from homeassistant.helpers.update_coordinator import (
+    CoordinatorEntity,
+    UpdateFailed,
+    UpdateFailedUnreachable,
+)
 
 from custom_components.enphase_ev import coordinator as coordinator_module
 from custom_components.enphase_ev.api_client import request_surface
 from tests.components.enphase_ev.random_ids import RANDOM_SERIAL
-
-
-@pytest.fixture
-def unreachable_type(monkeypatch):
-    """Use Core's exception where installed and simulate the capability otherwise."""
-
-    if exception_type := getattr(update_coordinator, "UpdateFailedUnreachable", None):
-        return exception_type
-
-    class UpdateFailedUnreachable(UpdateFailed):
-        pass
-
-    monkeypatch.setattr(
-        update_coordinator,
-        "UpdateFailedUnreachable",
-        UpdateFailedUnreachable,
-        raising=False,
-    )
-    return UpdateFailedUnreachable
 
 
 @pytest.fixture
@@ -70,19 +54,9 @@ def install_status_response(coordinator_factory, monkeypatch):
     return coord, install
 
 
-@pytest.mark.parametrize("has_new_type", [True, False], ids=["new-core", "older-core"])
 @pytest.mark.parametrize("failure", ["connection", "timeout"])
-async def test_no_status_response_uses_available_failure_type(
-    install_status_response, monkeypatch, request, has_new_type, failure
-):
+async def test_no_status_response_raises_unreachable(install_status_response, failure):
     coord, install = install_status_response
-    if has_new_type:
-        expected = request.getfixturevalue("unreachable_type")
-    else:
-        monkeypatch.delattr(
-            update_coordinator, "UpdateFailedUnreachable", raising=False
-        )
-        expected = UpdateFailed
 
     async def wait_for_headers():
         if failure == "connection":
@@ -97,7 +71,7 @@ async def test_no_status_response_uses_available_failure_type(
     with pytest.raises(UpdateFailed, match="Error communicating with API") as caught:
         await coord._async_update_data()
 
-    assert type(caught.value) is expected
+    assert type(caught.value) is UpdateFailedUnreachable
     assert caught.value.retry_after == coord._slow_interval_floor()
     assert coord.last_failure_source == "network"
     assert coord.last_failure_status is None
@@ -116,7 +90,7 @@ async def test_no_status_response_uses_available_failure_type(
     ],
 )
 async def test_other_client_failures_keep_regular_update_failed(
-    install_status_response, monkeypatch, unreachable_type, failure
+    install_status_response, monkeypatch, failure
 ):
     coord, install = install_status_response
 
@@ -161,7 +135,7 @@ async def test_other_client_failures_keep_regular_update_failed(
 
 @pytest.mark.parametrize("status", [401, 403, 429, 503])
 async def test_status_http_responses_keep_existing_failure_paths(
-    install_status_response, monkeypatch, unreachable_type, status
+    install_status_response, monkeypatch, status
 ):
     coord, install = install_status_response
     install(status=status, headers={"Retry-After": "600"})
@@ -185,7 +159,7 @@ async def test_status_http_responses_keep_existing_failure_paths(
 
 @pytest.mark.parametrize("unexpected", [False, True], ids=["malformed", "unexpected"])
 async def test_status_payload_and_programming_errors_keep_existing_failure_paths(
-    install_status_response, unreachable_type, unexpected
+    install_status_response, unexpected
 ):
     coord, install = install_status_response
     if unexpected:
@@ -204,7 +178,7 @@ async def test_status_payload_and_programming_errors_keep_existing_failure_paths
 
 
 async def test_status_unreachability_keeps_availability_backoff_and_recovery(
-    install_status_response, unreachable_type, caplog, monkeypatch
+    install_status_response, caplog, monkeypatch
 ):
     coord, install = install_status_response
     entity = CoordinatorEntity(coord)
@@ -217,14 +191,13 @@ async def test_status_unreachability_keeps_availability_backoff_and_recovery(
     install(before_headers=request)
     await coord.async_refresh()
     assert not entity.available
-    assert type(coord.last_exception) is unreachable_type
+    assert type(coord.last_exception) is UpdateFailedUnreachable
     assert coord.last_exception.retry_after == coord._slow_interval_floor()
     assert coord._backoff_until
-    if unreachable_type.__module__ == update_coordinator.__name__:
-        assert any(
-            record.levelno == logging.INFO and "is unavailable" in record.message
-            for record in caplog.records
-        )
+    assert any(
+        record.levelno == logging.INFO and "is unavailable" in record.message
+        for record in caplog.records
+    )
 
     await coord.async_refresh()
     request.assert_awaited_once()

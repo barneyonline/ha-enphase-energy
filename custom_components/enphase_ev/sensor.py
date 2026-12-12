@@ -70,9 +70,6 @@ from .entity import (
 from .log_redaction import redact_text
 from .export_limit_runtime import ExportLimitRuntime
 from .grid_profile_runtime import GridProfileRuntime
-from .scalar_helpers import (
-    coerce_snapshot_bool,
-)
 from .runtime_data import EnphaseConfigEntry, EnphaseRuntimeData, get_runtime_data
 from .live_status import LiveStatusRuntime
 from .directional_battery_energy import has_directional_battery_entities
@@ -80,7 +77,12 @@ from .directional_battery_power import (
     DIRECTIONAL_BATTERY_POWER_FIELDS,
     DirectionalBatteryPowerSnapshot,
 )
-from .sensor_snapshot_helpers import restore_power_w
+from .sensor_snapshot_helpers import (
+    charger_flag_truthiness,
+    localize_charger_timestamp,
+    parse_gateway_timestamp,
+    restore_power_w,
+)
 from .sensor_cloud_metadata import (
     EnphaseAccountAccessSensor,
     EnphaseSiteInformationSensor,
@@ -122,7 +124,7 @@ from .sensor_heatpump import (
     _heatpump_worst_status_text as _heatpump_worst_status_text,
 )
 from .runtime_helpers import (
-    coerce_optional_text as _gateway_clean_text,
+    coerce_optional_text,
     inventory_type_available as _type_available,
     site_has_battery as _site_has_battery,
     inventory_type_device_info as _type_device_info,
@@ -246,8 +248,11 @@ from .sensor_tariff import (
     _tariff_now as _tariff_now,
 )
 
-from .sensor_snapshot_helpers import parse_gateway_timestamp
-from .scalar_helpers import battery_charge_percent, coerce_optional_bool
+from .scalar_helpers import (
+    battery_charge_percent,
+    coerce_optional_bool,
+    coerce_snapshot_bool,
+)
 
 _gateway_optional_bool = coerce_optional_bool
 _gateway_parse_timestamp = parse_gateway_timestamp
@@ -1348,15 +1353,6 @@ class EnphaseElectricalPhaseSensor(EnphaseBaseEntity, SensorEntity):  # type: ig
         raw_out: object | None = normalized if isinstance(raw, str) else raw
         return friendly, raw_out
 
-    @staticmethod
-    def _as_bool(value: object) -> bool | None:
-        if value is None:
-            return None
-        try:
-            return bool(value)
-        except Exception:  # noqa: BLE001
-            return None
-
     @property
     def native_value(self) -> Any:
         friendly, _ = self._friendly_phase_mode(self.data.get("phase_mode"))
@@ -1369,12 +1365,12 @@ class EnphaseElectricalPhaseSensor(EnphaseBaseEntity, SensorEntity):  # type: ig
             "phase_mode_raw": phase_raw,
             PHASE_SWITCH_CONFIG_SETTING: self.data.get(PHASE_SWITCH_CONFIG_SETTING),
             "dlb_enabled": (
-                self._as_bool(self.data.get("dlb_enabled"))
+                charger_flag_truthiness(self.data.get("dlb_enabled"))
                 if self._charger_read_attribute_available("dlb_enabled")
                 else None
             ),
             "dlb_active": (
-                self._as_bool(self.data.get("dlb_active"))
+                charger_flag_truthiness(self.data.get("dlb_active"))
                 if self._charger_read_attribute_available()
                 else None
             ),
@@ -1905,29 +1901,6 @@ class EnphaseEnergyTodaySensor(EnphaseBaseEntity, SensorEntity, RestoreEntity): 
         """Derive session metadata attributes from the coordinator payload."""
         result: dict[str, object] = {}
 
-        def _localize(value: object) -> str | None:
-            if value in (None, ""):
-                return None
-            try:
-                if isinstance(value, (int, float)):
-                    dt = datetime.fromtimestamp(float(value), tz=timezone.utc)
-                elif isinstance(value, str):
-                    cleaned = value.strip()
-                    if not cleaned:
-                        return None
-                    if cleaned.endswith("[UTC]"):
-                        cleaned = cleaned[:-5]
-                    if cleaned.endswith("Z"):
-                        cleaned = cleaned[:-1] + "+00:00"
-                    dt = datetime.fromisoformat(cleaned)
-                else:
-                    return None
-                if dt.tzinfo is None:
-                    dt = dt.replace(tzinfo=timezone.utc)
-                return dt_util.as_local(dt).isoformat(timespec="seconds")  # type: ignore[no-any-return]
-            except Exception:  # noqa: BLE001
-                return None
-
         def _as_bool(value: object) -> bool | None:
             if value is None:
                 return None
@@ -1962,10 +1935,10 @@ class EnphaseEnergyTodaySensor(EnphaseBaseEntity, SensorEntity, RestoreEntity): 
             return out
 
         session_data = context or {}
-        plug_in = _localize(
+        plug_in = localize_charger_timestamp(
             session_data.get("plug_in_at") or data.get("session_plug_in_at")
         )
-        plug_out = _localize(
+        plug_out = localize_charger_timestamp(
             session_data.get("plug_out_at") or data.get("session_plug_out_at")
         )
         result["plugged_in_at"] = plug_in
@@ -2057,8 +2030,12 @@ class EnphaseEnergyTodaySensor(EnphaseBaseEntity, SensorEntity, RestoreEntity): 
         )
         result["session_duration_min"] = duration_min
 
-        start_at = _localize(session_data.get("start") or data.get("session_start"))
-        end_at = _localize(session_data.get("end") or data.get("session_end"))
+        start_at = localize_charger_timestamp(
+            session_data.get("start") or data.get("session_start")
+        )
+        end_at = localize_charger_timestamp(
+            session_data.get("end") or data.get("session_end")
+        )
         result["session_started_at"] = start_at
         result["session_ended_at"] = end_at
 
@@ -2704,34 +2681,10 @@ class EnphaseLastReportedSensor(EnphaseBaseEntity, SensorEntity):  # type: ignor
             except Exception:  # noqa: BLE001
                 return None
 
-        def _as_bool(value: object) -> bool | None:
-            if value is None:
-                return None
-            if isinstance(value, bool):
-                return value
-            if isinstance(value, (int, float)):
-                return value != 0
-            if isinstance(value, str):
-                normalized = value.strip().lower()
-                if normalized in ("true", "1", "yes", "y", "enabled", "on"):
-                    return True
-                if normalized in ("false", "0", "no", "n", "disabled", "off"):
-                    return False
-            return None
-
-        def _clean_text(value: object) -> str | None:
-            if value in (None, ""):
-                return None
-            try:
-                text = str(value).strip()
-            except Exception:  # noqa: BLE001
-                return None
-            return text or None
-
         return {
             "reporting_interval": _as_int(self.data.get("reporting_interval")),
-            "connection": _clean_text(self.data.get("connection")),
-            "is_connected": _as_bool(self.data.get("is_connected")),
+            "connection": coerce_optional_text(self.data.get("connection")),
+            "is_connected": coerce_snapshot_bool(self.data.get("is_connected")),
         }
 
 
@@ -2771,22 +2724,6 @@ class EnphaseChargeModeSensor(EnphaseBaseEntity, SensorEntity):  # type: ignore[
         }
         return mapping.get(mode, "mdi:car-electric")
 
-    @staticmethod
-    def _as_bool(value: object) -> bool | None:
-        if value is None:
-            return None
-        if isinstance(value, bool):
-            return value
-        if isinstance(value, (int, float)):
-            return value != 0
-        if isinstance(value, str):
-            normalized = value.strip().lower()
-            if normalized in ("true", "1", "yes", "y", "enabled", "on"):
-                return True
-            if normalized in ("false", "0", "no", "n", "disabled", "off"):
-                return False
-        return None
-
     @property
     def extra_state_attributes(self) -> Any:
         applicable = evse_amp_control_applicable(self._coord, self._sn)
@@ -2795,7 +2732,7 @@ class EnphaseChargeModeSensor(EnphaseBaseEntity, SensorEntity):  # type: ignore[
             "requested_mode": self._requested_mode,
             "preferred_mode": self.data.get("charge_mode_pref"),
             "effective_mode": self.data.get("charge_mode"),
-            "charge_mode_supported": self._as_bool(
+            "charge_mode_supported": coerce_snapshot_bool(
                 self.data.get("charge_mode_supported")
             ),
             "amp_control_applicable": applicable,
@@ -2811,14 +2748,14 @@ class EnphaseChargeModeSensor(EnphaseBaseEntity, SensorEntity):  # type: ignore[
             "schedule_start": self.data.get("schedule_start"),
             "schedule_end": self.data.get("schedule_end"),
             "schedule_days": self.data.get("schedule_days"),
-            "schedule_reminder_enabled": self._as_bool(
+            "schedule_reminder_enabled": coerce_snapshot_bool(
                 self.data.get("schedule_reminder_enabled")
             ),
             "schedule_reminder_minutes": self.data.get("schedule_reminder_min"),
-            "green_battery_supported": self._as_bool(
+            "green_battery_supported": coerce_snapshot_bool(
                 self.data.get("green_battery_supported")
             ),
-            "green_battery_enabled": self._as_bool(
+            "green_battery_enabled": coerce_snapshot_bool(
                 self.data.get("green_battery_enabled")
             ),
         }
@@ -2886,29 +2823,28 @@ class EnphaseChargerAuthenticationSensor(EnphaseBaseEntity, SensorEntity):  # ty
             return "disabled"
         return None
 
-    @staticmethod
-    def _as_bool(value: object) -> bool | None:
-        if value is None:
-            return None
-        try:
-            return bool(value)
-        except Exception:  # noqa: BLE001
-            return None
-
     @property
     def extra_state_attributes(self) -> Any:
         return {
-            "app_auth_enabled": self._as_bool(self.data.get("app_auth_enabled")),
-            "rfid_auth_enabled": self._as_bool(self.data.get("rfid_auth_enabled")),
-            "app_auth_supported": self._as_bool(self.data.get("app_auth_supported")),
-            "rfid_auth_supported": self._as_bool(self.data.get("rfid_auth_supported")),
-            "auth_feature_supported": self._as_bool(
+            "app_auth_enabled": charger_flag_truthiness(
+                self.data.get("app_auth_enabled")
+            ),
+            "rfid_auth_enabled": charger_flag_truthiness(
+                self.data.get("rfid_auth_enabled")
+            ),
+            "app_auth_supported": charger_flag_truthiness(
+                self.data.get("app_auth_supported")
+            ),
+            "rfid_auth_supported": charger_flag_truthiness(
+                self.data.get("rfid_auth_supported")
+            ),
+            "auth_feature_supported": charger_flag_truthiness(
                 self.data.get("auth_feature_supported")
             ),
-            "rfid_feature_supported": self._as_bool(
+            "rfid_feature_supported": charger_flag_truthiness(
                 self.data.get("rfid_feature_supported")
             ),
-            "plug_and_charge_supported": self._as_bool(
+            "plug_and_charge_supported": charger_flag_truthiness(
                 self.data.get("plug_and_charge_supported")
             ),
         }
@@ -3073,64 +3009,18 @@ class EnphaseStatusSensor(EnphaseBaseEntity, SensorEntity):  # type: ignore[misc
 
     @property
     def extra_state_attributes(self) -> Any:
-        def _as_bool(value: object) -> bool | None:
-            if value is None:
-                return None
-            try:
-                return bool(value)
-            except Exception:  # noqa: BLE001
-                return None
-
-        def _as_text(value: object) -> str | None:
-            if value in (None, ""):
-                return None
-            try:
-                text = str(value).strip()
-            except Exception:  # noqa: BLE001
-                return None
-            return text or None
-
-        def _localize(value: object) -> str | None:
-            if value in (None, ""):
-                return None
-            try:
-                if isinstance(value, (int, float)):
-                    dt = datetime.fromtimestamp(float(value), tz=timezone.utc)
-                elif isinstance(value, str):
-                    cleaned = value.strip()
-                    if not cleaned:
-                        return None
-                    if cleaned.endswith("[UTC]"):
-                        cleaned = cleaned[:-5]
-                    if cleaned.endswith("Z"):
-                        cleaned = cleaned[:-1] + "+00:00"
-                    dt = datetime.fromisoformat(cleaned)
-                else:
-                    return None
-                if dt.tzinfo is None:
-                    dt = dt.replace(tzinfo=timezone.utc)
-                return dt_util.as_local(dt).isoformat(timespec="seconds")  # type: ignore[no-any-return]
-            except Exception:  # noqa: BLE001
-                return None
-
         core = self.data if self._charger_read_attribute_available() else {}
         return {
-            "status_raw": _as_text(self.data.get("status")),
+            "status_raw": coerce_optional_text(self.data.get("status")),
             "commissioned": (
-                _as_bool(self.data.get("commissioned"))
+                charger_flag_truthiness(self.data.get("commissioned"))
                 if self._charger_read_attribute_available("commissioned")
                 else None
             ),
-            "charger_problem": _as_bool(core.get("faulted")),
-            "suspended_by_evse": _as_bool(core.get("suspended_by_evse")),
-            "offline_since": _localize(core.get("offline_since")),
+            "charger_problem": charger_flag_truthiness(core.get("faulted")),
+            "suspended_by_evse": charger_flag_truthiness(core.get("suspended_by_evse")),
+            "offline_since": localize_charger_timestamp(core.get("offline_since")),
         }
-
-
-## Removed duplicate Current Amps sensor to avoid confusion with Set Amps
-
-
-## Removed unreliable sensors: Session Miles
 
 
 class _TimestampFromIsoSensor(EnphaseBaseEntity, SensorEntity):  # type: ignore[misc]
@@ -3548,7 +3438,7 @@ class EnphaseSiteServiceStatusSensor(_SiteBaseEntity):
         if not isinstance(value, (list, tuple, set)):
             return []
         return sorted(
-            text for item in value if (text := _gateway_clean_text(item)) is not None
+            text for item in value if (text := coerce_optional_text(item)) is not None
         )
 
     @property
@@ -3586,11 +3476,11 @@ class EnphaseSiteServiceStatusSensor(_SiteBaseEntity):
         raw_failure_details = metrics.get("endpoint_failure_details")
         if isinstance(raw_failure_details, dict):
             for raw_family, raw_detail in raw_failure_details.items():
-                family = _gateway_clean_text(raw_family)
+                family = coerce_optional_text(raw_family)
                 if family is None or not isinstance(raw_detail, dict):
                     continue
-                reason = _gateway_clean_text(raw_detail.get("reason"))
-                retry_utc = _gateway_clean_text(raw_detail.get("retry_utc"))
+                reason = coerce_optional_text(raw_detail.get("reason"))
+                retry_utc = coerce_optional_text(raw_detail.get("retry_utc"))
                 if reason is None:
                     continue
                 parsed_retry = (

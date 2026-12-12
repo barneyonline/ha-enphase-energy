@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+### 🚧 Breaking changes
+
+- Require Home Assistant `2026.12.0` or newer. Upgrade Home Assistant before updating Enphase Energy.
+
 ### 🔧 Improvements
 
 - Change the system profile directly from the Live Power card and see when a change is pending, failed or unconfirmed.
