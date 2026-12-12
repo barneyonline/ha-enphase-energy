@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+### 🐛 Bug fixes
+
+- Back off scheduled MQTT reads after rate limits, including responses without Retry-After, while retaining any readings already received. Temporarily use site-only MQTT when combined site and charger reads repeatedly fail, and avoid decoding readings already collected for the current sample.
+
 ## v5.8.0b1 - 2026-12-11
 
 ### ✨ New features

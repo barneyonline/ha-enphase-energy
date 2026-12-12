@@ -978,6 +978,17 @@ resumes when the integration returns to cloud readings. Diagnostic samples keep
 their endpoint cache and health checks and stay outside coordinator snapshot
 equality.
 
+Scheduled MQTT reads honor Retry-After and use a two-minute cooldown on a
+headerless HTTP 429. A rate-limited broker handshake ends that acquisition
+without a second socket. Already published readings retain their normal expiry.
+Charger activation and meter requests have an independent cooldown so site
+samples can continue. After two combined attempts produce no reading while the
+site-only fallback succeeds, scheduled samples use the site-only route for
+five minutes. The next combined attempt can resume charger readings, and a
+change in gateway or active charger set clears the failure evidence.
+Each scheduled sample decodes one valid reading per topic while waiting for
+the remaining topics. Live Power continues decoding subsequent readings.
+
 The per-inverter Lifetime Energy and Power feature switches independently gate
 entity creation. Switching a feature off removes its registered entities, including
 previously disabled entries, without waiting for cloud inventory. Switching it on

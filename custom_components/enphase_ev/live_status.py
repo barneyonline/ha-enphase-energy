@@ -23,7 +23,7 @@ from .api_models import (
     LiveStatusObservation,
 )
 from .battery_grid_helpers import normalize_grid_mode_status_value
-from .cloud_retry import retry_after_delay
+from .cloud_retry import live_status_retry_delay
 
 if TYPE_CHECKING:
     from homeassistant.core import HomeAssistant, State
@@ -435,7 +435,7 @@ class LiveStatusRuntime:
             try:
                 result = await read_sample(serial, publish)
             except (aiohttp.ClientError, OSError, Unauthorized, ValueError) as err:
-                if (delay := retry_after_delay(err)) is not None:
+                if (delay := live_status_retry_delay(err)) is not None:
                     retry_at = loop.time() + delay
                 _LOGGER.debug("Live Power sample failed with %s", type(err).__name__)
             else:

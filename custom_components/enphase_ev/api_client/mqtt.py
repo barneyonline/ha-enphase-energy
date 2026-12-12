@@ -127,9 +127,11 @@ class _ChargerMqttRead:
             task = asyncio.create_task(request_readings(self.outstanding.copy()))
             self.cleanup.push_async_callback(_stop_live_meter_request, task)
 
-    def receive(self, payload: bytes) -> None:
+    def receive(self, payload: bytes, *, first_frame_only: bool) -> None:
         topic = payload[: 2 + int.from_bytes(payload[:2], "big")]
-        if (serial := self.accepted.get(topic)) is not None:
+        if (serial := self.accepted.get(topic)) is not None and (
+            not first_frame_only or serial in self.outstanding
+        ):
             reading = _decode_live_charger_power(serial, payload[len(topic) :])
             if reading is not None:
                 self.outstanding.discard(serial)
@@ -305,17 +307,20 @@ class MqttStreamSurface:
                 if header == 0x90 and charger_read is not None and charger_read.pending:
                     charger_read.acknowledge(payload)
                 elif header == 0x30 and payload.startswith(topic_field):
-                    frame = self._decode_live_status_frame(payload[len(topic_field) :])
-                    receive(frame)
-                    received_site |= isinstance(frame, LiveStatusFrame)
-                    if received_site:
-                        first_site_deadline = None
+                    if not (first_frame_only and received_site):
+                        frame = self._decode_live_status_frame(
+                            payload[len(topic_field) :]
+                        )
+                        receive(frame)
+                        received_site |= isinstance(frame, LiveStatusFrame)
+                        if received_site:
+                            first_site_deadline = None
                 elif (
                     header == 0x30
                     and charger_read is not None
                     and charger_read.accepted
                 ):
-                    charger_read.receive(payload)
+                    charger_read.receive(payload, first_frame_only=first_frame_only)
                 if (
                     first_frame_only
                     and received_site
