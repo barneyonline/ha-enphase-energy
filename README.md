@@ -131,6 +131,13 @@ charger. The charger sends its own readings, so its timestamp can differ from
 the five site sensors. The sensor uses its energy-based estimate when fresh
 charger readings are unavailable.
 
+If Enphase rate-limits MQTT, scheduled readings wait for the requested
+delay or two minutes if Enphase gives no delay. A charger rate limit
+pauses charger requests during both scheduled readings and Live Power.
+Site readings can continue. If two combined attempts return no readings
+but site-only requests succeed, scheduled readings use site data alone
+for five minutes before trying the chargers again.
+
 When a shared MQTT frame contains a usable relay state, **Grid Mode** updates
 with the same frame. If a scheduled sample has no usable relay, the integration
 uses the dedicated reading. During an on-demand Live Power session, routine

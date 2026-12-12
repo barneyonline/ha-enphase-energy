@@ -188,6 +188,19 @@ def test_capture_reports_omitted_fields(payload, paths):
     assert rejection.as_dict()["reason"] == "missing_fields"
 
 
+def _charger_payload(serial, watts):
+    return json.dumps({"sn": serial, "power_W": watts}).encode()
+
+
+def _mqtt_response_error(status, header):
+    return aiohttp.ClientResponseError(
+        Mock(),
+        (),
+        status=status,
+        headers={"Retry-After": header} if header is not None else None,
+    )
+
+
 def _authorizer(**kwargs):
     return {
         "aws_authorizer": "authorizer",
@@ -683,8 +696,8 @@ async def test_short_authorizer_window_remains_available_to_the_site():
     client.start_live_stream.assert_not_awaited()
 
 
-@pytest.mark.parametrize("status", [429, 503])
-async def test_combined_handshake_retry_after_skips_a_second_socket(status):
+@pytest.mark.parametrize(("status", "header"), [(429, None), (429, "60"), (503, "60")])
+async def test_combined_handshake_rate_limit_skips_a_second_socket(status, header):
     client = make_client()
     client.site_livestream_authorizer = AsyncMock(return_value=_authorizer())
     client.start_live_stream = AsyncMock(
@@ -694,9 +707,7 @@ async def test_combined_handshake_retry_after_skips_a_second_socket(status):
             }
         }
     )
-    retry = aiohttp.ClientResponseError(
-        None, (), status=status, headers={"Retry-After": "60"}
-    )
+    retry = _mqtt_response_error(status, header)
     client._s.ws_connect = Mock(side_effect=retry)
 
     with pytest.raises(aiohttp.ClientResponseError) as error:
@@ -709,13 +720,14 @@ async def test_combined_handshake_retry_after_skips_a_second_socket(status):
 
 
 @pytest.mark.parametrize("operation", ["activation", "meter_values"])
-async def test_charger_retry_after_does_not_back_off_gateway_frames(operation):
+@pytest.mark.parametrize(("header", "delay"), [(None, 120), ("60", 60)])
+async def test_charger_retry_after_does_not_back_off_gateway_frames(
+    operation, header, delay, advance_enphase_loop_time
+):
     client = make_client()
     client.site_livestream_authorizer = AsyncMock(return_value=_authorizer())
     charger = f"v1/evse/prod/live-stream/{RANDOM_SERIAL}"
-    error = aiohttp.ClientResponseError(
-        None, (), status=429, headers={"Retry-After": "60"}
-    )
+    error = _mqtt_response_error(429, header)
 
     def gateway():
         topic = client._mqtt_string("v1/live-stream/example")
@@ -752,8 +764,17 @@ async def test_charger_retry_after_does_not_back_off_gateway_frames(operation):
         )
 
     second = gateway()
-    client._s.ws_connect = Mock(side_effect=[first, second])
-    for _ in range(2):
+    recovered = _WebSocket(
+        *gateway().messages,
+        b"\x90\x03\x00\x02\x00",
+        client._mqtt_packet(
+            0x30,
+            client._mqtt_string(charger) + _charger_payload(RANDOM_SERIAL, 7000),
+        ),
+    )
+    client._s.ws_connect = Mock(side_effect=[first, second, recovered])
+    for elapsed in (0, delay - 5):
+        advance_enphase_loop_time(elapsed)
         sample = await client.read_live_power_with_chargers(
             RANDOM_SERIAL, (RANDOM_SERIAL,), meter_requests=frozenset({RANDOM_SERIAL})
         )
@@ -761,6 +782,16 @@ async def test_charger_retry_after_does_not_back_off_gateway_frames(operation):
         assert sample.chargers == ()
     client.start_live_stream.assert_awaited_once_with(allow_reauth=False)
     assert b"evse-count=" not in second.sent[0]
+
+    advance_enphase_loop_time(6)
+    client.start_live_stream = AsyncMock(
+        return_value={"data": {"liveStreamTopicList": [charger]}}
+    )
+    sample = await client.read_live_power_with_chargers(
+        RANDOM_SERIAL, (RANDOM_SERIAL,), meter_requests=frozenset()
+    )
+    assert sample.site.home_w == 700
+    assert sample.chargers[0].watts == 7000
 
 
 @pytest.mark.parametrize(("provider", "expected"), [(None, 60), (90, 90), (1200, 900)])
@@ -1004,9 +1035,10 @@ async def test_grid_readback_replaces_only_an_older_shared_relay(hass, trial_lis
         await trial.async_stop_sampling()
 
 
-async def test_scheduled_mqtt_refresh_and_expiry(hass, trial_listeners):
+async def test_scheduled_mqtt_refresh_and_expiry(
+    hass, trial_listeners, advance_enphase_loop_time
+):
     trial, writes, _ = trial_listeners
-    interval = 0.02
     first, second = _frame(74), _frame(75)
     events = asyncio.Queue()
 
@@ -1017,16 +1049,19 @@ async def test_scheduled_mqtt_refresh_and_expiry(hass, trial_listeners):
 
     frames = iter((first, second))
     trial.start_sampling(
-        hass, lambda: RANDOM_SERIAL, sample, interval=timedelta(seconds=interval)
+        hass, lambda: RANDOM_SERIAL, sample, interval=timedelta(seconds=30)
     )
     try:
         assert await asyncio.wait_for(events.get(), 1) == "polling"
         assert trial.snapshot is first
+        advance_enphase_loop_time(31)
         assert await asyncio.wait_for(events.get(), 1) == "mqtt_sample"
         assert trial.snapshot is second
+        advance_enphase_loop_time(31)
         assert await asyncio.wait_for(events.get(), 1) == "mqtt_sample"
         assert trial.snapshot is second
-        await asyncio.sleep(5 * interval)
+        advance_enphase_loop_time(31)
+        assert await asyncio.wait_for(events.get(), 1) == "polling"
         assert trial.snapshot is None
         assert trial.source == "polling"
         assert writes.call_count == 15
@@ -1524,29 +1559,52 @@ async def test_diagnostic_display_notifies_switch_on_source_changes(
         unsubscribe()
 
 
-@pytest.mark.parametrize("retry_after", [False, True])
-async def test_scheduled_mqtt_respects_retry_after(hass, trial_listeners, retry_after):
+@pytest.mark.parametrize(
+    ("status", "header", "cooldown"),
+    [(429, None, 120), (429, "900", 900), (503, None, 30)],
+)
+async def test_scheduled_mqtt_backs_off_and_recovers(
+    hass, trial_listeners, advance_enphase_loop_time, status, header, cooldown
+):
     trial, _, _ = trial_listeners
-    error = aiohttp.ClientResponseError(
-        request_info=Mock(),
-        history=(),
-        status=429,
-        headers={"Retry-After": "1"} if retry_after else None,
-    )
-    sample = AsyncMock(side_effect=error)
+    error = _mqtt_response_error(status, header)
+    attempted = asyncio.Event()
+    frame = _frame()
+
+    outcomes = iter((error, frame))
+
+    async def read(_serial, _publish):
+        result = next(outcomes)
+        if isinstance(result, Exception):
+            raise result
+        attempted.set()
+        return result
+
+    sample = AsyncMock(side_effect=read)
+    loop = asyncio.get_running_loop()
+    started = loop.time()
     trial.start_sampling(
-        hass, lambda: RANDOM_SERIAL, sample, interval=timedelta(seconds=0.02)
+        hass, lambda: RANDOM_SERIAL, sample, interval=timedelta(seconds=30)
     )
     try:
-        await asyncio.wait_for(trial._sample_task, 1)
-        trial.update_sampling_interval(timedelta(seconds=0.025))
-        await asyncio.sleep(0.05)
-        if retry_after:
-            sample.assert_awaited_once()
-            assert trial._sample_timer.when() > asyncio.get_running_loop().time() + 0.5
-        else:
-            assert sample.await_count > 1
+        await trial._sample_task
+        completed = loop.time()
+        if cooldown > 30:
+            # Let the already scheduled tick encounter the cooldown first.
+            advance_enphase_loop_time(31)
+            await asyncio.sleep(0)
+            await asyncio.sleep(0)
+            trial.update_sampling_interval(timedelta(seconds=60))
+        deadline = trial._sample_timer.when()
+        assert started + cooldown <= deadline <= completed + cooldown
+        sample.assert_awaited_once()
         assert trial.source == "polling"
+
+        advance_enphase_loop_time(deadline - loop.time() + 1)
+        await asyncio.wait_for(attempted.wait(), 1)
+        await trial._sample_task
+        assert sample.await_count == 2
+        assert trial.snapshot is frame
     finally:
         await trial.async_stop_sampling()
 
@@ -1585,11 +1643,9 @@ async def test_mqtt_reschedules_when_poll_cadence_changes(hass, trial_listeners)
 
 @pytest.mark.parametrize("first_frame", [False, True])
 async def test_live_power_expires_and_cleans_up(
-    hass, trial_listeners, monkeypatch, first_frame
+    hass, trial_listeners, advance_enphase_loop_time, first_frame
 ):
     trial, _, _ = trial_listeners
-    monkeypatch.setattr(live_status, "_LIVE_POWER_START_TIMEOUT_S", 0.02)
-    monkeypatch.setattr(live_status, "LIVE_STATUS_FRESHNESS_S", 0.02)
     sample_closed = asyncio.Event()
     sample_started = asyncio.Event()
     stream_started = asyncio.Event()
@@ -1619,6 +1675,7 @@ async def test_live_power_expires_and_cleans_up(
         assert trial.live_power_active
         assert trial.live_power_ends_at
         assert trial.source == ("live_status" if first_frame else "polling")
+        advance_enphase_loop_time(6 if first_frame else 26)
         with pytest.raises(asyncio.CancelledError):
             await asyncio.wait_for(trial._task, 1)
         assert not trial.live_power_active

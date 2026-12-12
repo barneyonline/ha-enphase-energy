@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import sys
@@ -60,6 +61,21 @@ from .random_ids import RANDOM_SERIAL, RANDOM_SITE_ID
 
 FIXTURE_DIR = Path(__file__).parent / "fixtures"
 _LIFECYCLE_LOGS = pytest.StashKey[logging.Handler]()
+
+
+@pytest.fixture
+async def advance_enphase_loop_time(monkeypatch) -> Callable[[float], None]:
+    """Advance asyncio deadlines while allowing the real clock to keep ticking."""
+    loop = asyncio.get_running_loop()
+    clock = loop.time
+    elapsed = 0.0
+    monkeypatch.setattr(loop, "time", lambda: clock() + elapsed)
+
+    def advance(seconds: float) -> None:
+        nonlocal elapsed
+        elapsed += seconds
+
+    return advance
 
 
 @pytest.fixture

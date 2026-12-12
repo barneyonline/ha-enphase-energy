@@ -85,3 +85,15 @@ def retry_after_delay(
             return retry_after_seconds(retry_after, now=now)
         current = current.__cause__
     return None
+
+
+def live_status_retry_delay(error: BaseException) -> float | None:
+    """Honor provider deadlines and cool down Live Status on a headerless 429."""
+    delay = retry_after_delay(error)
+    if (
+        delay is None
+        and isinstance(error, aiohttp.ClientResponseError)
+        and error.status == 429
+    ):
+        return 120.0
+    return delay
