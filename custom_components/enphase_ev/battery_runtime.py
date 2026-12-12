@@ -1691,7 +1691,11 @@ class BatteryRuntime:
                 return False
             if live_status.covers_grid_mode_read:
                 self._grid_mode_read_deferred = True
-                return True
+                # MQTT covers the relay value, but only the dedicated endpoint
+                # can clear its own failure. Keep its normal retry deadline.
+                return not self.coordinator.endpoint_family_has_failures(
+                    "grid_mode_status"
+                )
         return now < (self.battery_state._grid_mode_status_cache_until or 0.0)
 
     @property

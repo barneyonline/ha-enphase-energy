@@ -184,6 +184,7 @@ _CLOUD_METADATA = object_method_task(
 )
 _VPP = object_method_task("vpp_s", "VPP events", "vpp_runtime", "async_refresh")
 _STORM_ALERT = method_task("storm_alert_s", "storm alert", "_async_refresh_storm_alert")
+_INVERTER_POLL = method_task("inverters_s", "inverters", "async_start_inverter_poll")
 _GRID_MODE_STATUS = object_method_task(
     "grid_mode_status_s",
     "grid mode status",
@@ -892,10 +893,7 @@ def build_site_only_followup_plan(
     if inventory.inverters_refresh_due():
         topology = replace(
             topology,
-            ordered_tasks=(
-                *topology.ordered_tasks,
-                method_task("inverters_s", "inverters", "_async_refresh_inverters"),
-            ),
+            ordered_tasks=(*topology.ordered_tasks, _INVERTER_POLL),
         )
     heatpump = build_heatpump_followup_plan(owner, force_full=False)
     return _plan_from_stages(topology, *heatpump.stages, *history)
@@ -932,9 +930,7 @@ def build_post_session_followup_plan(
         )
     inventory = getattr(owner, "inventory_runtime")
     if inventory.inverters_refresh_due():
-        parallel.append(
-            method_task("inverters_s", "inverters", "_async_refresh_inverters")
-        )
+        parallel.append(_INVERTER_POLL)
     return _plan_from_stages(
         RefreshStage(
             defer_topology=True,

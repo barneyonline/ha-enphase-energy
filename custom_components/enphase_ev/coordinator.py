@@ -28,6 +28,7 @@ from typing import (
     Coroutine,
     Iterable,
     Mapping,
+    TypeGuard,
     TypeVar,
     cast,
 )
@@ -332,6 +333,11 @@ if TYPE_CHECKING:
     from .runtime_data import EnphaseConfigEntry
 
 _LOGGER = logging.getLogger(__name__)
+_GRID_PROFILE_RETRY_FAMILIES = (
+    ACTIVATION_GRID_PROFILE_FAMILY,
+    ACTIVATION_GRID_PROFILE_RECORD_FAMILY,
+    ACTIVATION_GRID_PROFILE_CATALOG_FAMILY,
+)
 _CallbackT = TypeVar("_CallbackT", bound=Callable[..., object])
 _HEATPUMP_HEMS_AUTH_ENDPOINTS = frozenset(
     {
@@ -1010,6 +1016,8 @@ class EnphaseCoordinator(
         timeout = min(MAX_API_TIMEOUT, max(MIN_API_TIMEOUT, timeout))
         self._runtime_stopped = False
         self._entry_background_tasks = set()
+        self._inverter_poll_task: asyncio.Task[None] | None = None
+        self._inverter_poll_requested = False
         self.client = EnphaseEVClient(
             async_get_clientsession(hass) if session is None else session,
             self.site_id,
@@ -2191,7 +2199,7 @@ class EnphaseCoordinator(
             return True
         return True
 
-    def _log_endpoint_family_transition(
+    def _record_endpoint_family_transition(
         self,
         family: str,
         *,
@@ -2201,6 +2209,8 @@ class EnphaseCoordinator(
         status: int | None = None,
         delay_s: float | None = None,
     ) -> None:
+        if family in _GRID_PROFILE_RETRY_FAMILIES:
+            self.discovery_snapshot.schedule_save(reuse_inventory=True)
         site = redact_site_id(self.site_id)
         if (
             previous_support_state != "suppressed"
@@ -2268,7 +2278,7 @@ class EnphaseCoordinator(
         else:
             health.next_retry_mono = None
             health.next_retry_utc = None
-        self._log_endpoint_family_transition(
+        self._record_endpoint_family_transition(
             family,
             previous_wait_active=previous_wait_active,
             previous_support_state=previous_support_state,
@@ -2329,7 +2339,7 @@ class EnphaseCoordinator(
             }
         )
         del self._endpoint_failure_history[:-ENDPOINT_FAILURE_HISTORY_LIMIT]
-        self._log_endpoint_family_transition(
+        self._record_endpoint_family_transition(
             family,
             previous_wait_active=previous_wait_active,
             previous_support_state=previous_support_state,
@@ -2747,7 +2757,79 @@ class EnphaseCoordinator(
                     len(pending),
                 )
                 return False
+        if self.discovery_snapshot.grid_retry_save_pending:
+            await self.discovery_snapshot.async_save()
         return True
+
+    @staticmethod
+    def _persistent_grid_profile_status(status: object) -> TypeGuard[int]:
+        return type(status) is int and (status == 429 or 500 <= status < 600)
+
+    def grid_profile_retry_snapshot(self) -> dict[str, object]:
+        """Export only independent provider deadlines for this entry."""
+        return {
+            family: retry
+            for family in _GRID_PROFILE_RETRY_FAMILIES
+            if (retry := self._grid_profile_retry(family)) is not None
+        }
+
+    def _grid_profile_retry(self, family: str) -> dict[str, object] | None:
+        health = self._endpoint_family_health.get(family)
+        if (
+            health is None
+            or not health.cooldown_active
+            or health.next_retry_utc is None
+        ):
+            return None
+        status = health.last_status
+        if not self._persistent_grid_profile_status(status):
+            return None
+        return {
+            "status": status,
+            "failures": health.consecutive_failures,
+            "until": health.next_retry_utc.isoformat(),
+        }
+
+    def restore_grid_profile_retry(self, saved: object) -> None:
+        """Restore only transient provider failures, never credentials or access."""
+        if isinstance(saved, dict):
+            for family in _GRID_PROFILE_RETRY_FAMILIES:
+                retry = saved.get(family)
+                if isinstance(retry, dict):
+                    self._restore_grid_profile_family(family, retry)
+
+    def _restore_grid_profile_family(
+        self, family: str, saved: dict[str, object]
+    ) -> None:
+        status, failures, until = (
+            saved.get("status"),
+            saved.get("failures"),
+            saved.get("until"),
+        )
+        if (
+            not self._persistent_grid_profile_status(status)
+            or type(failures) is not int
+            or failures < 1
+            or not isinstance(until, str)
+        ):
+            return
+        try:
+            deadline = datetime.fromisoformat(until)
+        except ValueError:
+            return
+        if deadline.tzinfo is None:
+            return
+        remaining = (deadline - dt_util.utcnow()).total_seconds()
+        if remaining <= 0:
+            return
+        health = self._endpoint_family_state(family)
+        if health.next_retry_utc is not None and health.next_retry_utc >= deadline:
+            return
+        health.next_retry_mono = time.monotonic() + remaining
+        health.next_retry_utc = deadline
+        health.cooldown_active = True
+        health.last_status = status
+        health.consecutive_failures = failures
 
     def capture_reload_cooldowns(self) -> ReloadCooldowns:
         """Preserve active read admission across coordinator replacement."""
@@ -3309,6 +3391,48 @@ class EnphaseCoordinator(
 
     def _merge_microinverter_type_bucket(self) -> None:  # pragma: no cover
         self.inventory_runtime._merge_microinverter_type_bucket()
+
+    async def async_start_inverter_poll(self) -> None:
+        """Keep hourly diagnostic batches off the routine coordinator path."""
+        if self._inverter_poll_task is not None and not self._inverter_poll_task.done():
+            self._inverter_poll_requested = True
+            return
+        # A fresh catalogue can add diagnostics mid-poll. Keep the full
+        # acquisition under the inventory lock, outside the core update.
+        self._inverter_poll_task = self.hass.async_create_background_task(
+            self._async_publish_inverter_poll(), name="enphase_ev_inverter_diagnostics"
+        )
+        self.track_entry_background_task(self._inverter_poll_task)
+
+    async def _async_publish_inverter_poll(self) -> None:
+        started = time.monotonic()
+        try:
+            while True:
+                self._inverter_poll_requested = False
+                with request_metrics_scope("inverter_poll"):
+                    try:
+                        await self._async_refresh_inverters()
+                    except Exception as err:  # noqa: BLE001 - optional inventory read
+                        _LOGGER.debug(
+                            "Background inverter poll failed (%s)", type(err).__name__
+                        )
+                        return
+                # Never publish partial changes from an unfinished core refresh.
+                async with self._refresh_lock:
+                    self.publish_enrichment(
+                        dict(self.data or {}), only_when_changed=True
+                    )
+                # Coalesce intervening polls and recheck cooldowns after the batch.
+                if not (
+                    self._inverter_poll_requested
+                    and self.runtime_active
+                    and self.inventory_runtime.inverters_refresh_due()
+                ):
+                    break
+        finally:
+            _LOGGER.debug(
+                "Background inverter poll took %.3f seconds", time.monotonic() - started
+            )
 
     async def _async_refresh_inverters(self) -> None:
         await self.inventory_runtime._async_refresh_inverters()
@@ -4351,7 +4475,9 @@ class EnphaseCoordinator(
         self._refresh_cached_topology()
         self.discovery_snapshot.schedule_save(reuse_inventory=True)
 
-    async def async_refresh_grid_profile_metadata(self, *, force: bool = False) -> None:
+    async def async_refresh_grid_profile_metadata(
+        self, *, force: bool = False, startup: bool = False
+    ) -> None:
         """Refresh optional grid-profile status outside the core pipeline."""
 
         if not self.grid_profile_controls_enabled:
@@ -4370,6 +4496,18 @@ class EnphaseCoordinator(
                 )
                 stack.enter_context(request_metrics_scope("grid_profile_metadata"))
                 stack.enter_context(enlighten_optional_read_scope())
+                if startup and isinstance(runtime, GridProfileRuntime):
+                    health = self._endpoint_family_state(ACTIVATION_GRID_PROFILE_FAMILY)
+                    if health.cooldown_active and self._endpoint_family_wait_active(
+                        ACTIVATION_GRID_PROFILE_FAMILY
+                    ):
+                        await runtime.async_resume_cooldown(health.last_status)
+                        return
+                    # A record outage must not suppress healthy device status.
+                    if self._endpoint_family_state(
+                        ACTIVATION_GRID_PROFILE_RECORD_FAMILY
+                    ).cooldown_active:
+                        force = False
                 if (
                     isinstance(runtime, GridProfileRuntime)
                     and runtime.pending_profile_id is not None

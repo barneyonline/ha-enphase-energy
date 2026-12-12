@@ -10,6 +10,7 @@ All notable changes to this project will be documented in this file.
 
 ### 🔧 Improvements
 
+- Let other entities update while hourly microinverter diagnostics run in the background.
 - Change the system profile directly from the Live Power card and see when a change is pending, failed or unconfirmed.
 - Show whole watts on the Live Power card and keep each source’s colour through to the destination arrows when power flows to multiple places.
 - Support Live Power and scheduled MQTT readings on IQ Gateway sites without batteries, including solar-only sites. The dashboard card follows the available meters.
@@ -17,6 +18,9 @@ All notable changes to this project will be documented in this file.
 
 ### 🐛 Bug fixes
 
+- Keep Grid Profile retry deadlines across Home Assistant restarts after Enphase server errors or rate limits. During a server outage the integration can still show the Settings label once it verifies the gateway.
+- Report read-only AI Optimisation battery switches as available in diagnostics when Enphase supplies their effective state.
+- Retry failed Grid Mode reads after the cooldown even when MQTT supplies the relay state, so Cloud Service Status can recover without a restart.
 - Keep counting site energy after Enphase lowers historical totals when the daily and lifetime counters both increase. A recovery in earlier days alone adds no adjustment.
 
 ## v5.8.0b2 - 2026-12-12

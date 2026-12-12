@@ -28,6 +28,7 @@ _LOGGER = logging.getLogger(__name__)
 
 DISCOVERY_SNAPSHOT_STORE_VERSION = 1
 DISCOVERY_SNAPSHOT_SAVE_DELAY_S = 1.0
+_UNKNOWN_PERSISTED_RETRY = object()
 
 
 def _compact_type_buckets(value: object) -> dict[str, object]:
@@ -86,6 +87,7 @@ class DiscoverySnapshotManager:
             f"{DOMAIN}.discovery_snapshot.{entry_id}",
         )
         self._last_persisted_signature: str | None = None
+        self._persisted_grid_retry: object = None
         self._revision = 0
         self._persisted_revision = -1
         self._last_observed_key: object | None = None
@@ -109,8 +111,11 @@ class DiscoverySnapshotManager:
         snapshot = self.capture()
         return snapshot, self._snapshot_signature(snapshot)
 
-    def _mark_persisted(self, snapshot: object) -> None:
-        self._last_persisted_signature = self._snapshot_signature(snapshot)
+    def _mark_persisted(
+        self, snapshot: dict[str, object], signature: str | None = None
+    ) -> None:
+        self._persisted_grid_retry = snapshot.get("grid_profile_retry")
+        self._last_persisted_signature = signature or self._snapshot_signature(snapshot)
 
     @staticmethod
     def _record_key(record: object) -> tuple[tuple[str, str], ...]:
@@ -168,6 +173,7 @@ class DiscoverySnapshotManager:
     def _discovery_key(self, *, reuse_inventory: bool = False) -> tuple[object, ...]:
         preferences = preferences_for(self.coordinator)
         return (
+            self.coordinator.grid_profile_retry_snapshot(),
             bool(preferences is not None and preferences.seen),
             tuple(self.coordinator.iter_serials()),
             tuple(getattr(self.coordinator, "_type_device_order", []) or []),
@@ -353,6 +359,8 @@ class DiscoverySnapshotManager:
         preferences = preferences_for(self.coordinator)
         if preferences is not None and preferences.seen:
             snapshot["ev_battery_preferences_seen"] = True
+        if retry := self.coordinator.grid_profile_retry_snapshot():
+            snapshot["grid_profile_retry"] = retry
         return snapshot
 
     def apply(self, snapshot: object) -> None:
@@ -367,6 +375,7 @@ class DiscoverySnapshotManager:
             # Restore routing only; state and permissions still require fresh reads.
             preferences.seen = True
 
+        self.coordinator.restore_grid_profile_retry(snapshot.get("grid_profile_retry"))
         serial_order = snapshot.get("serial_order")
         if isinstance(serial_order, list):
             restored_serials: list[str] = []
@@ -514,6 +523,12 @@ class DiscoverySnapshotManager:
         try:
             await self._store.async_save(snapshot)
         except asyncio.CancelledError:
+            # A cancelled executor write may still reach disk. Do not skip
+            # the final save if a newer snapshot returned to the old state.
+            self._last_persisted_signature = None
+            if snapshot.get("grid_profile_retry") != self._persisted_grid_retry:
+                # Even a return to the previous deadline now needs a final write.
+                self._persisted_grid_retry = _UNKNOWN_PERSISTED_RETRY
             if self._pending_snapshot is None:
                 self._pending_snapshot = snapshot
                 self._pending_signature = signature
@@ -534,7 +549,7 @@ class DiscoverySnapshotManager:
             return
         finally:
             self._save_in_progress = False
-        self._last_persisted_signature = signature
+        self._mark_persisted(snapshot, signature)
         self._persisted_revision = max(self._persisted_revision, revision)
         if self._pending_snapshot is not None:
             self.coordinator._discovery_snapshot_pending = True
@@ -549,7 +564,10 @@ class DiscoverySnapshotManager:
             return
         if changed or self._pending_snapshot is None:
             snapshot, signature = self._capture_signature()
-            if signature == self._last_persisted_signature:
+            if (
+                not self._save_in_progress
+                and signature == self._last_persisted_signature
+            ):
                 self._persisted_revision = self._revision
                 self._pending_snapshot = None
                 self._pending_signature = None
@@ -562,15 +580,27 @@ class DiscoverySnapshotManager:
         self.coordinator._discovery_snapshot_pending = True
         self._schedule_pending_save()
 
+    @property
+    def grid_retry_save_pending(self) -> bool:
+        """Return whether a deadline addition or removal needs immediate storage."""
+        return (
+            self._pending_snapshot is not None
+            and self._pending_snapshot.get("grid_profile_retry")
+            != self._persisted_grid_retry
+        )
+
     def _schedule_pending_save(self) -> None:
-        if (
-            self._save_in_progress
-            or self.coordinator._discovery_snapshot_save_cancel is not None
-        ):
+        if self._save_in_progress:
             return
+        immediate = self.grid_retry_save_pending
+        cancel = self.coordinator._discovery_snapshot_save_cancel
+        if cancel is not None:
+            if not immediate:
+                return
+            cancel()
 
         @callback  # type: ignore[untyped-decorator]
-        def _run(_now: datetime) -> None:
+        def _run(_now: datetime | None = None) -> None:
             self.coordinator._discovery_snapshot_save_cancel = None
             if not self.coordinator._discovery_snapshot_pending:
                 return
@@ -580,6 +610,9 @@ class DiscoverySnapshotManager:
             self._save_task = task
             task.add_done_callback(self._clear_save_task)
 
+        if immediate:
+            _run()
+            return
         self.coordinator._discovery_snapshot_save_cancel = async_call_later(
             self.coordinator.hass, DISCOVERY_SNAPSHOT_SAVE_DELAY_S, _run
         )
