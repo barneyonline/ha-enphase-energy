@@ -149,7 +149,25 @@ To add the bundled **Enphase Live Power** dashboard card, register
 `/enphase_energy/live-power-card.js` as a **JavaScript module** under
 **Settings → Dashboards → Resources**. Then edit your dashboard, choose
 **Add card → Enphase Live Power**, and select the site's **Live Power** switch.
-The card follows the five existing sensors and shows their current source.
+The card shows the reading source, grid status and session time remaining.
+In the diagram, **cyan** lines come from solar, **black** lines from the
+grid and **green** lines from the battery. Arrows and moving dots point
+towards the loads. When the grid and battery both supply the home, two
+lines point to the house. The lines show which sources and loads are
+active. The site readings don't measure how much each source contributes
+to each load. When several sources feed several loads, their coloured
+lines meet at a shared junction and grey arrows point to the loads.
+With reduced motion enabled, the arrows stay visible and the dots are hidden.
+
+Power is shown in kW, with nonzero readings below 50 W shown in watts.
+Hover over a reading for the original Home Assistant value. If Grid Mode
+has a different frame timestamp from the power readings, the card shows
+a dash. Grid Mode readings without a frame timestamp remain available.
+PowerMatch and battery microinverter counts appear when reported. If a
+later frame omits them, dashes keep the row in place until readings resume
+or the card returns to polling. Each charger shows its connection and
+power when available.
+
 [Live Power behavior and diagnostics](docs/api/live_status_trial.md)
 
 
