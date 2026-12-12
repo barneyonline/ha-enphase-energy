@@ -30,6 +30,7 @@ from .directional_battery_energy import (
 )
 from .directional_battery_power import DirectionalBatteryPower
 from .log_redaction import redact_site_id, redact_text
+from .site_energy_continuity import DailySample
 from .storage import async_finish_storage_operation
 
 LIFETIME_DROP_JITTER_KWH = 0.02
@@ -94,6 +95,7 @@ class SiteEnergyFlow:
     latest_bucket_wh: float | None = None
     previous_bucket_wh: float | None = None
     raw_bucket_count: int = 0
+    daily_sample: DailySample | None = None
     power_sample_error: str | None = None
 
 
@@ -775,6 +777,75 @@ class EnergyManager:
             hems_pending = hems_metadata.get("update_pending")
             hems_interval_minutes = self._site_energy_interval_minutes(hems_metadata)
 
+        consumption_buckets = self._latest_energy_buckets(payload.get("consumption"))
+        daily_start = (
+            dt_util.parse_date(start_date)
+            if start_date
+            and not update_pending
+            and self._coerce_lifetime_bucket(
+                payload.get(
+                    "interval_minutes",
+                    payload.get("interval", DAILY_ENERGY_BUCKET_MINUTES),
+                )
+            )
+            == DAILY_ENERGY_BUCKET_MINUTES
+            else None
+        )
+
+        def daily_sample(
+            flow: str, fields: list[str], total_wh: float
+        ) -> DailySample | None:
+            # Only additive channels have the same composition in the daily
+            # and lifetime calculations. Exclude subtractive import fallbacks.
+            if (
+                flow
+                not in {
+                    "solar_production",
+                    "consumption",
+                    "grid_import",
+                    "grid_export",
+                    "battery_charge",
+                    "battery_discharge",
+                }
+                or (
+                    flow == "grid_import"
+                    and not set(fields) <= {"import", "grid_home", "grid_battery"}
+                )
+                or (
+                    flow in self._site_energy_guard
+                    and self._site_energy_guard[flow].pending_value is not None
+                )
+                or daily_start is None
+                or last_report_date is None
+                or not math.isfinite(total_wh)
+                or total_wh <= 0
+            ):
+                return None
+            days = (dt_util.as_local(last_report_date).date() - daily_start).days + 1
+            today = yesterday = 0.0
+            for field in fields:
+                latest, prior, size = (
+                    consumption_buckets
+                    if field == "consumption"
+                    else self._latest_energy_buckets(payload.get(field))
+                )
+                if size != days or latest is None:
+                    return None
+                today += latest
+                if prior is None:
+                    yesterday = math.nan
+                else:
+                    yesterday += prior
+            return DailySample(
+                start_date=daily_start.isoformat(),
+                fields=fields.copy(),
+                days=days,
+                timestamp=last_report_date.timestamp(),
+                raw_wh=round(total_wh),
+                today_wh=round(today),
+                yesterday_wh=round(yesterday) if math.isfinite(yesterday) else None,
+            )
+
         def _store(
             flow: str,
             total_wh: float,
@@ -869,6 +940,7 @@ class EnergyManager:
                 latest_bucket_wh=latest_bucket_wh,
                 previous_bucket_wh=previous_bucket_wh,
                 raw_bucket_count=raw_bucket_count,
+                daily_sample=daily_sample(flow, fields, total_wh),
                 power_sample_error=power_sample_error,
             )
             if last_reset and apply_guards:
@@ -880,9 +952,7 @@ class EnergyManager:
 
         # Site consumption (total energy consumed)
         cons_total, cons_count = bucket_total("consumption")
-        cons_latest, cons_previous, cons_raw_count = self._latest_energy_buckets(
-            payload.get("consumption")
-        )
+        cons_latest, cons_previous, cons_raw_count = consumption_buckets
         _store(
             "consumption",
             cons_total,

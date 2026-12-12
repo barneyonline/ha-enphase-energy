@@ -800,15 +800,48 @@ handles midnight and within-day corrections correctly.
 
 Site lifetime energy sensors preserve their last accepted total as the restore
 baseline. The manager guards decreases during polling; the entity also holds
-lower cloud corrections against that baseline after a restart, until the source
-catches up. Missing or nonfinite flow data retains the latest accepted finite
-value, and nonfinite restore data cannot establish a baseline. A new confirmed
-reset marker or a drop satisfying the manager's lifetime-reset thresholds starts
-a new baseline, including resets while Home Assistant was offline. Reset detection
-uses the corresponding raw lifetime baseline independently of migration-offset
-clearing and entity attribute reads. Invalid flow metadata cannot clear migration
-offsets and lose that baseline across another restart. Repeated equal totals remain
-valid `total_increasing` states.
+lower cloud corrections against that baseline after a restart. Solar
+production, consumption, import, export, charge and discharge can continue
+below that baseline when additive daily channels cover the report date in Home
+Assistant local time. The sensor saves a raw reset reference, the current
+day's credited energy and the published total in Wh. The normal lifetime guard
+still accepts higher totals. If the daily report is missing, pending or
+repeated, the sensor reserves any increase already published against the next
+comparable reading. On an advancing report it takes the larger of the guarded
+total and the previous published total plus plausible new daily energy.
+
+Only increases present in both the lifetime and daily counters qualify for the
+adjustment. A daily increase in the same report as a lifetime decrease could
+be a transfer between days. That report establishes a new comparison point.
+The adjustment never backfills that ambiguous interval. At midnight it
+considers the previous day's final reading before crediting the new day. A
+shortfall against yesterday's observed peak could have moved into today, so it
+reserves that shortfall for one day. The shortfall estimate expires at the
+next midnight. Same-day readings consume a reservation only as the daily
+counter catches up. When a reservation crosses midnight, the remaining amount
+is reserved against today. Revisions to yesterday cannot consume it. When
+yesterday is missing, the sensor keeps its previous peak until a comparable
+reading arrives. After a gap of multiple days it seeds a new comparison.
+Suspected resets cannot replace the saved baseline.
+
+The adjustment stays on the entity so power calculations retain their original
+inputs. A change of source fields or start date seeds a new comparison.
+Without a comparable daily checkpoint, the sensor reserves any deficit against
+the first day's energy to avoid counting a recovery as usage.
+
+Missing or nonfinite flow data retains the latest accepted finite value, and
+nonfinite restore data cannot establish a baseline. A new confirmed reset
+marker or a drop satisfying the manager's lifetime-reset thresholds starts a
+new baseline, including resets while Home Assistant was offline. Reset
+detection during polling uses the manager's last accepted total. After restart
+the entity compares against the last raw daily report. When a higher lifetime
+total was accepted without a comparable daily report, it reconstructs that
+reference from the rounded display value plus the export migration offset.
+These references can differ after a sequence of large corrections. Neither
+uses the daily adjustment as a reset reference. Reset handling is independent
+of migration-offset clearing and entity attribute reads. Invalid flow metadata
+cannot clear migration offsets and lose that baseline across another restart.
+Repeated equal totals remain valid `total_increasing` states.
 
 Directional battery energy uses the four reported lifetime Wh arrays as one
 set. Positive directional readings require corroborating charge or discharge

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from datetime import datetime, timedelta, timezone
 from fractions import Fraction
+from functools import partial
 import logging
 from sys import float_info
 import time
@@ -8331,3 +8332,375 @@ async def test_absent_primary_clock_can_publish_totals(coordinator_factory, meta
     assert coord.energy.site_energy["solar_production"].value_kwh == 101
     assert coord.energy.site_energy_meta["last_report_date"] is None
     assert coord.energy.site_energy_fetch_diagnostics["source_progress"] == "missing"
+
+
+async def _restore_energy_sensor(hass, coord, stored, key):
+    sensor = EnphaseSiteEnergySensor(coord, key, key, key)
+    sensor.hass = hass
+    sensor.async_get_last_extra_data = AsyncMock(return_value=stored)
+    sensor.async_get_last_state = AsyncMock(return_value=None)
+    await sensor.async_added_to_hass()
+    return sensor
+
+
+@pytest.mark.parametrize(
+    ("key", "fields"),
+    [
+        ("consumption", ["consumption"]),
+        ("solar_production", ["production"]),
+        ("grid_import", ["grid_home", "grid_battery"]),
+        ("grid_export", ["solar_grid", "battery_grid"]),
+        ("battery_charge", ["charge"]),
+        ("battery_discharge", ["discharge"]),
+    ],
+)
+async def test_site_energy_history_revision(hass, coordinator_factory, key, fields):
+    """Count today's growth through a closed-day drop, reload and recovery."""
+    coord = coordinator_factory()
+    sensor = EnphaseSiteEnergySensor(coord, key, key, key)
+
+    def report(minute, closed, today):
+        return _site_daily_report(
+            coord,
+            sensor,
+            minute,
+            day=12,
+            start_date="2026-12-11",
+            **{field: [closed / len(fields), today / len(fields)] for field in fields},
+        )
+
+    assert report(0, 37725409, 31961) == 37757.37
+    assert report(5, 37711367, 31961) == 37757.37
+    assert report(10, 37711367, 32011) == 37757.42
+    assert sensor.native_value == 37757.42
+    stored = sensor.extra_restore_state_data
+    sensor = await _restore_energy_sensor(hass, coord, stored, key)
+    assert report(15, 37711367, 32014) == 37757.42
+    assert report(20, 37711367, 32021) == 37757.43
+    assert report(25, 37725409, 32021) == 37757.43
+    assert report(30, 37725409, 32071) == 37757.48
+    assert report(35, 37725409, 30000) == 37757.48
+    assert report(40, 37725409, 31000) == 37757.48
+    assert report(45, 37725409, 32071) == 37757.48
+
+
+def test_site_energy_correction_boundaries(coordinator_factory):
+    """Do not count recovered data, duplicate reports or fractional rounding."""
+    coord = coordinator_factory()
+    sensor = EnphaseSiteEnergySensor(coord, "consumption", "consumption", "Consumption")
+    assert (
+        _consumption_report(
+            coord,
+            sensor,
+            0,
+            [90000, 10000],
+            last_report_date="2026-12-11T08:55:00+00:00",
+        )
+        == 100
+    )
+
+    report = partial(_consumption_report, coord, sensor)
+
+    assert report(0, [80000, 10000], day=11) == 100
+    assert report(0, [80000, 10200], day=11) == 100
+    assert report(5, [80000, 10006], day=11) == 100.01
+    assert report(10, [80000, 10012], day=11) == 100.01
+    assert report(15, [80000, 10013], day=11, update_pending=True) == 100.01
+    assert report(20, [80000, None], day=11) == 100.01
+    assert report(0, [80000, 10020, 30], day=12) == 100.05
+    assert report(5, [90000, 10020, 30], day=12) == 100.05
+    assert report(0, [80000, 10020, 30, 30, 20], day=14) == 100.05
+    assert report(5, [80000, 10020, 30, 30, 120], day=14) == 100.15
+    assert (
+        report(10, [80000, 10020, 30, 30, 120], day=14, start_date="2026-12-08")
+        == 100.15
+    )
+    assert report(0, [80000, 10020, 30, 30, None, 200], day=15) == 100.15
+    # The restored prior day allows comparison to the last complete report.
+    assert report(5, [80000, 10020, 30, 30, 120, 250], day=15) == 100.4
+
+
+def test_daily_checkpoint_rejects_invalid_restore():
+    from custom_components.enphase_ev.site_energy_continuity import DailyCheckpoint
+
+    assert DailyCheckpoint.restore({}, 1) is None
+    assert (
+        DailyCheckpoint.restore(
+            dict(
+                start_date="2026-12-10",
+                fields=["consumption"],
+                days=2,
+                timestamp=100.0,
+                raw_wh=500,
+                peak_today_wh=100,
+                credited_today_wh=100,
+                published_wh=2000,
+            ),
+            1,
+        )
+        is None
+    )
+
+
+async def test_site_energy_revision_refresh_and_reset(coordinator_factory, monkeypatch):
+    """A poll must still expose new solar energy below the manager's guard."""
+    coord = coordinator_factory()
+    sensor = EnphaseSiteEnergySensor(
+        coord, "solar_production", "solar_production", "Production"
+    )
+    coord.client.hems_consumption_lifetime = AsyncMock(return_value=None)
+
+    async def refresh(minute, production):
+        monkeypatch.setattr(
+            energy_mod.dt_util,
+            "utcnow",
+            lambda: datetime(2026, 12, 12, 9, minute, tzinfo=timezone.utc),
+        )
+        coord.client.lifetime_energy = AsyncMock(
+            return_value=_site_daily_payload(
+                minute, 12, start_date="2026-12-11", production=production
+            )
+        )
+        await coord.energy._async_refresh_site_energy(force=True)
+        return sensor.native_value
+
+    assert await refresh(0, [100000, 1000]) == 101
+    assert await refresh(5, [80000, 1000]) == 101
+    assert await refresh(10, [80000, 1250]) == 101.25
+    assert coord.energy.site_energy["solar_production"].value_kwh == 101
+    assert await refresh(15, [80000, 250]) == 101.25
+    assert await refresh(20, [80000, 1250]) == 101.25
+    assert await refresh(25, [80000, 1500]) == 101.5
+    assert await refresh(30, [0, 1000]) == 101.5
+    assert await refresh(35, [0, 1000]) == 1
+    assert await refresh(40, [0, 1250]) == 1.25
+
+
+def _site_daily_payload(minute, day, **extra):
+    return {
+        "start_date": "2026-12-10",
+        "last_report_date": f"2026-12-{day}T09:{minute:02}:00+00:00",
+        **extra,
+    }
+
+
+def _site_daily_report(coord, sensor, minute, day, **extra):
+    payload = _site_daily_payload(minute, day, **extra)
+    coord.energy.site_energy, _ = coord.energy._aggregate_site_energy(payload)
+    return sensor.native_value
+
+
+def _consumption_report(coord, sensor, minute, values, day=11, **extra):
+    return _site_daily_report(coord, sensor, minute, day, consumption=values, **extra)
+
+
+@pytest.fixture
+def enphase_consumption_at_100_kwh(coordinator_factory):
+    coord = coordinator_factory()
+    sensor = EnphaseSiteEnergySensor(coord, "consumption", "consumption", "Consumption")
+    assert _consumption_report(coord, sensor, 0, [90000, 10000]) == 100
+    return partial(_consumption_report, coord, sensor), sensor
+
+
+@pytest.mark.parametrize(
+    "metadata",
+    [
+        {"update_pending": True},
+        {"interval_minutes": 15},
+        {"last_report_date": "2026-12-11T09:00:00+00:00"},
+    ],
+)
+def test_daily_credit_does_not_repeat_unverified_growth(
+    enphase_consumption_at_100_kwh, metadata
+):
+    report, _ = enphase_consumption_at_100_kwh
+    assert report(5, [90000, 11000], **metadata) == 101
+    assert report(10, [80000, 10000]) == 101
+    assert report(15, [80000, 11000]) == 101
+    assert report(20, [80000, 11200]) == 101.2
+
+
+def test_daily_credit_crosses_prior_total(enphase_consumption_at_100_kwh):
+    report, _ = enphase_consumption_at_100_kwh
+    assert report(5, [89900, 10000]) == 100
+    assert report(10, [89900, 10200]) == 100.2
+    assert report(15, [90000, 10200]) == 100.2
+
+
+@pytest.fixture
+def enphase_corrected_consumption(enphase_consumption_at_100_kwh):
+    report, sensor = enphase_consumption_at_100_kwh
+    assert report(5, [41000, 10000]) == 100
+    assert report(10, [41000, 11000]) == 101
+    return report, sensor
+
+
+@pytest.fixture
+def restore_enphase_consumption(hass, coordinator_factory):
+    async def restore(sensor):
+        coord = coordinator_factory()
+        restored = await _restore_energy_sensor(
+            hass, coord, sensor.extra_restore_state_data, "consumption"
+        )
+        return partial(_consumption_report, coord, restored)
+
+    return restore
+
+
+async def test_daily_credit_uses_raw_reset_baseline(
+    restore_enphase_consumption, enphase_corrected_consumption
+):
+    _, sensor = enphase_corrected_consumption
+    report = await restore_enphase_consumption(sensor)
+    assert report(15, [39500, 11000]) == 101
+    assert report(20, [39500, 11100]) == 101.1
+
+
+def test_unverified_credit_spans_midnight(enphase_consumption_at_100_kwh):
+    report, _ = enphase_consumption_at_100_kwh
+    assert report(5, [80000, 10000]) == 100
+    assert report(0, [90000, 10000, 1000], day=12, update_pending=True) == 101
+    assert report(5, [90000, 10000, 1100], day=12) == 101.1
+
+
+async def test_pending_reset_keeps_last_confirmed_baseline(
+    restore_enphase_consumption, enphase_consumption_at_100_kwh
+):
+    report, sensor = enphase_consumption_at_100_kwh
+    assert report(5, [0, 1000]) == 100
+    report = await restore_enphase_consumption(sensor)
+    assert report(10, [0, 1000]) == 1
+
+
+def test_usage_during_closed_day_revision(enphase_consumption_at_100_kwh):
+    report, _ = enphase_consumption_at_100_kwh
+    assert report(5, [80000, 10200]) == 100
+    assert report(10, [80000, 10300]) == 100.1
+    assert report(15, [90000, 10300]) == 100.3
+
+
+def test_reallocated_days_do_not_raise_total(enphase_consumption_at_100_kwh):
+    report, _ = enphase_consumption_at_100_kwh
+    assert report(5, [89000, 11000]) == 100
+    assert report(10, [90000, 10000]) == 100
+    assert report(15, [90000, 10100]) == 100.1
+
+
+def test_legacy_restore_does_not_recount_today(coordinator_factory):
+    coord = coordinator_factory()
+    sensor = EnphaseSiteEnergySensor(coord, "consumption", "consumption", "Consumption")
+    sensor._restored_value = 100
+    assert _consumption_report(coord, sensor, 0, [90000, 9000]) == 100
+    assert _consumption_report(coord, sensor, 5, [90000, 9500]) == 100
+    assert _consumption_report(coord, sensor, 10, [90000, 10000]) == 100
+    assert _consumption_report(coord, sensor, 15, [90000, 10100]) == 100.1
+
+
+async def test_unverified_increase_retains_reset_reference(
+    enphase_consumption_at_100_kwh, restore_enphase_consumption
+):
+    report, sensor = enphase_consumption_at_100_kwh
+    assert report(5, [210000, 10000], interval_minutes=15) == 220
+    report = await restore_enphase_consumption(sensor)
+    assert report(10, [80000, 10000]) == 90
+
+
+def test_redistribution_over_midnight(enphase_consumption_at_100_kwh):
+    report, _ = enphase_consumption_at_100_kwh
+    assert report(0, [90000, 9800, 200], day=12) == 100
+    assert report(5, [90000, 9800, 300], day=12) == 100.1
+
+
+@pytest.mark.parametrize(
+    ("closed_wh", "second_buckets_wh", "expected_second_kwh", "third_buckets_wh"),
+    [
+        (89000, [89800, 10200], 100, [89800, 10300]),
+        (80000, [80000, 10200], 100, [80000, 10300]),
+        (89000, [89000, 10300], 100.1, [90000, 10100]),
+    ],
+    ids=["history-recovery-only", "unchanged-report", "temporary-redistribution"],
+)
+def test_ambiguous_daily_increase(
+    enphase_consumption_at_100_kwh,
+    closed_wh,
+    second_buckets_wh,
+    expected_second_kwh,
+    third_buckets_wh,
+):
+    report, _ = enphase_consumption_at_100_kwh
+    assert report(5, [closed_wh, 10200]) == 100
+    assert report(10, second_buckets_wh) == expected_second_kwh
+    assert report(15, third_buckets_wh) == 100.1
+
+
+def test_midnight_correction_credits_only_subsequent_growth(
+    enphase_consumption_at_100_kwh,
+):
+    report, _ = enphase_consumption_at_100_kwh
+    assert report(0, [80000, 10200, 50], day=12) == 100
+    assert report(5, [80000, 10200, 150], day=12) == 100.1
+    assert report(10, [90000, 10200, 150], day=12) == 100.35
+
+
+@pytest.mark.parametrize(
+    ("day", "history", "partial_history", "recovered"),
+    [
+        (13, [90000, 10000, 0], [90000, 10000, 0], [90000, 10000, 0]),
+        (12, [90000, 10000], [90000, None], [90000, 10000]),
+        (12, [90000, 10000], [89000, 11000], [89000, 11000]),
+    ],
+    ids=["multi-day-gap", "missing-yesterday", "closed-day-redistribution"],
+)
+def test_reserved_energy_survives_gap(
+    enphase_consumption_at_100_kwh, day, history, partial_history, recovered
+):
+    report, _ = enphase_consumption_at_100_kwh
+    assert report(0, [*history, 1000], day=day, update_pending=True) == 101
+    assert report(5, [*partial_history, 0], day=day) == 101
+    assert report(10, [*recovered, 1000], day=day) == 101
+    assert report(15, [*recovered, 1100], day=day) == 101.1
+
+
+@pytest.mark.parametrize(("restart", "expected"), [(False, 49.5), (True, 101)])
+async def test_site_energy_existing_reset_thresholds(
+    restore_enphase_consumption, enphase_corrected_consumption, restart, expected
+):
+    """Manager confirmation and offline reset inference retain distinct references."""
+    report, sensor = enphase_corrected_consumption
+    if restart:
+        report = await restore_enphase_consumption(sensor)
+    # 49.5 is below half the manager's accepted 100 but above half the
+    # 52 raw reading saved on disk. Neither path should use the adjusted 101.
+    assert report(15, [38500, 11000]) == 101
+    assert report(20, [38500, 11000]) == expected
+
+
+def test_midnight_does_not_recount_partial_recovery(enphase_consumption_at_100_kwh):
+    report, _ = enphase_consumption_at_100_kwh
+    assert report(5, [90000, 9000]) == 100
+    assert report(0, [90000, 9800, 200], day=12) == 100
+    assert report(5, [90000, 10000, 0], day=12) == 100
+    assert report(10, [90000, 10000, 100], day=12) == 100.1
+
+
+def test_partial_recovery_after_midnight(enphase_consumption_at_100_kwh):
+    report, _ = enphase_consumption_at_100_kwh
+    assert report(5, [90000, 9000]) == 100
+    assert report(0, [90000, 9000, 0], day=12) == 100
+    assert report(5, [90000, 9800, 200], day=12) == 100
+    assert report(0, [90000, 9800, 200, 100], day=13) == 100.1
+
+
+def test_unconfirmed_reservation_crosses_midnight(enphase_consumption_at_100_kwh):
+    report, _ = enphase_consumption_at_100_kwh
+    assert report(5, [90000, 11000], update_pending=True) == 101
+    assert report(10, [90000, 10000]) == 101
+    assert report(0, [90000, 10000, 1000], day=12) == 101
+    assert report(5, [90000, 10000, 1200], day=12) == 101.2
+
+
+def test_missing_day_does_not_erase_peak(enphase_consumption_at_100_kwh):
+    report, _ = enphase_consumption_at_100_kwh
+    assert report(0, [90000, None, 0], day=12) == 100
+    assert report(5, [90000, 9800, 200], day=12) == 100
+    assert report(10, [90000, 9800, 300], day=12) == 100.1
