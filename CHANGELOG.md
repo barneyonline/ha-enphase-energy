@@ -18,6 +18,7 @@ All notable changes to this project will be documented in this file.
 
 ### 🐛 Bug fixes
 
+- Keep Current Import Rate and Current Export Rate on the scheduled price through the last minute of PG&E EV2-A periods, including 23:59. Shorter periods take priority over all-day rates, which take priority over untimed fallbacks. (#1052)
 - Keep Grid Profile retry deadlines across Home Assistant restarts after Enphase server errors or rate limits. During a server outage the integration can still show the Settings label once it verifies the gateway.
 - Report read-only AI Optimisation battery switches as available in diagnostics when Enphase supplies their effective state.
 - Retry failed Grid Mode reads after the cooldown even when MQTT supplies the relay state, so Cloud Service Status can recover without a restart.
