@@ -611,6 +611,9 @@ class LivePowerSwitch(CoordinatorEntity, SwitchEntity):  # type: ignore[misc]
                 "system_profile": registry.async_get_entity_id(
                     "sensor", DOMAIN, f"{site_prefix}_system_profile_status"
                 ),
+                "system_profile_select": registry.async_get_entity_id(
+                    "select", DOMAIN, f"{site_prefix}_system_profile"
+                ),
                 "charger_plugs": [
                     entity_id
                     for serial in self._coord.iter_serials()
@@ -657,7 +660,13 @@ class LivePowerSwitch(CoordinatorEntity, SwitchEntity):  # type: ignore[misc]
             and self.registry_entry is not None
             and registered.config_entry_id == self.registry_entry.config_entry_id
             and registered.translation_key
-            in {"grid_mode", "system_profile_status", "plugged_in", "power"}
+            in {
+                "grid_mode",
+                "system_profile_status",
+                "system_profile",
+                "plugged_in",
+                "power",
+            }
         ):
             self.async_write_ha_state()
 

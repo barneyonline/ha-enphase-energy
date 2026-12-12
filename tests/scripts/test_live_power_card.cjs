@@ -40,6 +40,11 @@ class TestElement {
     this[name] = handler;
   }
 
+  replaceChildren(...nodes) {
+    this.children = [];
+    this.append(...nodes);
+  }
+
   append(...nodes) {
     for (const node of nodes) node.parent = this;
     this.children.push(...nodes);
@@ -386,7 +391,7 @@ test("charger power updates independently of the shared site frame", async () =>
   assert.equal(chargerRow.querySelector(".name").textContent, "IQ EV Charger Power");
   const power = chargerRow.querySelector(".power");
   assert.equal(power.querySelector(".value").textContent, "7.1");
-  assert.equal(power.title, "7080.29");
+  assert.equal(power.title, "7,080 W");
 
   const nextStamp = "2026-12-04T00:00:20Z";
   const mixed = {
@@ -398,7 +403,11 @@ test("charger power updates independently of the shared site frame", async () =>
   assert.deepEqual(displayedValues(card), ["10", "20", "-30", "-40", "50"]);
   assert.equal(card.sampleTime.dateTime, stamp);
   assert.equal(card.mode.querySelector(".current").textContent, "On Grid");
-  assert.equal(power.title, "7057.18");
+  assert.equal(power.title, "7,057 W");
+  card.hass = { ...hass, states: { ...mixed, [charger]: chargePower("12.7", nextStamp) } };
+  assert.equal(power.querySelector(".value").textContent, "13");
+  assert.equal(power.title, "13 W");
+  assert.equal(power.querySelector(".unit").textContent, " W");
   assert.ok(card.chargers.children[0] === chargerRow);
   card.hass = { ...hass, states: { ...mixed, [charger]: chargePower("unavailable", nextStamp) } };
   assert.equal(card.chargers.children.length, 0);
@@ -526,7 +535,11 @@ test("all locale catalogs mirror the card messages and preserve interpolation", 
   const placeholders = (value) => value.match(/\{\w+\}/g) ?? [];
   for (const file of readdirSync(translationPath)) {
     const language = path.basename(file, ".json");
-    const localized = catalogFor(language).common;
+    const { common: localized, entity } = catalogFor(language);
+    assert.ok(entity.sensor.system_profile_status.state_attributes.effective_profile.name.trim());
+    for (const status of ["pending", "failed", "unconfirmed"]) {
+      assert.ok(entity.select.system_profile.state_attributes.control_update_status.state[status].trim());
+    }
     assert.deepEqual(Object.keys(localized), Object.keys(english), language);
     for (const [key, message] of Object.entries(english)) {
       assert.ok(localized[key].trim(), `${language}: ${key}`);
@@ -549,13 +562,14 @@ test("each active source keeps its own route to the loads across live frames", a
     [[1000, 0, -1500, 500], ["solar", "battery"], "grid", "parallel"],
     [[5000, 3200, 0, -1800], ["solar"], "home battery", "direct"],
     [[4000, 3200, -800, 0], ["solar"], "home grid", "direct"],
-    [[3600, 3200, 1400, -1800], ["solar", "grid"], "home battery", "shared"],
+    [[3600, 3200, 1400, -1800], ["solar", "grid"], "home battery", "parallel"],
     [[6200, 3200, -1200, -1800], ["solar"], "home grid battery", "direct"],
     [[0, 3200, 0, 3200], ["battery"], "home", "direct"],
     [[0, 3200, 3200, "unavailable"], ["grid"], "home", "direct"],
     [[800, 0, 0, 0], [], "", "idle"],
     [[0, 0, -900, 900], ["battery"], "grid", "direct"],
-    [[2100, 2200, -1100, 1200], ["solar", "battery"], "home grid", "shared"],
+    [[500, 3800, -100, 3400], ["solar", "battery"], "home grid", "parallel"],
+    [[2100, 2200, -1100, 1200], ["solar", "battery"], "home grid", "parallel"],
     [[0, 0, 2400, -2400], ["grid"], "battery", "direct"],
     [[0, 0, 0, 0], [], "", "idle"],
   ];
@@ -564,12 +578,190 @@ test("each active source keeps its own route to the loads across live frames", a
     await render(card, makeHass(states));
     const active = Object.keys(card.routes).filter((key) => !card.routes[key].hidden);
     assert.deepEqual(active, sources);
-    const shared = mode === "shared";
-    assert.equal(card.junction.dataset.loads, shared ? "junction" : loads);
-    assert.equal(card.shared.hidden, !shared);
-    assert.equal(card.shared.dataset.loads, shared ? loads : "");
+    assert.equal(card.junction.dataset.loads, loads);
     assert.equal(card.junction.dataset.parallel, String(mode === "parallel"));
   }
+});
+
+test("small flows use whole watts without losing direction or sub-watt activity", async () => {
+  const card = createCard();
+  card.setConfig({ entity: "switch.site" });
+  const live = liveSiteWatts([49.4, 50, -0.0126, 0.3, 76]);
+  live["sensor.site_grid_w"].attributes.unit_of_measurement = "kW";
+  await render(card, makeHass(live, { language: "de" }));
+  assert.equal(card.readings.battery_w.title, "<1 W");
+  assert.equal(card.readings.grid_w.title, "13 W");
+  assert.deepEqual(displayedValues(card), ["49", "0,1", "13", "<1", "76"]);
+  assert.equal(card.readings.grid_w.querySelector(".unit").textContent, " W");
+  assert.equal(card.readings.home_w.querySelector(".unit").textContent, " kW");
+  assert.equal(card.junction.dataset.loads, "home grid");
+  assert.equal(card.routes.battery.hidden, false);
+});
+
+function deferredService() {
+  let resolve, reject;
+  const promise = new Promise((done, fail) => {
+    resolve = done;
+    reject = fail;
+  });
+  const calls = [];
+  return {
+    calls, resolve, reject,
+    callService(domain, service, data) {
+      calls.push([domain, service, { ...data }]);
+      return promise;
+    },
+  };
+}
+
+function profileFixture() {
+  const card = createCard();
+  card.setConfig({ entity: "switch.site" });
+  const states = liveSiteWatts([500, 3800, -100, 3400, 81]);
+  states["switch.site"].attributes.context_entities = {
+    system_profile_select: "select.renamed",
+    system_profile: "sensor.confirmed",
+  };
+  states["sensor.confirmed"] = reading("site", "confirmed", "Savings", "polling");
+  states["select.renamed"] = {
+    entity_id: "select.renamed", state: "Savings",
+    attributes: { options: ["Savings", "Self-Consumption"], control_update_status: "idle" },
+  };
+  const service = deferredService();
+  return { card, states, service, hass: makeHass(states, service) };
+}
+
+test("profile selection follows site options and pending status across mixed meter frames", async () => {
+  const { card, states, service, hass } = profileFixture();
+  await render(card, hass);
+  const select = card.profileSelect;
+  const status = card.profile.querySelector(".request");
+  const control = states["select.renamed"];
+  assert.equal(select.hidden, false);
+  assert.equal(select.value, "Savings");
+  assert.deepEqual(select.children.map((item) => item.textContent), control.attributes.options);
+  const first = select.children[0];
+  await select.change();
+  select.value = "invalid";
+  await select.change();
+  select.value = "Self-Consumption";
+  const request = select.change();
+  assert.equal(select.disabled, true);
+  assert.equal(status.textContent, "Pending");
+  assert.equal(card.profile.querySelector(".effective").textContent, "Effective Profile · Savings");
+  await select.change();
+  assert.deepEqual(service.calls, [["select", "select_option", {
+    entity_id: "select.renamed", option: "Self-Consumption",
+  }]]);
+  states["sensor.site_home_w"].attributes.live_status_received_at_utc = "later";
+  control.state = "Self-Consumption";
+  control.attributes.control_update_status = "pending";
+  card.hass = hass;
+  service.resolve();
+  await request;
+  assert.equal(select.children[0], first);
+  assert.equal(select.disabled, true);
+  assert.equal(card.profile.querySelector(".value").textContent, "Self-Consumption");
+  control.state = "Savings";
+  control.attributes.control_update_status = "unconfirmed";
+  card.hass = hass;
+  assert.equal(status.textContent, "Unconfirmed");
+  assert.equal(card.profile.querySelector(".effective").textContent, "");
+  assert.equal(select.value, "Savings");
+  assert.equal(select.disabled, false);
+  control.attributes.control_update_status = "confirmed";
+  card.hass = hass;
+  assert.equal(status.textContent, "");
+});
+
+test("the profile menu also works with Live Power off and no profile sensor", async () => {
+  const { card, states, hass } = profileFixture();
+  states["switch.site"].state = "off";
+  delete states["sensor.confirmed"];
+  const control = states["select.renamed"];
+  hass.callService = async (_domain, _service, data) => {
+    control.state = data.option;
+    control.attributes.control_update_status = "confirmed";
+  };
+  await render(card, hass);
+  assert.equal(card.profileSelect.disabled, false);
+  card.profileSelect.value = "Self-Consumption";
+  await card.profileSelect.change();
+  assert.equal(card.profile.querySelector(".value").textContent, "Self-Consumption");
+  control.attributes.options = ["Self-Consumption", "Backup"];
+  card.hass = hass;
+  assert.equal(card.profileSelect.children[1].value, "Backup");
+});
+
+test("an available profile menu accepts a first selection when the current state is unknown", async () => {
+  const { card, states, service, hass } = profileFixture();
+  delete states["sensor.confirmed"];
+  states["select.renamed"].state = "unknown";
+  await render(card, hass);
+  assert.equal(card.profile.hidden, false);
+  assert.equal(card.profileSelect.disabled, false);
+  assert.equal(card.profileSelect.value, "");
+  assert.equal(card.profile.querySelector(".value").textContent, "—");
+  card.profileSelect.value = "Savings";
+  const request = card.profileSelect.change();
+  assert.deepEqual(service.calls, [["select", "select_option", {
+    entity_id: "select.renamed", option: "Savings",
+  }]]);
+  service.resolve();
+  await request;
+});
+
+test("profile errors restore the current option and read-only sites keep their sensor", async () => {
+  const { card, states, hass } = profileFixture();
+  hass.callService = async () => { throw Error("Rejected"); };
+  await render(card, hass);
+  const select = card.profileSelect;
+  select.value = "Self-Consumption";
+  await select.change();
+  assert.equal(card.profile.querySelector(".request").textContent, "Failed");
+  assert.equal(select.value, "Savings");
+  assert.equal(select.disabled, false);
+  card.hass = { ...hass, connection: { connected: false } };
+  assert.equal(select.disabled, true);
+  states["select.renamed"].state = "unavailable";
+  card.hass = hass;
+  assert.equal(select.hidden, true);
+  assert.equal(card.profile.querySelector(".value").textContent, "Savings");
+  assert.equal(card.profile.querySelector(".request").textContent, "");
+});
+
+test("a rejected profile selection keeps another client's pending change locked", async () => {
+  const { card, states, service, hass } = profileFixture();
+  await render(card, hass);
+  card.profileSelect.value = "Self-Consumption";
+  const request = card.profileSelect.change();
+  const control = states["select.renamed"];
+  states["select.renamed"] = {
+    ...control, attributes: { ...control.attributes, control_update_status: "pending" },
+  };
+  card.hass = hass;
+  service.reject(Error("Already pending"));
+  await request;
+  assert.equal(card.profileSelect.disabled, true);
+  assert.equal(card.profile.querySelector(".request").textContent, "Pending");
+  assert.equal(card.profileSelect.value, "Savings");
+  states["select.renamed"] = control;
+  card.hass = hass;
+  assert.equal(card.profileSelect.disabled, false);
+  assert.equal(card.profile.querySelector(".request").textContent, "");
+});
+
+test("late profile errors cannot affect a newly selected site", async () => {
+  const { card, states, service, hass } = profileFixture();
+  Object.assign(states, siteStates("other", [1, 2, 3, 4, 5]));
+  await render(card, hass);
+  card.profileSelect.value = "Self-Consumption";
+  const request = card.profileSelect.change();
+  card.setConfig({ entity: "switch.other" });
+  service.reject(Error("Rejected"));
+  await request;
+  assert.equal(card.profile.hidden, true);
+  assert.equal(card.failedProfileState, undefined);
 });
 
 test("localized power magnitudes, profile and PowerMatch follow the displayed frame", async () => {

@@ -10,6 +10,8 @@ All notable changes to this project will be documented in this file.
 
 ### 🔧 Improvements
 
+- Change the system profile directly from the Live Power card and see when a change is pending, failed or unconfirmed.
+- Show whole watts on the Live Power card and keep each source’s colour through to the destination arrows when power flows to multiple places.
 - Support Live Power and scheduled MQTT readings on IQ Gateway sites without batteries, including solar-only sites. The dashboard card follows the available meters.
 - Reuse eligible site-only MQTT connections between scheduled readings. Show the gateway battery mode and generator relay status on the existing Battery Mode and Grid Mode sensors when Enphase reports them.
 

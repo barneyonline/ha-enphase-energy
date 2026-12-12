@@ -128,6 +128,20 @@ const CARD_CONTENT = `
     .summary .label { display: block; font-size: 12px; color: var(--muted); text-transform: uppercase; }
     .summary .value { font-size: 16px; font-weight: 500; }
     .battery_charge_pct ha-icon { color: var(--battery); }
+    .profile { position: relative; }
+    .profile:has(select:not([hidden])) { min-height: 44px; }
+    .profile:has(select:enabled):hover { background: var(--secondary-background-color); }
+    .profile:has(select:focus-visible) { outline: 2px solid var(--primary-color); outline-offset: 3px; }
+    .profile select {
+      position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0;
+      cursor: pointer; font: inherit; font-size: 16px;
+    }
+    .profile select:disabled { cursor: default; }
+    .profile .chevron { margin-inline-start: auto; --mdc-icon-size: 20px; }
+    .profile .effective, .profile .request { display: block; color: var(--muted); font-size: 12px; }
+    .profile .request[data-status="failed"], .profile .request[data-status="unconfirmed"] {
+      color: var(--error-color);
+    }
     .profile .value { color: color-mix(in srgb, var(--solar) 73%, var(--primary-text-color)); }
     .flow {
       --size: clamp(43px, 14cqi, 56px);
@@ -168,31 +182,8 @@ const CARD_CONTENT = `
     }
     [data-parallel="true"] .solar { --y: calc(var(--axis) - 9px); }
     [data-parallel="true"] .battery { --y: calc(var(--axis) + 9px); }
-    [data-parallel="true"][data-loads="battery"] .grid { --x: calc(50% - 5px); }
-    [data-parallel="true"][data-loads="battery"] .solar { --x: calc(50% + 5px); }
-    /* Multiple sources and multiple loads share one metered junction.
-       Neutral outgoing lines avoid implying a measured source-to-load split. */
-    .shared { color: var(--muted); }
-    .shared::after {
-      content: ""; position: absolute; left: var(--x); top: calc(var(--y) + 1px);
-      width: 10px; height: 10px; border-radius: 50%; background: currentColor;
-      transform: translate(-50%, -50%);
-    }
-    /* Mark the incoming legs even when the user has disabled motion. */
-    [data-loads="junction"] .solar .north::after,
-    [data-loads="junction"] .battery .south::after,
-    [data-loads="junction"] .grid .west::after {
-      content: ""; position: absolute; border: 5px solid transparent;
-    }
-    [data-loads="junction"] .solar .north::after {
-      left: -6px; bottom: 8px; border-top-color: currentColor; border-bottom: 0;
-    }
-    [data-loads="junction"] .battery .south::after {
-      left: -6px; top: 8px; border-bottom-color: currentColor; border-top: 0;
-    }
-    [data-loads="junction"] .grid .west::after {
-      top: -6px; left: 8px; border-right-color: currentColor; border-left: 0;
-    }
+    [data-parallel="true"][data-loads~="battery"] .grid { --x: calc(50% - 5px); }
+    [data-parallel="true"][data-loads~="battery"] .solar { --x: calc(50% + 5px); }
     .path { display: none; position: absolute; }
     .path ha-icon { position: absolute; display: grid; place-items: center; --mdc-icon-size: 23px; }
     .solar .north, .grid .west, .battery .south,
@@ -225,19 +216,11 @@ const CARD_CONTENT = `
     .to-home { --to-x: calc(100% - var(--gap)); --to-y: calc(var(--y) + 1px); }
     .to-grid { --to-x: var(--gap); --to-y: calc(var(--y) + 1px); }
     .to-battery { --to-x: var(--x); --to-y: calc(100% - 5px); }
-    [data-loads="junction"] .route:not(.shared) .to-home { --to-x: var(--x); }
     @media (prefers-reduced-motion: no-preference) {
       .dot { animation: vertical-flow 2.4s linear infinite; }
       .grid .dot { animation-name: grid-flow; }
-      .shared .dot { animation-name: from-junction; }
-      [data-loads="junction"] .route:not(.shared) .to-home,
       [data-loads~="home"] .to-home, [data-loads~="grid"] .to-grid,
       [data-loads~="battery"] .to-battery { visibility: visible; }
-    }
-    @keyframes from-junction {
-      0%, 50% { left: var(--x); top: calc(var(--y) + 1px); opacity: 0; }
-      56%, 90% { opacity: 1; }
-      100% { left: var(--to-x); top: var(--to-y); opacity: 0; }
     }
     @keyframes grid-flow {
       0% { left: var(--gap); top: calc(var(--y) + 1px); opacity: 0; }
@@ -286,6 +269,13 @@ const CARD_CONTENT = `
       .summary .value, .match strong, .charger .name { font-size: 14px; }
       .pair ha-icon { --mdc-icon-size: 23px; }
     }
+    @container (max-width: 380px) {
+      .summary .battery_charge_pct { flex: .55; }
+    }
+    @container (max-width: 310px) {
+      .summary { display: grid; gap: 8px; }
+      .summary > div + div:not([hidden]) { border: none; padding: 0; }
+    }
     @container (max-width: 265px) {
       header { flex-wrap: wrap; }
       button { max-width: 100%; }
@@ -325,13 +315,20 @@ const CARD_CONTENT = `
         ${icon("battery-outline")}<div><span class="label"></span><strong class="value">—</strong></div>
       </div>
       <div class="profile" hidden>
-        ${icon("cog")}<div><span class="label"></span><strong class="value"></strong></div>
+        ${icon("cog")}<div>
+          <span class="label" id="profile-label"></span>
+          <strong class="value"></strong>
+          <span class="effective" id="profile-effective"></span>
+          <span class="request" id="profile-status" role="status"></span>
+        </div>
+        ${icon("chevron-down", "chevron")}
+        <select aria-labelledby="profile-label" aria-describedby="profile-effective profile-status" hidden disabled></select>
       </div>
     </div>
     <div class="flow" hidden>
       ${makeReading("solar_w")}${makeReading("grid_w")}${makeReading("home_w")}${makeReading("battery_w")}
       <div class="junction" aria-hidden="true">
-        ${makeRoute("solar")}${makeRoute("grid")}${makeRoute("battery")}${makeRoute("shared")}
+        ${makeRoute("solar")}${makeRoute("grid")}${makeRoute("battery")}
       </div>
     </div>
     <div class="match pair" hidden>
@@ -381,12 +378,13 @@ class EnphaseLivePowerCard extends HTMLElement {
     this.mode = root.querySelector(".mode");
     this.summary = root.querySelector(".summary");
     this.profile = root.querySelector(".profile");
+    this.profileSelect = this.profile.querySelector("select");
+    this.profileSelect.addEventListener("change", () => this.changeProfile());
     this.powerMatchRow = root.querySelector(".match");
     this.button = root.querySelector("button");
     this.feedback = root.querySelector(".feedback");
     this.flow = root.querySelector(".flow");
     this.junction = root.querySelector(".junction");
-    this.shared = root.querySelector(".route.shared");
     this.routes = {
       solar: root.querySelector(".route.solar"),
       grid: root.querySelector(".route.grid"),
@@ -424,7 +422,7 @@ class EnphaseLivePowerCard extends HTMLElement {
     const language = hass.language ?? hass.locale?.language;
     if (language !== this.translationLanguage || !this.kilowattFormatter) {
       this.kilowattFormatter = new Intl.NumberFormat(language, { minimumFractionDigits: 1, maximumFractionDigits: 1 });
-      this.decimalFormatter = new Intl.NumberFormat(language);
+      this.integerFormatter = new Intl.NumberFormat(language, { maximumFractionDigits: 0 });
       this.translationLanguage = language;
       this.commonLocalize = undefined;
       this.entityLocalize = undefined;
@@ -458,11 +456,22 @@ class EnphaseLivePowerCard extends HTMLElement {
   }
 
   entityName(platform, entity) {
-    const path = entityNameKey(platform, entity);
+    return this.entityText(entityNameKey(platform, entity));
+  }
+
+  entityText(path) {
     return this.entityLocalize?.(path) || this.homeAssistant.localize(path);
   }
 
+  resetProfile(entityId) {
+    this.profileEntity = entityId;
+    this.profileRequest = undefined;
+    this.failedProfileState = undefined;
+  }
+
   clearReadings() {
+    this.resetProfile();
+    this.profileSelect.disabled = true;
     this.displaySource = undefined;
     this.mode.hidden = this.profile.hidden = this.powerMatchRow.hidden = true;
     this.renderPaths({});
@@ -537,7 +546,6 @@ class EnphaseLivePowerCard extends HTMLElement {
       .filter((key) => entitiesByKey[key])
       .map((key) => [key, hass.states[entitiesByKey[key]]]));
     for (const key of READING_KEYS) this.readings[key].hidden = !entitiesByKey[key];
-    this.summary.hidden = !entitiesByKey.battery_charge_pct && !state.attributes.context_entities?.system_profile;
     const readings = Object.values(states);
     const stamp = states.solar_w?.attributes[FRAME_TIMESTAMP];
     const synchronized = source === "polling"
@@ -554,6 +562,9 @@ class EnphaseLivePowerCard extends HTMLElement {
       this.renderSiteReadings(hass, states, frameStamp);
       this.renderContext(hass, entities, states.battery_charge_pct, frameStamp);
     }
+    // Profile controls update independently of the synchronized power meters.
+    this.renderProfile(hass, entities, unavailable);
+    this.summary.hidden = !entitiesByKey.battery_charge_pct && this.profile.hidden;
     this.renderChargers(hass, entities);
   }
 
@@ -600,23 +611,24 @@ class EnphaseLivePowerCard extends HTMLElement {
     const supported = ["W", "kW"].includes(unit) && Number.isFinite(kw);
     // Keep small nonzero flows visible instead of rounding them to an idle 0.0 kW.
     const showWatts = kw !== 0 && Math.abs(kw) < 0.05;
+    const watts = Math.abs(unit === "W" ? value : kw * 1000);
     const formatted = showWatts
-      ? this.decimalFormatter.format(Math.abs(kw) * 1000)
+      ? (watts < 1 ? `<${this.integerFormatter.format(1)}` : this.integerFormatter.format(watts))
       : this.kilowattFormatter.format(Math.abs(kw));
     setText(node.querySelector(".value"), supported ? formatted : raw ?? "—");
     setText(node.querySelector(".unit"), supported ? (showWatts ? " W" : " kW") : "");
-    node.title = raw ?? "";
+    // Home Assistant may retain fractional watts in the original state label.
+    if (supported && showWatts) node.title = `${formatted} W`;
+    else if (supported && unit === "W") node.title = `${this.integerFormatter.format(value)} W`;
+    else node.title = raw ?? "";
     return Number.isFinite(value) ? value : NaN;
   }
 
   renderPaths(flows) {
     const loads = ["home", "grid", "battery"].filter((key) => flows[`${key}_w`] === "load");
     const multiple = Object.values(flows).filter((role) => role === "supply").length > 1;
-    const shared = multiple && loads.length > 1;
-    this.junction.dataset.parallel = String(multiple && !shared);
-    this.junction.dataset.loads = shared ? "junction" : loads.join(" ");
-    this.shared.hidden = !shared;
-    this.shared.dataset.loads = shared ? loads.join(" ") : "";
+    this.junction.dataset.parallel = String(multiple);
+    this.junction.dataset.loads = loads.join(" ");
     for (const [key, route] of Object.entries(this.routes)) {
       route.hidden = flows[`${key}_w`] !== "supply" || !loads.length;
     }
@@ -627,8 +639,77 @@ class EnphaseLivePowerCard extends HTMLElement {
     setText(this.status, this.text(status, values));
   }
 
+  renderProfile(hass, entities, unavailable) {
+    const select = this.profileSelect;
+    const id = entities.system_profile_select;
+    // A writable select can offer options before a current profile is known.
+    const state = id?.startsWith("select.") ? hass.states[id] : undefined;
+    const control = state?.state !== "unavailable" && state?.attributes.options?.length
+      ? state : undefined;
+    const effective = contextState(hass, entities.system_profile);
+    const knownSelection = control?.state === "unknown" ? undefined : control;
+    if (this.profileEntity !== control?.entity_id) this.resetProfile(control?.entity_id);
+    const options = control?.attributes.options ?? [];
+    let status = control?.attributes.control_update_status;
+    if (this.profileRequest) status = "pending";
+    else if (status !== "pending" && control && this.failedProfileState === control) status = "failed";
+    select.hidden = !options.length;
+    select.disabled = select.hidden || unavailable || status === "pending" ||
+      hass.connection?.connected === false;
+    this.profile.querySelector(".chevron").hidden = select.disabled;
+    this.profile.hidden = !control && !effective;
+    if (this.profile.hidden) return;
+    const profile = knownSelection ?? effective;
+    const selected = this.profileRequest?.option ?? (profile ? hass.formatEntityState(profile) : "—");
+    setText(this.profile.querySelector(".value"), selected);
+    const active = effective && hass.formatEntityState(effective);
+    const activeKey = `component.${DOMAIN}.entity.sensor.system_profile_status.state_attributes.effective_profile.name`;
+    const activeLabel = this.entityText(activeKey);
+    setText(this.profile.querySelector(".effective"), active && active !== selected && activeLabel
+      ? `${activeLabel} · ${active}` : "");
+    const message = this.profile.querySelector(".request");
+    message.dataset.status = status ?? "";
+    const key = `component.${DOMAIN}.entity.select.system_profile.state_attributes.control_update_status.state.${status}`;
+    setText(message, ["pending", "failed", "unconfirmed"].includes(status)
+      ? this.entityText(key) : "");
+
+    // Leave the native menu intact during frequent meter updates.
+    if (select.children.length !== options.length ||
+        options.some((option, i) => select.children[i].value !== option)) {
+      select.replaceChildren(...options.map((option) => {
+        const item = document.createElement("option");
+        item.value = item.textContent = option;
+        return item;
+      }));
+    }
+    const value = this.profileRequest?.option ?? knownSelection?.state ?? "";
+    if (control && select.value !== value) select.value = value;
+  }
+
+  async changeProfile() {
+    const hass = this.homeAssistant;
+    const entity = this.profileEntity;
+    const control = hass.states[entity];
+    const option = this.profileSelect.value;
+    if (this.profileSelect.disabled || !control?.attributes.options?.includes(option) ||
+        option === control.state) return;
+    const request = { option };
+    this.profileRequest = request;
+    this.failedProfileState = undefined;
+    this.render();
+    try {
+      await hass.callService("select", "select_option", { entity_id: entity, option });
+    } catch {
+      if (this.profileRequest === request) this.failedProfileState = this.homeAssistant.states[entity];
+    } finally {
+      if (this.profileRequest === request) {
+        this.profileRequest = undefined;
+        this.render();
+      }
+    }
+  }
+
   renderContext(hass, entities, batteryCharge, stamp) {
-    const profile = contextState(hass, entities.system_profile);
     const grid = contextState(hass, entities.grid_mode);
     this.mode.hidden = !grid;
     if (grid) {
@@ -642,8 +723,6 @@ class EnphaseLivePowerCard extends HTMLElement {
       setText(this.mode.querySelector(".reserve-grid"), label);
       setText(this.mode.querySelector(".current"), pending ? "—" : label);
     }
-    this.profile.hidden = !profile;
-    if (profile) setText(this.profile.querySelector(".value"), hass.formatEntityState(profile));
 
     const powerMatch = stamp && batteryCharge?.attributes.power_match;
     // An optional PowerMatch message can drop out of an otherwise complete frame.
@@ -659,10 +738,10 @@ class EnphaseLivePowerCard extends HTMLElement {
       setText(this.powerMatchRow.querySelector(".counts .label"), this.text("battery_microinverters"));
       const count = this.powerMatchRow.querySelector(".counts strong");
       if (powerMatch) {
-        const total = this.decimalFormatter.format(powerMatch.total_microinverters);
+        const total = this.integerFormatter.format(powerMatch.total_microinverters);
         setText(this.powerMatchRow.querySelector(".reserve-count"), this.text("active_count", { active: total, total }));
         setText(count, this.text("active_count", {
-          active: this.decimalFormatter.format(powerMatch.active_microinverters), total,
+          active: this.integerFormatter.format(powerMatch.active_microinverters), total,
         }));
       } else {
         setText(count, "—");

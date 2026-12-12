@@ -158,6 +158,17 @@ To add the bundled **Enphase Live Power** dashboard card, register
 **Settings → Dashboards → Resources**. Then edit your dashboard, choose
 **Add card → Enphase Live Power**, and select the site's **Live Power** switch.
 The card follows the available site sensors and shows their current source.
+Tap **Profile** to choose from the site's available system profiles, even when
+Live Power is stopped. If the effective profile differs from the selection,
+the card shows both. It displays the requested profile while confirmation
+is pending and disables further changes until the request finishes. If the
+System Profile select entity is unavailable, the card shows the read-only
+profile sensor when available.
+
+Small nonzero readings below 50 W appear in whole watts, with values below
+1 W shown as `<1 W`. Coloured arrows connect each active source to the active
+destinations. The meters report totals, so the diagram does not show how
+much each source contributes to each destination.
 [Live Power behavior and diagnostics](docs/api/live_status_trial.md)
 
 
