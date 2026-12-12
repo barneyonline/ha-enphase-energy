@@ -27,6 +27,7 @@ from .service_validation import raise_translated_service_validation
 if TYPE_CHECKING:
     from .coordinator import EnphaseCoordinator
 
+_MINUTES_PER_DAY = 24 * 60
 TARIFF_ENDPOINT_FAMILY = "tariff"
 TARIFF_DATED_RATES_ENDPOINT_FAMILY = "tariff_dated_rates"
 TARIFF_SUCCESS_TTL_S = 300.0
@@ -322,11 +323,10 @@ def _variation_label(value: object) -> str | None:
     }.get(type_kind, _clean_text(value))
 
 
-def _minutes_to_hhmm(value: object) -> str | None:
-    minutes = _int_or_none(value)
+def _minutes_to_hhmm(minutes: int | None) -> str | None:
     if minutes is None:
         return None
-    minutes %= 24 * 60
+    minutes %= _MINUTES_PER_DAY
     return f"{minutes // 60:02d}:{minutes % 60:02d}"
 
 
@@ -341,17 +341,44 @@ def _normalize_days(values: object) -> list[int]:
     return days
 
 
-def _normalize_period(period: object) -> dict[str, object] | None:
-    if not isinstance(period, dict):
+def _time_window(start: int | None, end: int | None) -> tuple[int, int] | None:
+    """Missing or equal endpoints represent an unrestricted rate."""
+    if start is None or end is None or start == end:
         return None
-    normalized: dict[str, object] = {
-        "id": _clean_text(period.get("id")),
-        "type": _clean_text(period.get("type")),
-        "rate": _clean_text(period.get("rate")),
-        "start_time": _minutes_to_hhmm(period.get("startTime")),
-        "end_time": _minutes_to_hhmm(period.get("endTime")),
-    }
-    return {key: value for key, value in normalized.items() if value is not None}
+    return start, end
+
+
+@dataclass(frozen=True, slots=True)
+class _TariffPeriod:
+    raw: dict[str, object]
+    start: int | None
+    end: int | None
+
+    def normalized(self, starts: set[int]) -> dict[str, object]:
+        period = self.raw
+        start, end = self.start, self.end
+        full_day = False
+        if window := _time_window(start, end):
+            start, end = window
+            # Both midnight-to-midnight encodings are baselines, even when
+            # a shorter price starts in the final minute of the day.
+            if start == 0 and end == _MINUTES_PER_DAY - 1:
+                end = _MINUTES_PER_DAY
+            elif end not in starts and (
+                end + 1 in starts or end + 1 == _MINUTES_PER_DAY
+            ):
+                end += 1
+            full_day = (end - start) % _MINUTES_PER_DAY == 0
+        normalized: dict[str, object] = {
+            "id": _clean_text(period.get("id")),
+            "type": _clean_text(period.get("type")),
+            "rate": _clean_text(period.get("rate")),
+            "start_time": _minutes_to_hhmm(start),
+            "end_time": _minutes_to_hhmm(end),
+        }
+        if full_day:
+            normalized["full_day"] = True
+        return {key: value for key, value in normalized.items() if value is not None}
 
 
 def _normalize_tier(tier: object) -> dict[str, object] | None:
@@ -374,11 +401,21 @@ def _normalize_tier(tier: object) -> dict[str, object] | None:
 def _normalize_day_group(day_group: object) -> dict[str, object] | None:
     if not isinstance(day_group, dict):
         return None
-    periods = [
-        item
+    raw_periods = [
+        _TariffPeriod(
+            period,
+            _int_or_none(period.get("startTime")),
+            _int_or_none(period.get("endTime")),
+        )
         for period in day_group.get("periods", [])
-        if (item := _normalize_period(period)) is not None
+        if isinstance(period, dict)
     ]
+    starts = {
+        window[0]
+        for period in raw_periods
+        if (window := _time_window(period.start, period.end))
+    }
+    periods = [period.normalized(starts) for period in raw_periods]
     normalized: dict[str, object] = {
         "id": _clean_text(day_group.get("id")),
         "days": _normalize_days(day_group.get("days")),
@@ -495,10 +532,10 @@ def _time_window_matches(
     start_time: object,
     end_time: object,
 ) -> bool:
-    start = _time_to_minutes(start_time)
-    end = _time_to_minutes(end_time)
-    if start is None or end is None or start == end:
+    window = _time_window(_time_to_minutes(start_time), _time_to_minutes(end_time))
+    if window is None:
         return True
+    start, end = window
     if start < end:
         return start <= minute_of_day < end
     return minute_of_day >= start or minute_of_day < end
@@ -507,7 +544,7 @@ def _time_window_matches(
 def _time_window_is_constrained(start_time: object, end_time: object) -> bool:
     start = _time_to_minutes(start_time)
     end = _time_to_minutes(end_time)
-    return start is not None and end is not None and start != end
+    return _time_window(start, end) is not None
 
 
 def _tariff_rate_scope_key(spec: dict[str, object]) -> tuple[object, object]:
@@ -586,7 +623,7 @@ def current_tariff_rate_sensor_spec(
     if len(matches) > 1:
         matches = _without_shadowed_season_fallbacks(matches)
     if len(matches) != 1:
-        constrained_matches = [
+        preferred_matches = [
             spec
             for spec in matches
             if _time_window_is_constrained(
@@ -594,12 +631,13 @@ def current_tariff_rate_sensor_spec(
                 _tariff_spec_attributes(spec).get("end_time"),
             )
         ]
-        if len(constrained_matches) == 1:
-            constrained_scope = _tariff_rate_scope_key(constrained_matches[0])
-            if all(
-                _tariff_rate_scope_key(spec) == constrained_scope for spec in matches
-            ):
-                return constrained_matches[0]
+        # A full-day price beats only untimed fallbacks, never a shorter window.
+        if not preferred_matches:
+            preferred_matches = [spec for spec in matches if spec["full_day"]]
+        if len(preferred_matches) == 1:
+            preferred_scope = _tariff_rate_scope_key(preferred_matches[0])
+            if all(_tariff_rate_scope_key(spec) == preferred_scope for spec in matches):
+                return preferred_matches[0]
         return None
     return matches[0]
 
@@ -704,6 +742,7 @@ def tariff_rate_sensor_specs(
         day_index: int | None = None,
         period_index: int | None = None,
         tier_index: int | None = None,
+        full_day: bool = False,
     ) -> None:
         key = base_key
         index = 2
@@ -736,6 +775,7 @@ def tariff_rate_sensor_specs(
                 "season_index": season_index,
                 "day_index": day_index,
                 "is_season_fallback": kind == "off_peak",
+                "full_day": full_day,
             }
         )
 
@@ -826,6 +866,7 @@ def tariff_rate_sensor_specs(
                     season_index=season_index,
                     day_index=day_index,
                     period_index=period_index,
+                    full_day=period.get("full_day") is True,
                 )
         tiers = season.get("tiers")
         if not isinstance(tiers, list):
@@ -1013,8 +1054,8 @@ def parse_dated_tariff_rate(
         if (
             start is not None
             and end is not None
-            and 0 <= start < 24 * 60
-            and 0 <= end < 24 * 60
+            and 0 <= start < _MINUTES_PER_DAY
+            and 0 <= end < _MINUTES_PER_DAY
         ):
             period["start_time"] = _minutes_to_hhmm(start)
             period["end_time"] = _minutes_to_hhmm(end + 1)
@@ -1101,7 +1142,7 @@ def tariff_integer(value: object, minimum: int, maximum: int) -> int:
 
 
 def _minutes_or_empty(value: object) -> int | None:
-    return None if value == "" else tariff_integer(value, 0, 24 * 60)
+    return None if value == "" else tariff_integer(value, 0, _MINUTES_PER_DAY)
 
 
 def _validate_tariff_period(period: object) -> None:
