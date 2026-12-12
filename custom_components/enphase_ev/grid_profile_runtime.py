@@ -1572,6 +1572,14 @@ class GridProfileRuntime:
             self._activation_failure_revision += 1
         self._health.note_endpoint_family_failure(family, err)
 
+    def _mark_session_expired(self) -> None:
+        self._session_failure_revision += 1
+        self._settings_fallback = None
+        self.support_state = SUPPORT_SESSION_EXPIRED
+        request_session_reauthentication(
+            self.coordinator, is_active=self._runtime_active
+        )
+
     def _record_activation_failure(
         self,
         err: Exception,
@@ -1580,12 +1588,7 @@ class GridProfileRuntime:
         family: str = ACTIVATION_GRID_PROFILE_FAMILY,
     ) -> None:
         if isinstance(err, ActivationSessionExpired):
-            self._session_failure_revision += 1
-            self._settings_fallback = None
-            self.support_state = SUPPORT_SESSION_EXPIRED
-            request_session_reauthentication(
-                self.coordinator, is_active=self._runtime_active
-            )
+            self._mark_session_expired()
         elif self._is_access_denied(err):
             self._settings_fallback = None
             self.support_state = SUPPORT_DENIED
@@ -1697,8 +1700,16 @@ class GridProfileRuntime:
         names = {name for candidate, name in fallback.profiles if candidate == serial}
         return next(iter(names)) if len(names) == 1 else None
 
+    async def async_resume_cooldown(self, status: int | None) -> None:
+        """Keep scheduled retries active and reacquire only display-safe Settings."""
+        self._metadata_probe_started = True
+        self.support_state = SUPPORT_UNAVAILABLE
+        if status is not None and 500 <= status < 600:
+            await self._async_refresh_settings_fallback(None)
+        self._publish_state_update()
+
     async def _async_refresh_settings_fallback(
-        self, activation_error: Exception, *, settings_refreshed: bool = False
+        self, activation_error: Exception | None, *, settings_refreshed: bool = False
     ) -> None:
         """Acquire a display-only label during a device-status outage."""
 
@@ -1715,13 +1726,18 @@ class GridProfileRuntime:
         except EnlightenReadSuperseded:
             return
         except ActivationSessionExpired as settings_err:
-            self._record_activation_failure(settings_err)
+            if activation_error is None:
+                self._mark_session_expired()
+            else:
+                self._record_activation_failure(settings_err)
         except (ActivationAccessDenied, ActivationSettingsRetryError, UpdateFailed):
             pass
         except aiohttp.ClientResponseError as settings_err:
-            if (retry_after_delay(settings_err) or 0.0) > (
-                retry_after_delay(activation_error) or 0.0
-            ):
+            # Settings enforces its own Retry-After. A restored failure has
+            # no new Activation request to count or replace.
+            if activation_error is not None and (
+                retry_after_delay(settings_err) or 0.0
+            ) > (retry_after_delay(activation_error) or 0.0):
                 self._note_activation_failure(
                     ACTIVATION_GRID_PROFILE_FAMILY, settings_err
                 )

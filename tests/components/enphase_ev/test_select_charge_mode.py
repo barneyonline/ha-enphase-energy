@@ -2,6 +2,7 @@ import asyncio
 import json
 import time
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -197,10 +198,7 @@ async def test_charge_mode_select_scheduled_requires_enabled_schedule(
 
     coord.client = StubClient()
 
-    async def _noop():
-        return None
-
-    coord.async_request_refresh = _noop  # type: ignore[attr-defined]
+    coord.async_request_refresh = AsyncMock()  # type: ignore[attr-defined]
 
     sel = ChargeModeSelect(coord, RANDOM_SERIAL)
 
@@ -261,10 +259,7 @@ async def test_charge_mode_select_reraises_unknown_scheduler_error(
 
     coord.client = StubClient()
 
-    async def _noop():
-        return None
-
-    coord.async_request_refresh = _noop  # type: ignore[attr-defined]
+    coord.async_request_refresh = AsyncMock()  # type: ignore[attr-defined]
 
     sel = ChargeModeSelect(coord, RANDOM_SERIAL)
 
@@ -606,6 +601,18 @@ async def test_fresh_charger_solar_observation_replaces_old_scheduler_choices(
     )
 
 
+def _record_newer_charge_mode(coord, cached_mode, verified_mode):
+    coord.set_charge_mode_cache(RANDOM_SERIAL, cached_mode)
+    # The verified status must be strictly newer even within one clock tick.
+    coord.evse_runtime._charge_mode_scheduler_received_at[RANDOM_SERIAL] -= timedelta(
+        seconds=1
+    )
+    sampled = datetime.now(UTC)
+    coord.evse_runtime.record_charge_mode_status(
+        RANDOM_SERIAL, (verified_mode,), sampled, sampled_at=sampled
+    )
+
+
 @pytest.mark.asyncio
 async def test_explicit_green_preference_beats_battery_smart_fallback(
     coordinator_factory,
@@ -614,11 +621,7 @@ async def test_explicit_green_preference_beats_battery_smart_fallback(
 
     coord = coordinator_factory()
     coord.data[RANDOM_SERIAL]["charge_mode_pref"] = "GREEN_CHARGING"
-    coord.set_charge_mode_cache(RANDOM_SERIAL, "MANUAL_CHARGING")
-    sampled = datetime.now(UTC)
-    coord.evse_runtime.record_charge_mode_status(
-        RANDOM_SERIAL, ("GREEN_CHARGING",), sampled, sampled_at=sampled
-    )
+    _record_newer_charge_mode(coord, "MANUAL_CHARGING", "GREEN_CHARGING")
     coord._battery_profile_devices_last_success_mono = time.monotonic()
     coord._battery_profile_devices = [{"uuid": RANDOM_SERIAL, "chargeMode": "SMART"}]
     sel = ChargeModeSelect(coord, RANDOM_SERIAL)
@@ -1275,10 +1278,7 @@ async def test_select_platform_async_setup_entry_filters_known_serials(
     def capture_listener(callback, *, context=None):
         listeners.append(callback)
 
-        def _remove():
-            listeners.remove(callback)
-
-        return _remove
+        return partial(listeners.remove, callback)
 
     coord.async_add_topology_listener = capture_listener  # type: ignore[attr-defined]
     config_entry.runtime_data = EnphaseRuntimeData(coordinator=coord)
@@ -1748,11 +1748,7 @@ async def test_charge_mode_uses_verified_preference_before_first_request(
 
     coord = coordinator_factory()
     coord.data[RANDOM_SERIAL]["charge_mode_pref"] = "MANUAL_CHARGING"
-    coord.set_charge_mode_cache(RANDOM_SERIAL, cached_mode)
-    sampled = datetime.now(UTC)
-    coord.evse_runtime.record_charge_mode_status(
-        RANDOM_SERIAL, ("SCHEDULED_CHARGING",), sampled, sampled_at=sampled
-    )
+    _record_newer_charge_mode(coord, cached_mode, "SCHEDULED_CHARGING")
     coord.client.set_charge_mode = AsyncMock(return_value={})
     coord.async_request_refresh = AsyncMock()
     entity = ChargeModeSelect(coord, RANDOM_SERIAL)
@@ -2439,6 +2435,7 @@ async def test_registered_select_shows_pending_request(
     tracker = coord.control_updates
     old_tokens = tracker.read_tokens()
     assert hass.states.get(entity.entity_id).state == old_label
+    cancel_request = True
     task = asyncio.create_task(choose(new_label))
     try:
         await asyncio.wait_for(entered.wait(), timeout=5)
@@ -2464,11 +2461,9 @@ async def test_registered_select_shows_pending_request(
                 RANDOM_SERIAL,
                 RANDOM_SERIAL_ALT,
             ]
-    except BaseException:
-        task.cancel()
-        raise
+        cancel_request = outcome == "cancelled"
     finally:
-        if outcome == "cancelled":
+        if cancel_request:
             task.cancel()
         release.set()
         await asyncio.gather(task, return_exceptions=True)

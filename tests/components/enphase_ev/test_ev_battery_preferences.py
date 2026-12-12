@@ -85,6 +85,19 @@ async def test_ai_settings_show_effective_values_and_block_writes(
     grid_discharge = DischargeToGridScheduleSwitch(coord)
     restrict_discharge = RestrictBatteryDischargeScheduleSwitch(coord)
 
+    metrics = coord.collect_site_metrics()
+    assert metrics["charge_from_grid_schedule_switch_available"] is False
+    assert not ChargeFromGridScheduleSwitch(coord).available
+    assert metrics["charge_from_grid_switch_available"] is grid_charge.available
+    assert (
+        metrics["discharge_to_grid_schedule_switch_available"]
+        is grid_discharge.available
+    )
+    assert (
+        metrics["restrict_battery_discharge_schedule_switch_available"]
+        is restrict_discharge.available
+    )
+
     assert number.available
     assert number.native_value == 20
     assert number.extra_state_attributes["read_only"] is True
@@ -804,6 +817,7 @@ async def test_ai_forced_schedule_is_read_only_when_explicitly_supported(
     assert switch.is_on is (opted_marker is None)
     assert switch.extra_state_attributes["read_only"] is True
     assert switch.extra_state_attributes["schedule_enabled"] is switch.is_on
+    assert coord.collect_site_metrics()["charge_from_grid_schedule_switch_available"]
     assert "charge_from_grid_schedule" in _retained_site_switch_keys(coord)
 
 

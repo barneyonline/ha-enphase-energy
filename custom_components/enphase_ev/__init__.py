@@ -869,7 +869,7 @@ async def _async_setup_entry_impl(
     )
     if grid_profile_controls_enabled and callable(grid_profile_startup_probe):
         _schedule_startup_read(
-            lambda: grid_profile_startup_probe(force=not reused_runtime),
+            lambda: grid_profile_startup_probe(force=not reused_runtime, startup=True),
             f"{DOMAIN}_grid_profile_startup_probe",
         )
 

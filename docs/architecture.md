@@ -196,7 +196,13 @@ During an Activation device-status server failure or an initial Activation
 metadata server failure, the Current Grid Profile sensor can display a fresh
 classic Settings label matched to its gateway. Activation
 device status still supplies profile IDs and confirms pending changes. This
-fallback preserves the Activation failure and retry deadline. For a confirmed
+fallback preserves the Activation failure and retry deadline. The entry's
+discovery snapshot stores the HTTP status, consecutive failure count and UTC
+deadline separately for Activation Grid Profile status, record and catalogue
+429 and 5xx responses. A record outage leaves device status available. Startup restores
+the remaining wait using the monotonic clock. A 5xx allows a fresh Settings
+lookup for display. A 429 skips that lookup too. The next eligible metadata
+poll retries Activation, and success clears the saved failure. For a confirmed
 change, the existing write endpoint decides access when legacy installer status
 is inconclusive. Apply requires a verified active gateway and explicit ensemble
 metadata. If the legacy record is unavailable, expired dashboard inventory and
@@ -338,7 +344,7 @@ immutable history, even when another field changes. Readiness and entity-visible
 freshness transitions still publish when charger values stay the same.
 
 Cloud request metrics are scoped to logical operations. Core refresh, startup
-warmup, session-history enrichment, and schedule sync use separate scopes, so
+warmup, inverter polling, session-history enrichment and schedule sync use separate scopes, so
 the coordinator's rolling performance history reports only work performed for
 that refresh. Failed and cancelled refresh attempts are retained in the same
 bounded history. Request-layer queue, network, and parsing totals are included
@@ -671,7 +677,17 @@ Runtime managers keep endpoint-family behavior out of the main coordinator:
   cancels any queued amp-change restart; the restart verifies ownership before
   its delayed Start and bypasses stale charging telemetry after its own Stop.
 - `cloud_metadata.py` reads optional bootstrap and site-summary metadata during warmup and normal follow-up refreshes. It retains only timezone, site country/currency, and complete boolean access flags in `InventoryState`, so metadata changes participate in snapshot equality. Reads cannot trigger reauthentication, retry after 15 minutes on incomplete responses, and refresh after six hours on success. Account identities are compared only to determine ownership and are not retained.
+- Scheduled MQTT relay samples can satisfy routine Grid Mode reads. After a
+  dedicated read fails, the coordinator retries it when the endpoint cooldown
+  expires. Only a successful dedicated read clears that failure.
 - `inventory_runtime.py` handles topology, type buckets, HEMS inventory, and system-dashboard payloads.
+  Routine site-only and charger polls launch one entry-owned inverter task
+  because a catalogue refresh can discover diagnostics during the poll. It keeps
+  power and diagnostics under the same lock and rate limit. Intervening polls
+  coalesce into a new read only if it is still due after the batch. Listeners receive
+  the completed snapshot with the latest charger data. Discovery and forced
+  refreshes still wait for the inverter update. For routine polls, `inverters_s`
+  measures task scheduling only. The background task logs its own elapsed time.
   Its inverter refresh uses `array_capacity.py` for optional six-hour nameplate
   metadata reads. Only normalized per-array capacities enter `InventoryState`;
   Settings HTML and credentials are never retained by this helper.
@@ -1059,9 +1075,10 @@ events response, or immediately from their registry records during a reload. A
 confirmed unenrolled response removes them; ambiguous enrollment keeps registered
 entities unavailable and never selects an eligible program speculatively.
 
-`discovery_snapshot.py` persists only stable identity and capability metadata
-needed to restore entity discovery before live inventory arrives. It observes a
-lightweight discovery revision on refresh completion; unchanged telemetry does
+`discovery_snapshot.py` persists stable discovery metadata and the Grid Profile
+retry records described above. Deadline changes trigger immediate saves. Cleanup
+flushes outstanding retry changes after cancelling background work. The manager
+observes a lightweight discovery revision on refresh completion. Unchanged telemetry does
 not deep-copy or JSON-serialize inverter and battery snapshots. Delayed writes
 coalesce revisions and reuse the already captured compact payload.
 

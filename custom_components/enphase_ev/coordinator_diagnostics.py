@@ -39,6 +39,7 @@ from .repair_issues import entry_issue_kwargs, legacy_issue_site_id
 
 if TYPE_CHECKING:  # pragma: no cover
     from .coordinator import EnphaseCoordinator
+    from .state_models import AIGridControl
 
 
 _DEGRADED_SERVICE_REPAIR_ISSUES: tuple[tuple[str, str], ...] = (
@@ -442,6 +443,16 @@ class CoordinatorDiagnostics:
 
         battery_type_available = _type_available_for_entities("encharge")
         battery_write_access = _battery_write_access_confirmed()
+
+        def _grid_switch_available(
+            family: AIGridControl, manual_available: bool
+        ) -> bool:
+            if not _coordinator_available() or not battery_type_available:
+                return False
+            if _safe_attr("battery_ai_optimisation_active") is True:
+                return coord.battery_ai_managed_grid_control_state(family) is not None
+            return battery_write_access and manual_available
+
         battery_sensor_base_available = _site_sensor_base_available("encharge")
         battery_status_summary = coord.battery_status_summary
         battery_aggregate_charge = coord.battery_aggregate_charge_pct
@@ -782,29 +793,17 @@ class CoordinatorDiagnostics:
                 and _rbd_schedule_edit_available()
                 and coord.battery_rbd_schedule_limit is not None
             ),
-            "charge_from_grid_switch_available": (
-                _coordinator_available()
-                and battery_type_available
-                and battery_write_access
-                and coord.charge_from_grid_control_available
+            "charge_from_grid_switch_available": _grid_switch_available(
+                "cfg", coord.charge_from_grid_control_available
             ),
-            "charge_from_grid_schedule_switch_available": (
-                _coordinator_available()
-                and battery_type_available
-                and battery_write_access
-                and coord.charge_from_grid_force_schedule_available
+            "charge_from_grid_schedule_switch_available": _grid_switch_available(
+                "cfg_schedule", coord.charge_from_grid_force_schedule_available
             ),
-            "discharge_to_grid_schedule_switch_available": (
-                _coordinator_available()
-                and battery_type_available
-                and battery_write_access
-                and coord.discharge_to_grid_schedule_available
+            "discharge_to_grid_schedule_switch_available": _grid_switch_available(
+                "dtg", coord.discharge_to_grid_schedule_available
             ),
-            "restrict_battery_discharge_schedule_switch_available": (
-                _coordinator_available()
-                and battery_type_available
-                and battery_write_access
-                and coord.restrict_battery_discharge_schedule_available
+            "restrict_battery_discharge_schedule_switch_available": _grid_switch_available(
+                "rbd", coord.restrict_battery_discharge_schedule_available
             ),
             "battery_show_savings_mode": getattr(
                 coord, "_battery_show_savings_mode", None
