@@ -306,7 +306,7 @@ def test_coerce_timestamp_edges():
 def test_status_sensor_offline_since_edge_cases(monkeypatch, coordinator_factory):
     from custom_components.enphase_ev.sensor import EnphaseStatusSensor
 
-    monkeypatch.setattr(dt_util, "as_local", lambda dt: dt)
+    monkeypatch.setattr(dt_util, "as_local", lambda dt: dt.astimezone(timezone.utc))
 
     coord = coordinator_factory(
         data={RANDOM_SERIAL: {"sn": RANDOM_SERIAL, "offline_since": None}}
@@ -321,6 +321,9 @@ def test_status_sensor_offline_since_edge_cases(monkeypatch, coordinator_factory
     coord.data[RANDOM_SERIAL]["offline_since"] = " "
     assert sensor.extra_state_attributes["offline_since"] is None
 
+    coord.data[RANDOM_SERIAL]["offline_since"] = "2025-01-01Z"
+    assert sensor.extra_state_attributes["offline_since"] == "2025-01-01T00:00:00+00:00"
+
     coord.data[RANDOM_SERIAL]["offline_since"] = "2025-01-01T00:00:00Z[UTC]"
     assert sensor.extra_state_attributes["offline_since"] == "2025-01-01T00:00:00+00:00"
 
@@ -329,6 +332,10 @@ def test_status_sensor_offline_since_edge_cases(monkeypatch, coordinator_factory
 
     coord.data[RANDOM_SERIAL]["offline_since"] = []
     assert sensor.extra_state_attributes["offline_since"] is None
+
+    for invalid in (float("inf"), "0001-01-01T00:00:00+12:00"):
+        coord.data[RANDOM_SERIAL]["offline_since"] = invalid
+        assert sensor.extra_state_attributes["offline_since"] is None
 
     coord.data[RANDOM_SERIAL]["offline_since"] = "bad-date"
     assert sensor.extra_state_attributes["offline_since"] is None

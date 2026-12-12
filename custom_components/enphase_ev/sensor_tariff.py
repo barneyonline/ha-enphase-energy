@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+from abc import abstractmethod
 from datetime import datetime, timedelta
-from typing import Any
+from typing import Any, NamedTuple
 
 from homeassistant.components.sensor import SensorDeviceClass, SensorStateClass
 from homeassistant.const import UnitOfEnergy
@@ -14,9 +15,7 @@ from homeassistant.util import dt as dt_util
 from .coordinator import EnphaseCoordinator
 from .device_info_helpers import _cloud_device_info
 from .runtime_helpers import (
-    coerce_optional_text as _gateway_clean_text,
-)
-from .runtime_helpers import (
+    coerce_optional_text,
     inventory_type_device_info as _type_device_info,
 )
 from .sensor_base import EnphaseSiteSensorEntity as _SiteBaseEntity
@@ -120,18 +119,39 @@ class EnphaseTariffBillingSensor(_EnphaseTariffBaseSensor):
         return attrs
 
 
+class _TariffDirection(NamedTuple):
+    rate_key: str
+    current_key: str
+    label: str
+    icon: str
+
+
+def _tariff_direction(is_import: bool) -> _TariffDirection:
+    if is_import:
+        return _TariffDirection(
+            "tariff_import_rate",
+            "tariff_current_import_rate",
+            "Import Rate",
+            "mdi:cash-minus",
+        )
+    return _TariffDirection(
+        "tariff_export_rate",
+        "tariff_current_export_rate",
+        "Export Rate",
+        "mdi:cash-plus",
+    )
+
+
 class EnphaseTariffRateSensor(_EnphaseTariffBaseSensor):
     def __init__(self, coord: EnphaseCoordinator, is_import: bool) -> None:
-        self._is_import = is_import
-        key = "tariff_import_rate" if is_import else "tariff_export_rate"
-        name = "Import Rate" if is_import else "Export Rate"
-        self._attr_translation_key = key
-        self._attr_icon = "mdi:cash-minus" if is_import else "mdi:cash-plus"
-        super().__init__(coord, key, name, type_key=None)
+        direction = _tariff_direction(is_import)
+        self._rate_attr = direction.rate_key
+        self._attr_translation_key = direction.rate_key
+        self._attr_icon = direction.icon
+        super().__init__(coord, direction.rate_key, direction.label, type_key=None)
 
     def _snapshot(self) -> Any:
-        attr = "tariff_import_rate" if self._is_import else "tariff_export_rate"
-        return getattr(self._coord, attr, None)
+        return getattr(self._coord, self._rate_attr, None)
 
     @property
     def available(self) -> bool:
@@ -152,26 +172,69 @@ class EnphaseTariffRateSensor(_EnphaseTariffBaseSensor):
         return attrs
 
 
-class EnphaseCurrentTariffRateSensor(_EnphaseTariffBaseSensor):
+class _TariffRateMeasurement(_EnphaseTariffBaseSensor):
+    """Shared value and currency for current and configured tariff rates."""
+
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_suggested_display_precision = 4
+
+    @abstractmethod
+    def _spec(self) -> dict[str, object] | None:
+        """Return the rate represented by this entity, if available."""
+
+    @property
+    def available(self) -> bool:
+        return self._spec() is not None and super().available
+
+    @property
+    def native_value(self) -> Any:
+        spec = self._spec()
+        if spec is None:
+            return None
+        return spec.get("state")
+
+    @property
+    def native_unit_of_measurement(self) -> Any:
+        spec = self._spec()
+        if spec is None:
+            return None
+        hass = getattr(self, "hass", None)
+        currency = coerce_optional_text(
+            getattr(getattr(hass, "config", None), "currency", None)
+        )
+        if currency is not None:
+            return f"{currency}/{UnitOfEnergy.KILO_WATT_HOUR}"
+        return spec.get("unit")
+
+    @property
+    def extra_state_attributes(self) -> Any:
+        spec = self._spec()
+        if spec is None:
+            return {}
+        return self._rate_attributes(spec)
+
+    def _rate_attributes(self, spec: dict[str, object]) -> dict[str, object]:
+        raw_attrs = spec.get("attributes")
+        attrs = dict(raw_attrs) if isinstance(raw_attrs, dict) else {}
+        attrs.update(self._last_refresh_attr())
+        return attrs
+
+
+class EnphaseCurrentTariffRateSensor(_TariffRateMeasurement):
     @callback
     def async_entity_id_changed(self, old_entity_id: str) -> None:
         """Keep the tariff boundary timer, which follows the entity object."""
         super().async_entity_id_changed(old_entity_id)
 
-    _attr_state_class = SensorStateClass.MEASUREMENT
-    _attr_suggested_display_precision = 4
-
     def __init__(self, coord: EnphaseCoordinator, *, is_import: bool) -> None:
-        self._is_import = is_import
-        key = (
-            "tariff_current_import_rate" if is_import else "tariff_current_export_rate"
-        )
-        name = "Current Import Rate" if is_import else "Current Export Rate"
-        self._rate_attr = "tariff_import_rate" if is_import else "tariff_export_rate"
-        self._attr_translation_key = key
-        self._attr_icon = "mdi:cash-minus" if is_import else "mdi:cash-plus"
+        direction = _tariff_direction(is_import)
+        self._rate_attr = direction.rate_key
+        self._attr_translation_key = direction.current_key
+        self._attr_icon = direction.icon
         self._tariff_boundary_cancel: CALLBACK_TYPE | None = None
-        super().__init__(coord, key, name, type_key=None)
+        super().__init__(
+            coord, direction.current_key, f"Current {direction.label}", type_key=None
+        )
 
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()
@@ -225,40 +288,10 @@ class EnphaseCurrentTariffRateSensor(_EnphaseTariffBaseSensor):
             rates.append(rate)
         return rates
 
-    @property
-    def available(self) -> bool:
-        return self._spec() is not None and super().available
-
-    @property
-    def native_value(self) -> Any:
-        spec = self._spec()
-        if spec is None:
-            return None
-        return spec.get("state")
-
-    @property
-    def native_unit_of_measurement(self) -> Any:
-        spec = self._spec()
-        if spec is None:
-            return None
-        hass = getattr(self, "hass", None)
-        currency = _gateway_clean_text(
-            getattr(getattr(hass, "config", None), "currency", None)
-        )
-        if currency is not None:
-            return f"{currency}/{UnitOfEnergy.KILO_WATT_HOUR}"
-        return spec.get("unit")
-
-    @property
-    def extra_state_attributes(self) -> Any:
-        spec = self._spec()
-        if spec is None:
-            return {}
-        raw_attrs = spec.get("attributes")
-        attrs = dict(raw_attrs) if isinstance(raw_attrs, dict) else {}
+    def _rate_attributes(self, spec: dict[str, object]) -> dict[str, object]:
+        attrs = super()._rate_attributes(spec)
         attrs["active_rate_name"] = spec.get("name")
         attrs["configured_rates"] = self._configured_rates()
-        attrs.update(self._last_refresh_attr())
         return attrs
 
     @callback
@@ -296,74 +329,37 @@ class EnphaseCurrentTariffRateSensor(_EnphaseTariffBaseSensor):
             self._tariff_boundary_cancel = None
 
 
-class EnphaseTariffRateValueSensor(_EnphaseTariffBaseSensor):
+class EnphaseTariffRateValueSensor(_TariffRateMeasurement):
     _attr_entity_registry_enabled_default = False
-    _attr_state_class = SensorStateClass.MEASUREMENT
-    _attr_suggested_display_precision = 4
 
     def __init__(
         self, coord: EnphaseCoordinator, spec: dict[str, Any], *, is_import: bool
     ) -> None:
-        self._is_import = is_import
-        self._rate_prefix = "tariff_import_rate" if is_import else "tariff_export_rate"
-        self._rate_attr = "tariff_import_rate" if is_import else "tariff_export_rate"
-        label_prefix = "Import Rate" if is_import else "Export Rate"
-        self._attr_icon = "mdi:cash-minus" if is_import else "mdi:cash-plus"
+        direction = _tariff_direction(is_import)
+        self._rate_attr = direction.rate_key
+        self._attr_icon = direction.icon
 
         self._detail_key = str(spec.get("key") or "rate")
         detail_name = str(
             spec.get("name") or self._detail_key.replace("_", " ").title()
         )
-        name = f"{label_prefix} {detail_name}"
-        self._attr_translation_key = f"{self._rate_prefix}_value"
+        name = f"{direction.label} {detail_name}"
+        self._attr_translation_key = f"{self._rate_attr}_value"
         self._attr_translation_placeholders = {"detail": detail_name}
         super().__init__(
             coord,
-            f"{self._rate_prefix}_{self._detail_key}",
+            f"{self._rate_attr}_{self._detail_key}",
             name,
             type_key=None,
         )
 
-    def _spec(self) -> Any:
+    def _spec(self) -> dict[str, object] | None:
         for spec in tariff_rate_sensor_specs(
             getattr(self._coord, self._rate_attr, None)
         ):
             if spec.get("key") == self._detail_key:
                 return spec
         return None
-
-    @property
-    def available(self) -> bool:
-        return self._spec() is not None and super().available
-
-    @property
-    def native_value(self) -> Any:
-        spec = self._spec()
-        if spec is None:
-            return None
-        return spec.get("state")
-
-    @property
-    def native_unit_of_measurement(self) -> Any:
-        spec = self._spec()
-        if spec is None:
-            return None
-        hass = getattr(self, "hass", None)
-        currency = _gateway_clean_text(
-            getattr(getattr(hass, "config", None), "currency", None)
-        )
-        if currency is not None:
-            return f"{currency}/{UnitOfEnergy.KILO_WATT_HOUR}"
-        return spec.get("unit")
-
-    @property
-    def extra_state_attributes(self) -> Any:
-        spec = self._spec()
-        if spec is None:
-            return {}
-        attrs = dict(spec.get("attributes") or {})
-        attrs.update(self._last_refresh_attr())
-        return attrs
 
 
 class EnphaseTariffExportRateValueSensor(EnphaseTariffRateValueSensor):

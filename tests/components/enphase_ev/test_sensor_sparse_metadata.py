@@ -9,6 +9,10 @@ import pytest
 from custom_components.enphase_ev import sensor_gateway as gateway
 from custom_components.enphase_ev import sensor_heatpump as heatpump
 from custom_components.enphase_ev import sensor_inverter as inverter
+from custom_components.enphase_ev.sensor import (
+    EnphaseChargeModeSensor,
+    EnphaseLastReportedSensor,
+)
 from custom_components.enphase_ev.sensor_battery import (
     EnphaseBatteryStorageChargeSensor,
 )
@@ -239,23 +243,19 @@ def test_session_metadata_prefers_explicit_authentication_status():
     assert attrs["session_auth_status"] == 2
 
 
-@pytest.mark.parametrize("kind", ["last_report", "mode"])
-def test_boolean_attributes_reject_container_values(coordinator_factory, kind):
-    from custom_components.enphase_ev.sensor import (
-        EnphaseLastReportedSensor,
-        EnphaseChargeModeSensor,
-    )
-
-    coord = coordinator_factory(
-        data={"EV": {"dlb_enabled": {}, "green_battery_enabled": {}}}
-    )
-    sensor = (
-        EnphaseLastReportedSensor(coord, "EV")
-        if kind == "last_report"
-        else EnphaseChargeModeSensor(coord, "EV")
-    )
-    assert sensor.extra_state_attributes is not None
-    assert EnphaseChargeModeSensor._as_bool({}) is None
+@pytest.mark.parametrize(
+    ("sensor_class", "key"),
+    [
+        (EnphaseLastReportedSensor, "is_connected"),
+        (EnphaseChargeModeSensor, "green_battery_enabled"),
+    ],
+)
+def test_boolean_attributes_reject_container_values(
+    coordinator_factory, sensor_class, key
+):
+    coord = coordinator_factory(data={"EV": {key: {}}})
+    sensor = sensor_class(coord, "EV")
+    assert sensor.extra_state_attributes[key] is None
 
 
 def test_power_without_lifetime_preserves_charging_estimate(coordinator_factory):
@@ -304,16 +304,6 @@ async def test_power_legacy_restore_with_existing_timestamp_and_method(
     await sensor.async_added_to_hass()
     assert sensor._last_lifetime_kwh == 3
     assert sensor._last_energy_ts == (last_ts or 200.0)
-
-
-def test_reported_connection_rejects_object_value(coordinator_factory):
-    from custom_components.enphase_ev.sensor import EnphaseLastReportedSensor
-
-    coord = coordinator_factory(data={"EV": {"is_connected": {}}})
-    assert (
-        EnphaseLastReportedSensor(coord, "EV").extra_state_attributes["is_connected"]
-        is None
-    )
 
 
 def test_tariff_detail_skips_valid_nonmatching_spec(coordinator_factory):

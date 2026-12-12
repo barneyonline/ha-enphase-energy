@@ -13,6 +13,42 @@ from homeassistant.util.unit_conversion import PowerConverter
 from homeassistant.util import dt as dt_util
 
 
+def charger_flag_truthiness(value: object) -> bool | None:
+    """Preserve Python truthiness for flags that do not parse text tokens."""
+    if value is None:
+        return None
+    try:
+        return bool(value)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def localize_charger_timestamp(value: object) -> str | None:
+    """Format a charger epoch or ISO timestamp in Home Assistant local time."""
+    if isinstance(value, (int, float)):
+        try:
+            dt = datetime.fromtimestamp(float(value), tz=timezone.utc)
+        except (ValueError, OverflowError, OSError):
+            return None
+    elif isinstance(value, str):
+        cleaned = value.strip().removesuffix("[UTC]")
+        # A date without a time can also carry Enphase's UTC suffix.
+        if cleaned.endswith("Z"):
+            cleaned = cleaned[:-1] + "+00:00"
+        try:
+            dt = datetime.fromisoformat(cleaned)
+        except ValueError:
+            return None
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+    else:
+        return None
+    try:
+        return dt_util.as_local(dt).isoformat(timespec="seconds")  # type: ignore[no-any-return]
+    except OverflowError:
+        return None
+
+
 def parse_gateway_timestamp(value: object) -> datetime | None:
     """Normalize a cloud timestamp to a timezone-aware UTC datetime."""
 

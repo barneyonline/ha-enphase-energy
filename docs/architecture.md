@@ -4,7 +4,7 @@ This document is a contributor map for the Enphase Energy integration. It explai
 
 ## Runtime Shape
 
-Home Assistant 2026.11.0 and Python 3.14 are the minimum supported versions.
+Home Assistant 2026.12.0 and Python 3.14 are the minimum supported versions.
 Service routing expands Home Assistant targets and exclusions before resolving
 devices, sites, or tariff entities. A site or config-entry ID supplied alongside
 exclusions narrows the surviving sites. Device lookups use the entry-scoped
@@ -281,10 +281,9 @@ The coordinator distinguishes core failures from optional endpoint failures:
   to avoid immediate rescheduling from Home Assistant clock rounding. The separate
   expiry timer still clears backoff state and requests recovery at the deadline.
 - If charger status has no reusable cache, transport failures before response
-  headers use Home Assistant's info-level `UpdateFailedUnreachable` when available.
-  Home Assistant 2026.10 and 2026.11 use `UpdateFailed`. TLS validation failures,
-  local queue timeouts, and failures after headers arrive retain their existing
-  error handling.
+  headers use Home Assistant's info-level `UpdateFailedUnreachable`.
+  TLS validation failures, local queue timeouts, and failures after headers arrive
+  retain their existing error handling.
 - Optional endpoint failures mark that family stale, preserve recent useful data where safe, and report repairs when needed.
 
 `endpoint_policies.py` defines immutable cache and cooldown policies separately

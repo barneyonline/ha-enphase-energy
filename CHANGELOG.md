@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+### 🚧 Breaking changes
+
+- Require Home Assistant `2026.12.0` or newer. Upgrade Home Assistant before updating Enphase Energy.
+
 ### 🔧 Improvements
 
 - Support Live Power and scheduled MQTT readings on IQ Gateway sites without batteries, including solar-only sites. The dashboard card follows the available meters.

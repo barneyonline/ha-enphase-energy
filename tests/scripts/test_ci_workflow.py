@@ -27,6 +27,23 @@ def _jobs() -> dict[str, object]:
     return workflow["jobs"]
 
 
+@pytest.mark.parametrize("matches", [True, False])
+def test_minimum_version_check_uses_hacs(monkeypatch, matches):
+    from types import ModuleType
+
+    expected = json.loads((ROOT / "hacs.json").read_text())["homeassistant"]
+    core = ModuleType("homeassistant.const")
+    core.__version__ = expected if matches else "0.0.0"
+    monkeypatch.setitem(sys.modules, "homeassistant.const", core)
+    check = ROOT / "scripts/check_ha_version.py"
+    if matches:
+        runpy.run_path(str(check))
+    else:
+        with pytest.raises(SystemExit) as exc:
+            runpy.run_path(str(check))
+        assert str(exc.value) == f"Expected Home Assistant {expected}, got 0.0.0"
+
+
 def test_slow_jobs_use_path_classification_instead_of_precommit_gate() -> None:
     jobs = _jobs()
 
