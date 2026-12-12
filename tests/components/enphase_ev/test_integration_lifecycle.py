@@ -462,6 +462,13 @@ async def test_live_power_switch_and_optional_mqtt_source(
         )
         assert profile
         assert context["system_profile"] == profile
+        profile_select = registry.async_get_entity_id(
+            "select",
+            DOMAIN,
+            f"{DOMAIN}_site_{runtime.coordinator.site_id}_system_profile",
+        )
+        assert profile_select
+        assert context["system_profile_select"] == profile_select
         assert context["grid_mode"] == grid
         if mqtt_enabled:
             plug = registry.async_get_entity_id(
@@ -602,6 +609,16 @@ async def test_live_power_switch_and_optional_mqtt_source(
         assert hass.states.get(readings["battery_charge_pct"]).attributes.get(
             "power_match"
         ) == (sample.power_match.as_dict() if mqtt_enabled else None)
+        registry.async_update_entity(
+            profile_select, new_entity_id="select.renamed_live_power_profile"
+        )
+        await hass.async_block_till_done()
+        assert (
+            hass.states.get(switch).attributes["context_entities"][
+                "system_profile_select"
+            ]
+            == "select.renamed_live_power_profile"
+        )
         registry.async_update_entity(
             profile, new_entity_id="sensor.renamed_live_power_profile"
         )
