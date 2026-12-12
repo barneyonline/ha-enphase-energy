@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Callable
 import math
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta, timezone
 from itertools import chain
 from typing import Any, cast
@@ -70,6 +70,7 @@ from .sensor_common import (
     _restore_optional_int_value,
 )
 from .sensor_snapshot_helpers import restore_power_w
+from .site_energy_continuity import SITE_ENERGY_PRECISION, DailyCheckpoint, DailySample
 
 # Legacy sensor facade export; freshness now follows the endpoint-family policy.
 CURRENT_POWER_CACHE_TTL_MULTIPLIER = 2
@@ -97,10 +98,12 @@ class _SiteEnergyRestoreData(SensorExtraStoredData):  # type: ignore[misc]
     composition_offset_reset_at: str | None
     composition_source_start_date: str | None
     composition_migration_checked: bool
+    daily: DailyCheckpoint | None = None
 
     def as_dict(self) -> dict[str, object]:
         return {
             **super().as_dict(),
+            **({"daily": asdict(self.daily)} if self.daily else {}),
             "composition_offset_kwh": self.composition_offset_kwh,
             "composition_offset_reset_at": self.composition_offset_reset_at,
             "composition_source_start_date": self.composition_source_start_date,
@@ -316,7 +319,7 @@ class EnphaseSiteEnergySensor(_SiteBaseEntity, RestoreSensor):  # type: ignore[m
     _attr_state_class = SensorStateClass.TOTAL_INCREASING
     _attr_suggested_display_precision = 2
     _attr_entity_registry_enabled_default = True
-    _value_precision = 2
+    _value_precision = SITE_ENERGY_PRECISION
     _infer_reset_on_restore = True
 
     def __init__(
@@ -338,6 +341,7 @@ class EnphaseSiteEnergySensor(_SiteBaseEntity, RestoreSensor):  # type: ignore[m
         self._composition_offset_kwh = 0.0
         self._composition_offset_reset_at: str | None = None
         self._composition_source_start_date: str | None = None
+        self._daily: DailyCheckpoint | None = None
         self._composition_migration_checked = flow_key != "grid_export"
 
     async def async_added_to_hass(self) -> None:
@@ -362,11 +366,14 @@ class EnphaseSiteEnergySensor(_SiteBaseEntity, RestoreSensor):  # type: ignore[m
             reset_attr = attributes.get("last_reset_at")
             if isinstance(reset_attr, str):
                 self._restored_reset_at = reset_attr
-        if self._flow_key == "grid_export":
+        if self._flow_key == "grid_export" or self._restored_value is not None:
             last_extra = await self.async_get_last_extra_data()
-            composition_restore = _SiteEnergyRestoreData.from_dict(
-                last_extra.as_dict() if last_extra is not None else None
+            restored_data = last_extra.as_dict() if last_extra is not None else {}
+            self._daily = DailyCheckpoint.restore(
+                restored_data.get("daily"), self._restored_value
             )
+        if self._flow_key == "grid_export":
+            composition_restore = _SiteEnergyRestoreData.from_dict(restored_data)
             if composition_restore.composition_migration_checked:
                 self._composition_offset_kwh = (
                     composition_restore.composition_offset_kwh
@@ -379,9 +386,13 @@ class EnphaseSiteEnergySensor(_SiteBaseEntity, RestoreSensor):  # type: ignore[m
                 )
                 self._composition_migration_checked = True
         if self._restored_value is not None:
-            self._last_source_value = (
-                self._restored_value + self._composition_offset_kwh
-            )
+            self._last_source_value = self._raw_baseline_kwh(self._restored_value)
+
+    def _raw_baseline_kwh(self, published_kwh: float) -> float:
+        """Compare potential meter resets against the source before adjustments."""
+        if self._daily is not None:
+            return self._daily.raw_wh / 1000
+        return published_kwh + self._composition_offset_kwh
 
     @staticmethod
     def _coerce_nonnegative_float(value: object) -> float | None:
@@ -402,6 +413,7 @@ class EnphaseSiteEnergySensor(_SiteBaseEntity, RestoreSensor):  # type: ignore[m
         if isinstance(entry, SiteEnergyFlow):
             return {
                 "value_kwh": entry.value_kwh,
+                **({"daily_sample": entry.daily_sample} if entry.daily_sample else {}),
                 "bucket_count": entry.bucket_count,
                 "fields_used": entry.fields_used,
                 "start_date": entry.start_date,
@@ -509,16 +521,18 @@ class EnphaseSiteEnergySensor(_SiteBaseEntity, RestoreSensor):  # type: ignore[m
             value = round(
                 max(current - self._composition_offset_kwh, 0.0), self._value_precision
             )
-            reset_at = self._flow_data().get("last_reset_at")
+            flow = self._flow_data()
+            reset_at = flow.get("last_reset_at")
             previous = self._restored_value
             previous_source = self._last_source_value
+            decreased = previous is not None and value < previous
+            new_reset = reset_at is not None and reset_at != self._restored_reset_at
             # The manager's in-memory guard cannot protect the restored total
             # after a restart. Keep that baseline through cloud corrections,
             # while allowing confirmed resets and the manager's reset policy.
             if (
-                previous is not None
-                and value < previous
-                and (reset_at is None or reset_at == self._restored_reset_at)
+                decreased
+                and not new_reset
                 and not (
                     previous_source is not None
                     and self._infer_reset_on_restore
@@ -529,11 +543,24 @@ class EnphaseSiteEnergySensor(_SiteBaseEntity, RestoreSensor):  # type: ignore[m
                     )
                 )
             ):
+                assert previous is not None
                 value = round(previous, self._value_precision)
+            elif decreased or new_reset:
+                self._daily = None
+            sample = flow.get("daily_sample")
+            if isinstance(sample, DailySample):
+                self._daily = DailyCheckpoint.observe(
+                    self._daily, sample, value, self._composition_offset_kwh
+                )
+                value = self._daily.published_kwh
+            elif self._daily is not None:
+                self._daily = self._daily.reconcile_floor(
+                    value, self._composition_offset_kwh
+                )
             self._restored_value = value
             # Attribute reads may already have cleared a migration offset.
             # Keep the corresponding raw baseline independently for resets.
-            self._last_source_value = value + self._composition_offset_kwh
+            self._last_source_value = self._raw_baseline_kwh(value)
             if isinstance(reset_at, str):
                 self._restored_reset_at = reset_at
             return value
@@ -543,7 +570,7 @@ class EnphaseSiteEnergySensor(_SiteBaseEntity, RestoreSensor):  # type: ignore[m
 
     @property
     def extra_restore_state_data(self) -> ExtraStoredData | None:
-        if self._flow_key != "grid_export":
+        if self._flow_key != "grid_export" and self._daily is None:
             return super().extra_restore_state_data
         sensor_restore = super().extra_restore_state_data
         return _SiteEnergyRestoreData(
@@ -553,6 +580,7 @@ class EnphaseSiteEnergySensor(_SiteBaseEntity, RestoreSensor):  # type: ignore[m
             composition_offset_reset_at=self._composition_offset_reset_at,
             composition_source_start_date=self._composition_source_start_date,
             composition_migration_checked=self._composition_migration_checked,
+            daily=self._daily,
         )
 
     @property
