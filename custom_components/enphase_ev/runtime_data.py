@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any
 from homeassistant.config_entries import ConfigEntry, ConfigEntryState
 
 from .const import DOMAIN
+from .api_models import ALL_LIVE_FIELDS
 from .live_status import LiveStatusRuntime
 from .runtime_helpers import coerce_optional_text
 
@@ -89,6 +90,22 @@ class EnphaseRuntimeData:
         self.internal_data_updates.clear()
         self.reload_suppression_count = 0
 
+    def configure_live_meters(
+        self, *, battery: bool, consumption: bool, grid: bool
+    ) -> None:
+        """Align frame validation and listener readiness with the site meters."""
+        fields = set(ALL_LIVE_FIELDS)
+        if not battery:
+            fields = {"solar_w"}
+            if consumption:
+                fields.add("home_w")
+            if grid:
+                fields.add("grid_w")
+        required = frozenset(fields)
+        if (client := getattr(self.coordinator, "client", None)) is not None:
+            client.live_power_fields = required
+        self.live_status.configure_fields(required)
+
     def start_live_power(self, hass: HomeAssistant) -> bool:
         """Start the entry's stream for the selected gateway."""
         coordinator = self.coordinator
@@ -151,7 +168,10 @@ class EnphaseRuntimeData:
                 meter_requests=self._live_charger_meter_requests(active),
                 publish=publish,
             )
-        return await coordinator.client.read_live_power_sample(gateway)
+        interval = coordinator.update_interval
+        return await coordinator.client.read_live_power_sample(
+            gateway, interval_s=interval.total_seconds() if interval else 0.0
+        )
 
     def sync_live_status_gateway(self) -> None:
         """Refresh the source identity for live and scheduled readings."""

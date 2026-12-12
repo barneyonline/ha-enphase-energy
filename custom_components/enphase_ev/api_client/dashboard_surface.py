@@ -96,6 +96,78 @@ class _ScheduledCombinedRoute:
             self.failed_once = True
 
 
+class _SiteSampleWindow:
+    """Only decode and deliver a fresh site frame when a poll is due."""
+
+    def __init__(self, gateway: str, interval_s: float) -> None:
+        self.task: asyncio.Task[None]
+        self.gateway = gateway
+        self.interval_s = interval_s
+        self.deadline = 0.0
+        self.limit: asyncio.Timeout | None = None
+        self.request: asyncio.Future[LiveStatusFrame | None] = (
+            asyncio.get_running_loop().create_future()
+        )
+
+    def __call__(self, observation: LiveStatusObservation) -> None:
+        if isinstance(observation, LiveStatusFrame):
+            self.request.set_result(observation)
+
+    def idle(self) -> bool:
+        return self.request.done()
+
+    def begin_poll(self) -> None:
+        # A delayed tick still gets a full acquisition timeout within its lease.
+        assert self.limit is not None
+        self.limit.reschedule(self.deadline)
+        self.request = asyncio.get_running_loop().create_future()
+
+    def extend_session(
+        self, limit: asyncio.Timeout, now: float, duration: float
+    ) -> bool:
+        deadline = now + min(duration, LIVE_POWER_MAX_SESSION_S)
+        if not self._poll_fits(now + self.interval_s, deadline):
+            return False
+        self.limit = limit
+        self.deadline = deadline
+        return True
+
+    @staticmethod
+    def _poll_fits(start: float, deadline: float) -> bool:
+        return start + _LIVE_POWER_SAMPLE_TIMEOUT_S < deadline
+
+    def reusable(self, gateway: str) -> bool:
+        return (
+            self.gateway == gateway
+            and not self.task.cancelling()
+            and not self.task.done()
+            and (
+                not self.idle()
+                or self._poll_fits(asyncio.get_running_loop().time(), self.deadline)
+            )
+        )
+
+    def finish(self) -> None:
+        error = None if self.task.cancelled() else self.task.exception()
+        if not self.idle():
+            if error is not None:
+                self.request.set_exception(error)
+            else:
+                self.request.set_result(None)
+
+    def disarm(self) -> None:
+        if self.limit is not None:
+            self.limit.reschedule(None)
+
+    def keep_until_next_poll(self, interval_s: float) -> bool:
+        assert self.limit is not None
+        next_tick = asyncio.get_running_loop().time() + interval_s
+        if not self._poll_fits(next_tick, self.deadline):
+            return False
+        self.limit.reschedule(next_tick + _LIVE_POWER_SAMPLE_TIMEOUT_S)
+        return True
+
+
 class SiteLiveStatusSessions:
     """Let the optional capture yield to an ordinary grid readback."""
 
@@ -107,6 +179,70 @@ class SiteLiveStatusSessions:
         self.charger_lease_generation = 0
         self.charger_monitoring_until = 0.0
         self._scheduled_route: _ScheduledCombinedRoute | None = None
+        self.site_stream: _SiteSampleWindow | None = None
+
+    async def stop_site_stream(self) -> None:
+        """Yield the scheduled connection to a live session or a route change."""
+        if self.site_stream is not None:
+            window = self.site_stream
+            task = window.task
+            if not task.cancelling() and not task.done():
+                # Don't let an expiring deadline interrupt websocket cleanup.
+                window.disarm()
+                task.cancel()
+            await asyncio.wait((task,))
+
+    async def scheduled_site_sample(
+        self, client: EnphaseEVClient, gateway: str, interval_s: float
+    ) -> LiveStatusFrame | None:
+        """Serialize scheduled requests on one bounded gateway subscription."""
+        while (window := self.site_stream) is not None:
+            task = window.task
+            if not window.reusable(gateway):
+                await self.stop_site_stream()
+                # Recheck ownership after yielding to other waiting samplers.
+                continue
+            if not window.idle():
+                # Only the original caller owns the timeout and idle timer.
+                return await asyncio.shield(window.request)
+            window.begin_poll()
+            break
+        else:
+            window = _SiteSampleWindow(gateway, interval_s)
+
+            def finished(_task: asyncio.Task[None]) -> None:
+                self.site_stream = None
+                window.finish()
+
+            task = asyncio.create_task(
+                capture_live_status(
+                    client,
+                    gateway,
+                    window,
+                    lambda: None,
+                    first_frame_only=True,
+                    window=window,
+                ),
+                name="Enphase scheduled site MQTT",
+            )
+            window.task = task
+            self.site_stream = window
+            task.add_done_callback(finished)
+
+        try:
+            async with asyncio.timeout(_LIVE_POWER_SAMPLE_TIMEOUT_S):
+                frame = await window.request
+        except (asyncio.CancelledError, TimeoutError):
+            if self.site_stream is window:
+                await self.stop_site_stream()
+            raise
+        if frame is not None and not task.done() and not task.cancelling():
+            if window.limit is None:
+                # A one-shot subscription is already closing after its first frame.
+                await asyncio.wait((task,))
+            elif not window.keep_until_next_poll(interval_s):
+                await self.stop_site_stream()
+        return frame
 
     def scheduled_route(
         self, gateway: str, serials: tuple[str, ...]
@@ -133,6 +269,7 @@ class SiteLiveStatusSessions:
             return
         self.readbacks += 1
         try:
+            await self.stop_site_stream()
             if (trial := self.trial) is not None:
                 if not trial.cancelling():
                     trial.cancel()
@@ -494,6 +631,7 @@ async def capture_live_status(
     receive: Callable[[LiveStatusObservation], None],
     stream_ended: Callable[[], None],
     *,
+    window: _SiteSampleWindow | None = None,
     set_deadline: Callable[[float], None] | None = None,
     first_frame_only: bool = False,
     charger_serials: tuple[str, ...] = (),
@@ -502,6 +640,8 @@ async def capture_live_status(
 ) -> None:
     """Read complete Live Status frames in one bounded, optional session."""
     sessions = self._live_status_sessions
+    if window is None:
+        await sessions.stop_site_stream()
     if sessions.readbacks or sessions.trial is not None:
         return
     sessions.trial = asyncio.current_task()
@@ -548,7 +688,11 @@ async def capture_live_status(
                 and not isinstance(duration, bool)
                 and 0 < duration < float("inf")
             ):
-                deadline = min(deadline, now + duration)
+                if window is not None and window.extend_session(limit, now, duration):
+                    first_frame_only = False
+                    deadline = window.deadline
+                else:
+                    deadline = min(deadline, now + duration)
             elif set_deadline is not None:
                 deadline = min(deadline, now + _LIVE_STATUS_MAX_SESSION_S)
             limit.reschedule(deadline)
@@ -659,6 +803,7 @@ async def capture_live_status(
                 *parameters,
                 connect_deadline=min(deadline, loop.time() + 10),
                 receive=receive_site_only,
+                skip_site=window.idle if window is not None else None,
                 stream_ended=stream_ended,
                 first_frame_only=first_frame_only,
             )
@@ -670,9 +815,13 @@ async def capture_live_status(
 
 
 async def read_live_power_sample(
-    self: EnphaseEVClient, serial_num: str
+    self: EnphaseEVClient, serial_num: str, *, interval_s: float = 0
 ) -> LiveStatusFrame | None:
-    """Close the MQTT subscription once it delivers one complete frame."""
+    """Request one fresh reading, sharing a bounded site socket across polls."""
+    if 0 < interval_s < LIVE_POWER_MAX_SESSION_S:
+        return await self._live_status_sessions.scheduled_site_sample(
+            self, serial_num, interval_s
+        )
     return (
         await read_live_power_with_chargers(
             self, serial_num, (), meter_requests=frozenset()

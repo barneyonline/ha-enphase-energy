@@ -112,15 +112,18 @@ energy counters are unchanged.
 
 ### Live Power
 
-On a metered IQ Gateway site with a battery, turn on the **Live Power** switch
-to stream one shared reading to Production Power, Consumption Power, Grid Power,
-Battery Power, and Battery Overall Charge. The switch turns itself off after
-up to 15 minutes or when the stream becomes unavailable.
+On supported IQ Gateway sites, turn on **Live Power** to stream Production
+Power. Sites without batteries also show Consumption Power and Grid Power
+when those meters are available. Battery sites require all five readings,
+including Battery Power and Battery Overall Charge. Keep the corresponding
+sensors enabled. The switch turns itself off after up to 15 minutes or when
+the stream becomes unavailable.
 
 Turn on **Enable MQTT Readings** under **Configure → Polling** to update the
-five sensors from one MQTT frame at the active polling interval between live
+site sensors from one MQTT frame at the active polling interval between live
 sessions. MQTT follows the configured fast or slow interval as the integration
-switches between them. This option is off by default. MQTT readings are
+switches between them. Site-only samples can share a connection for up to
+15 minutes when Enphase allows it. This option is off by default. MQTT readings are
 instantaneous. The cloud power calculation and its averaging setting apply when
 the sensors fall back to polling. Energy totals, control inputs, and grid
 operations continue to use their existing data sources.
@@ -128,7 +131,7 @@ operations continue to use their existing data sources.
 On supported IQ EV Chargers, the existing **Power** sensor also uses measured
 charging watts during Live Power and when scheduled MQTT samples an active
 charger. The charger sends its own readings, so its timestamp can differ from
-the five site sensors. The sensor uses its energy-based estimate when fresh
+the site sensors. The sensor uses its energy-based estimate when fresh
 charger readings are unavailable.
 
 If Enphase rate-limits MQTT, scheduled readings wait for the requested
@@ -145,11 +148,16 @@ relay requests wait until the session ends because they use the same stream.
 A dedicated relay read still takes priority when needed to confirm a grid
 change.
 
+When the gateway reports them, **Battery Mode** shows the operating mode in
+`gateway_battery_mode` and **Grid Mode** shows the generator relay in
+`generator_relay_status`. These attributes expire with the MQTT reading.
+They leave the configured System Profile and grid permissions unchanged.
+
 To add the bundled **Enphase Live Power** dashboard card, register
 `/enphase_energy/live-power-card.js` as a **JavaScript module** under
 **Settings → Dashboards → Resources**. Then edit your dashboard, choose
 **Add card → Enphase Live Power**, and select the site's **Live Power** switch.
-The card follows the five existing sensors and shows their current source.
+The card follows the available site sensors and shows their current source.
 [Live Power behavior and diagnostics](docs/api/live_status_trial.md)
 
 

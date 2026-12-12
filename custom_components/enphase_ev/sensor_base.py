@@ -315,7 +315,7 @@ class EnphaseLiveStatusSensor(EnphaseSiteSensorEntity):
     def _live_frame(self) -> LiveStatusFrame | None:
         if self._calculating_polled_state or self._live_status is None:
             return None
-        return self._live_status.snapshot
+        return self._live_status.frame_for(self._key)
 
     @property
     def available(self) -> bool:

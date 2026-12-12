@@ -532,9 +532,12 @@ class EnphaseLivePowerCard extends HTMLElement {
       }
     }
     const source = state.attributes.source ?? "polling";
-    const states = Object.fromEntries(READING_KEYS.map((key) =>
-      [key, hass.states[state.attributes.power_entities[key]]]
-    ));
+    const entitiesByKey = state.attributes.power_entities;
+    const states = Object.fromEntries(READING_KEYS
+      .filter((key) => entitiesByKey[key])
+      .map((key) => [key, hass.states[entitiesByKey[key]]]));
+    for (const key of READING_KEYS) this.readings[key].hidden = !entitiesByKey[key];
+    this.summary.hidden = !entitiesByKey.battery_charge_pct && !state.attributes.context_entities?.system_profile;
     const readings = Object.values(states);
     const stamp = states.solar_w?.attributes[FRAME_TIMESTAMP];
     const synchronized = source === "polling"
@@ -645,7 +648,7 @@ class EnphaseLivePowerCard extends HTMLElement {
     const powerMatch = stamp && batteryCharge?.attributes.power_match;
     // An optional PowerMatch message can drop out of an otherwise complete frame.
     // Preserve the row until polling resumes, without carrying over old readings.
-    if (!stamp) this.powerMatchRow.hidden = true;
+    if (!stamp || !batteryCharge) this.powerMatchRow.hidden = true;
     if (powerMatch) this.powerMatchRow.hidden = false;
     if (!this.powerMatchRow.hidden) {
       setText(this.powerMatchRow.querySelector(".setting .label"), this.entityName("switch", "power_match"));

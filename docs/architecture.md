@@ -978,6 +978,15 @@ resumes when the integration returns to cloud readings. Diagnostic samples keep
 their endpoint cache and health checks and stay outside coordinator snapshot
 equality.
 
+The site-only MQTT reader shares a bounded connection across scheduled ticks
+when the authorizer lifetime covers another interval. It consumes packets
+between ticks without decoding meter data or advancing sensor freshness.
+The next pending sample accepts one complete frame. Site discovery determines
+the required meter groups. Production is mandatory, battery sites require all
+groups, and absent channels on battery-free sites remain unset. The optional
+gateway mode and generator relay use the same frame lifetime and never feed
+control confirmation.
+
 Scheduled MQTT reads honor Retry-After and use a two-minute cooldown on a
 headerless HTTP 429. A rate-limited broker handshake ends that acquisition
 without a second socket. Already published readings retain their normal expiry.
