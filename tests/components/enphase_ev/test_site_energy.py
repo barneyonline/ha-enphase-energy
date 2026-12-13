@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from fractions import Fraction
 from functools import partial
@@ -23,6 +24,7 @@ from custom_components.enphase_ev.api_parsers import (
     normalize_lifetime_energy_payload,
 )
 from custom_components.enphase_ev.const import DIRECTIONAL_BATTERY_ENERGY_FIELDS
+from custom_components.enphase_ev.coordinator import EnphaseCoordinator
 from custom_components.enphase_ev.directional_battery_energy import (
     DirectionalBatteryEnergy,
     _BatteryHistory,
@@ -8334,11 +8336,16 @@ async def test_absent_primary_clock_can_publish_totals(coordinator_factory, meta
     assert coord.energy.site_energy_fetch_diagnostics["source_progress"] == "missing"
 
 
-async def _restore_energy_sensor(hass, coord, stored, key):
+def _prepare_energy_sensor(hass, coord, stored, key):
     sensor = EnphaseSiteEnergySensor(coord, key, key, key)
     sensor.hass = hass
     sensor.async_get_last_extra_data = AsyncMock(return_value=stored)
     sensor.async_get_last_state = AsyncMock(return_value=None)
+    return sensor
+
+
+async def _restore_energy_sensor(hass, coord, stored, key):
+    sensor = _prepare_energy_sensor(hass, coord, stored, key)
     await sensor.async_added_to_hass()
     return sensor
 
@@ -8462,7 +8469,7 @@ async def test_site_energy_revision_refresh_and_reset(coordinator_factory, monke
             )
         )
         await coord.energy._async_refresh_site_energy(force=True)
-        return sensor.native_value
+        return _process_daily_value(sensor)
 
     assert await refresh(0, [100000, 1000]) == 101
     assert await refresh(5, [80000, 1000]) == 101
@@ -8487,6 +8494,11 @@ def _site_daily_payload(minute, day, **extra):
 def _site_daily_report(coord, sensor, minute, day, **extra):
     payload = _site_daily_payload(minute, day, **extra)
     coord.energy.site_energy, _ = coord.energy._aggregate_site_energy(payload)
+    return _process_daily_value(sensor)
+
+
+def _process_daily_value(sensor):
+    sensor._process_daily_report()
     return sensor.native_value
 
 
@@ -8495,9 +8507,9 @@ def _consumption_report(coord, sensor, minute, values, day=11, **extra):
 
 
 @pytest.fixture
-def enphase_consumption_at_100_kwh(coordinator_factory):
+async def enphase_consumption_at_100_kwh(hass, coordinator_factory):
     coord = coordinator_factory()
-    sensor = EnphaseSiteEnergySensor(coord, "consumption", "consumption", "Consumption")
+    sensor = await _restore_energy_sensor(hass, coord, None, "consumption")
     assert _consumption_report(coord, sensor, 0, [90000, 10000]) == 100
     return partial(_consumption_report, coord, sensor), sensor
 
@@ -8513,8 +8525,23 @@ def enphase_consumption_at_100_kwh(coordinator_factory):
 def test_daily_credit_does_not_repeat_unverified_growth(
     enphase_consumption_at_100_kwh, metadata
 ):
-    report, _ = enphase_consumption_at_100_kwh
+    report, sensor = enphase_consumption_at_100_kwh
+    coord = sensor._coord
     assert report(5, [90000, 11000], **metadata) == 101
+    assert sensor.native_value == 101
+    assert coord.energy.continuity_diagnostics("consumption") == {
+        "published_kwh": 101,
+        "source_wh": 101000,
+        "gap_wh": 0,
+        "reserved_wh": 1000,
+        "remaining_credit_wh": None,
+        "status": "awaiting_daily_report",
+    }
+    # An old report cannot re-establish evidence after an unverified increase.
+    assert report(0, [90000, 10000]) == 101
+    replay = coord.energy.continuity_diagnostics("consumption")
+    assert replay["status"] == "awaiting_daily_report"
+    assert replay["remaining_credit_wh"] is None
     assert report(10, [80000, 10000]) == 101
     assert report(15, [80000, 11000]) == 101
     assert report(20, [80000, 11200]) == 101.2
@@ -8704,3 +8731,372 @@ def test_missing_day_does_not_erase_peak(enphase_consumption_at_100_kwh):
     assert report(0, [90000, None, 0], day=12) == 100
     assert report(5, [90000, 9800, 200], day=12) == 100
     assert report(10, [90000, 9800, 300], day=12) == 100.1
+
+
+@dataclass
+class _SolarRestore:
+    coord: EnphaseCoordinator
+    sensor: EnphaseSiteEnergySensor
+    start: datetime
+
+
+@dataclass
+class _SolarHistory(_SolarRestore):
+    query: Mock
+    states: list[SimpleNamespace]
+
+
+@pytest.fixture
+def enphase_solar_restore(hass, coordinator_factory, monkeypatch):
+    """Site upgrading from a legacy total with no saved daily counters."""
+    from homeassistant.util import dt as dt_util
+
+    coord = coordinator_factory()
+    sensor = _prepare_energy_sensor(hass, coord, None, "solar_production")
+    sensor.entity_id = "sensor.enphase_solar"
+    sensor.async_get_last_sensor_data = AsyncMock(
+        return_value=SimpleNamespace(native_value=38016.38)
+    )
+    start = datetime(2026, 12, 13, tzinfo=timezone(timedelta(hours=11)))
+    monkeypatch.setattr(dt_util, "start_of_local_day", lambda: start)
+    return _SolarRestore(coord, sensor, start)
+
+
+@pytest.fixture
+def enphase_legacy_solar(hass, enphase_solar_restore, monkeypatch):
+    """Provide a controllable Recorder closing state."""
+    from homeassistant.components import recorder
+    from homeassistant.components.recorder import history
+
+    site = enphase_solar_restore
+    start = site.start
+    sensor = site.sensor
+    prior = SimpleNamespace(
+        last_updated=start - timedelta(minutes=4),
+        state="38016.38",
+        attributes={"unit_of_measurement": "kWh"},
+    )
+    query = Mock(return_value={sensor.entity_id: [prior]})
+    monkeypatch.setattr(history, "get_significant_states", query)
+    read = AsyncMock(side_effect=lambda job: job())
+    monkeypatch.setattr(
+        recorder,
+        "get_instance",
+        lambda hass: SimpleNamespace(async_add_executor_job=read),
+    )
+    monkeypatch.setattr(
+        hass.config, "components", hass.config.components | {"recorder"}
+    )
+    return _SolarHistory(
+        site.coord, sensor, start, query, query.return_value[sensor.entity_id]
+    )
+
+
+def _solar_report(site, minute, today, day=13):
+    return _site_daily_report(
+        site.coord,
+        site.sensor,
+        minute,
+        day,
+        start_date=f"2026-12-{day-1}",
+        production=[37999956, today],
+    )
+
+
+async def _assert_solar_hold(site, day=13):
+    await site.sensor.async_added_to_hass()
+    assert _solar_report(site, 0, 5504, day=day) == 38016.38
+    assert _solar_report(site, 5, 5654, day=day) == 38016.38
+
+
+@pytest.mark.parametrize("reset", [False, True])
+async def test_enphase_upgrade_recorder_history(
+    recorder_mock, hass, enphase_solar_restore, reset
+):
+    """Exercise the carried state and attribute-only rows in HA's actual database."""
+    from pytest_homeassistant.components.recorder.common import (
+        async_wait_recording_done,
+    )
+
+    site = enphase_solar_restore
+    attrs = {"unit_of_measurement": "kWh"}
+    hass.states.async_set(
+        site.sensor.entity_id,
+        "38016.38",
+        attrs,
+        timestamp=(site.start - timedelta(minutes=10)).timestamp(),
+    )
+    if reset:
+        hass.states.async_set(
+            site.sensor.entity_id,
+            "38016.38",
+            {**attrs, "last_reset_at": "2026-12-12"},
+            timestamp=(site.start - timedelta(minutes=3)).timestamp(),
+        )
+    await async_wait_recording_done(hass)
+    await site.sensor.async_added_to_hass()
+    assert _solar_report(site, 0, 5504) == 38016.38
+    assert _solar_report(site, 5, 5654) == (38016.38 if reset else 38016.53)
+
+
+async def test_no_closing_state_keeps_hold(enphase_legacy_solar):
+    site = enphase_legacy_solar
+    site.states[0].last_updated = site.start
+    await _assert_solar_hold(site)
+
+
+async def test_same_day_conflict_before_matching_restart(enphase_legacy_solar):
+    site = enphase_legacy_solar
+    for minute, value in [(10, "38017.38"), (20, "38016.38")]:
+        site.states.append(
+            SimpleNamespace(
+                last_updated=site.start + timedelta(minutes=minute),
+                state=value,
+                attributes={"unit_of_measurement": "kWh"},
+            )
+        )
+    await _assert_solar_hold(site)
+
+
+async def test_daily_report_replay_and_composition_change(hass, coordinator_factory):
+    coord = coordinator_factory()
+    sensor = await _restore_energy_sensor(hass, coord, None, "grid_import")
+    for field in ("import", "import", "grid_home"):
+        assert (
+            _site_daily_report(coord, sensor, 0, 11, **{field: [90000, 10000]}) == 100
+        )
+        assert (
+            coord.energy.continuity_diagnostics("grid_import")["status"] == "tracking"
+        )
+
+
+async def test_enphase_legacy_solar_correction_at_upgrade(hass, enphase_legacy_solar):
+    """Only advance beyond verified previous-day totals, never backfill."""
+    site = enphase_legacy_solar
+    await site.sensor.async_added_to_hass()
+    assert _solar_report(site, 0, 5504) == 38016.38
+    assert _solar_report(site, 5, 5654) == 38016.53
+    assert site.sensor.native_value == 38016.53
+    assert site.coord.energy.continuity_diagnostics("solar_production") == {
+        "published_kwh": 38016.53,
+        "source_wh": 38005610,
+        "reserved_wh": 0,
+        "gap_wh": 10920,
+        "remaining_credit_wh": 0,
+        "status": "tracking",
+    }
+    entity_id = site.sensor.entity_id
+    site.sensor = await _restore_energy_sensor(
+        hass, site.coord, site.sensor.extra_restore_state_data, "solar_production"
+    )
+    assert _solar_report(site, 10, 5754) == 38016.63
+    midnight = site.start.astimezone(timezone.utc)
+    site.query.assert_called_once_with(
+        hass,
+        midnight - timedelta(minutes=5),
+        None,
+        [entity_id],
+        significant_changes_only=False,
+    )
+
+
+@pytest.mark.parametrize(
+    "state,unit,reset,minutes_before",
+    [
+        ("38015.38", "kWh", None, 3),
+        ("38016.38", "Wh", None, 3),
+        ("38016.38", "kWh", "2026-12-12", 3),
+        ("38017.38", "kWh", None, 0),
+        ("38017.38", "kWh", None, -120),
+        ("unavailable", "kWh", None, 3),
+    ],
+)
+async def test_legacy_closing_state_must_match(
+    enphase_legacy_solar, state, unit, reset, minutes_before
+):
+    site = enphase_legacy_solar
+    site.states.append(
+        SimpleNamespace(
+            last_updated=site.start - timedelta(minutes=minutes_before),
+            state=state,
+            attributes={"unit_of_measurement": unit, "last_reset_at": reset},
+        )
+    )
+    await _assert_solar_hold(site)
+    status = site.coord.energy.continuity_diagnostics("solar_production")
+    assert status["status"] == "holding"
+    assert status["remaining_credit_wh"] == 10770
+
+
+@pytest.mark.parametrize("error", [None, RuntimeError("Recorder unavailable")])
+async def test_missing_recorder_history_keeps_hold(enphase_legacy_solar, error):
+    site = enphase_legacy_solar
+    site.query.return_value = {}
+    site.query.side_effect = error
+    await _assert_solar_hold(site)
+
+
+async def test_intervening_increase_invalidates_midnight_floor(enphase_legacy_solar):
+    site = enphase_legacy_solar
+    await site.sensor.async_added_to_hass()
+    assert (
+        _site_daily_report(
+            site.coord,
+            site.sensor,
+            0,
+            13,
+            start_date="2026-12-12",
+            production=[38010000, 7380],
+            update_pending=True,
+        )
+        == 38017.38
+    )
+    assert _solar_report(site, 5, 5504) == 38017.38
+    assert _solar_report(site, 10, 5654) == 38017.38
+
+
+async def test_enphase_recorder_unavailable_at_restore(
+    enphase_legacy_solar, monkeypatch
+):
+    from homeassistant.components import recorder
+
+    monkeypatch.setattr(
+        recorder, "get_instance", Mock(side_effect=KeyError("recorder"))
+    )
+    await _assert_solar_hold(enphase_legacy_solar)
+
+
+async def test_legacy_history_only_applies_on_matching_day(enphase_legacy_solar):
+    site = enphase_legacy_solar
+    await _assert_solar_hold(site, day=12)
+
+
+async def test_enphase_daily_updates_are_independent_of_property_reads(
+    enphase_legacy_solar, monkeypatch
+):
+    site = enphase_legacy_solar
+    monkeypatch.setattr(site.sensor, "async_write_ha_state", Mock())
+    site.sensor._handle_coordinator_update()
+    site.sensor.async_write_ha_state.assert_not_called()
+    await site.sensor.async_added_to_hass()
+    for minute, today, before, after in [
+        (0, 5504, 38016.38, 38016.38),
+        (5, 5654, 38016.38, 38016.53),
+    ]:
+        site.coord.energy.site_energy, _ = site.coord.energy._aggregate_site_energy(
+            _site_daily_payload(
+                minute, 13, start_date="2026-12-12", production=[37999956, today]
+            )
+        )
+        assert site.sensor.native_value == before
+        assert (
+            site.coord.energy.continuity_diagnostics("solar_production")["status"]
+            == "awaiting_daily_report"
+        )
+        site.sensor._handle_coordinator_update()
+        assert site.sensor.native_value == after
+        assert (
+            site.coord.energy.continuity_diagnostics("solar_production")["status"]
+            == "tracking"
+        )
+
+
+async def test_enphase_daily_reset_keeps_processing_pending_reports(
+    hass, coordinator_factory
+):
+    coord = coordinator_factory()
+    sensor = await _restore_energy_sensor(hass, coord, None, "consumption")
+    assert _consumption_report(coord, sensor, 0, [90000, 10000]) == 100
+    for value in (1000, 1100):
+        coord.energy.site_energy = {
+            "consumption": {
+                "value_kwh": value / 1000,
+                "last_reset_at": "2026-12-11T09:05:00Z",
+            }
+        }
+        sensor._process_daily_report()
+        assert sensor.native_value == value / 1000
+
+
+async def test_enphase_continuity_before_first_publication(hass, coordinator_factory):
+    coord = coordinator_factory()
+    await _restore_energy_sensor(hass, coord, None, "consumption")
+    coord.energy.site_energy, _ = coord.energy._aggregate_site_energy(
+        _site_daily_payload(0, 11, consumption=[90000, 10000])
+    )
+    assert coord.energy.continuity_diagnostics("consumption") is None
+
+
+async def test_continuity_does_not_change_publication(hass, coordinator_factory):
+    coord = coordinator_factory()
+    key = "consumption"
+    coord.energy.site_energy, _ = coord.energy._aggregate_site_energy(
+        _site_daily_payload(0, 11, consumption=[90000, 10000])
+    )
+    first = coord._build_integration_snapshot({})
+    sensor = await _restore_energy_sensor(hass, coord, None, key)
+    assert sensor.native_value == 100
+    assert coord.energy.continuity_diagnostics(key)["status"] == "tracking"
+    assert (
+        coord._build_integration_snapshot({}).features.site_energy
+        is first.features.site_energy
+    )
+    coord.energy.site_energy = {}
+    assert coord.energy.continuity_diagnostics(key) is None
+    coord.energy.site_energy, _ = coord.energy._aggregate_site_energy(
+        _site_daily_payload(0, 11, consumption=[90000, 10000])
+    )
+    remove = coord.energy.register_continuity_reader(key, Mock(return_value=None))
+    remove_replacement = coord.energy.register_continuity_reader(
+        key, Mock(return_value={"published_kwh": 100})
+    )
+    remove()
+    assert coord.energy.continuity_diagnostics(key) == {"published_kwh": 100}
+    remove_replacement()
+    assert coord.energy.continuity_diagnostics(key) is None
+
+
+@pytest.mark.parametrize("checkpoint", [True, False])
+async def test_pending_report_shows_current_gap(hass, coordinator_factory, checkpoint):
+    coord = coordinator_factory()
+    sensor = await _restore_energy_sensor(hass, coord, None, "consumption")
+    if checkpoint:
+        assert _consumption_report(coord, sensor, 0, [90000, 10000]) == 100
+    else:
+        sensor._restored_value = 100
+    assert (
+        _consumption_report(coord, sensor, 5, [80000, 10000], update_pending=True)
+        == 100
+    )
+    assert coord.energy.continuity_diagnostics("consumption") == {
+        "published_kwh": 100,
+        "source_wh": 90000,
+        "gap_wh": 10000,
+        "reserved_wh": 0 if checkpoint else None,
+        "remaining_credit_wh": None,
+        "status": "awaiting_daily_report",
+    }
+
+
+async def test_grid_export_gap_includes_source_below_migration_offset(
+    hass, coordinator_factory
+):
+    """A 20 to 15 kWh revision remains 5 kWh even with a 16 kWh offset."""
+    coord = coordinator_factory()
+    sensor = await _restore_energy_sensor(hass, coord, None, "grid_export")
+    sensor._restored_value = 4.0
+    for minute, previous_battery in [(0, 16000), (5, 11000)]:
+        assert (
+            _site_daily_report(
+                coord,
+                sensor,
+                minute,
+                11,
+                solar_grid=[3000, 1000],
+                battery_grid=[previous_battery, 0],
+            )
+            == 4.0
+        )
+    status = coord.energy.continuity_diagnostics("grid_export")
+    assert status["source_wh"] == 15000
+    assert status["gap_wh"] == 5000
