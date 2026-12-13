@@ -841,9 +841,23 @@ reading arrives. After a gap of multiple days it seeds a new comparison.
 Suspected resets cannot replace the saved baseline.
 
 The adjustment stays on the entity so power calculations retain their original
-inputs. A change of source fields or start date seeds a new comparison.
-Without a comparable daily checkpoint, the sensor reserves any deficit against
-the first day's energy to avoid counting a recovery as usage.
+inputs. Once daily accounting is active, the entity processes reports after
+restore and on coordinator updates. Reading the value leaves credit unchanged. A change of source fields or start date seeds a new comparison.
+For a restored total without a daily checkpoint, the sensor checks Recorder
+once on its executor. The query starts five minutes before local midnight,
+includes the starting state and attribute-only changes, and continues through
+restore. The closing state and all later records must match the restored kWh
+total and reset marker. Only the first complete report for that local day
+can use this evidence, and only while the published total still matches.
+It seeds today's counter without reserving the historical deficit. Otherwise
+the sensor reserves the deficit against the first day's energy. Existing
+checkpoints, including midnight redistribution and pending credit, take
+precedence. No Recorder data is rewritten.
+
+Diagnostics combine the current unguarded source total with the entity's
+saved credit on demand. The manager keeps both the source reference and the
+reader outside publication snapshots. Missing or rejected daily samples
+leave the remaining credit unknown, even when a source gap is available.
 
 Missing or nonfinite flow data retains the latest accepted finite value, and
 nonfinite restore data cannot establish a baseline. A new confirmed reset
