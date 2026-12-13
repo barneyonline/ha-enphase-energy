@@ -4,7 +4,6 @@ import asyncio
 from datetime import timedelta
 import json
 from pathlib import Path
-import shutil
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -122,12 +121,13 @@ def _slot(slot_id: str, **overrides):
     return base
 
 
-def _reset_schedule_storage(path: Path) -> None:
-    if path.exists():
-        if path.is_dir():
-            shutil.rmtree(path)
-        else:
-            path.unlink()
+@pytest.fixture
+def enphase_schedule_storage_path(hass, tmp_path, monkeypatch) -> Path:
+    """Keep real schedule files private to each test and worker."""
+    monkeypatch.setattr(hass.config, "config_dir", str(tmp_path))
+    path = Path(hass.config.path(".storage", SCHEDULE_DOMAIN))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    return path
 
 
 async def _setup_sync(hass, entry, payload):
@@ -2018,10 +2018,9 @@ def test_schedule_sync_off_peak_eligible_defaults_true(hass) -> None:
 
 
 @pytest.mark.asyncio
-async def test_schedule_sync_sanitizes_schedule_storage_times(hass) -> None:
-    storage_path = Path(hass.config.path(".storage", SCHEDULE_DOMAIN))
-    storage_path.parent.mkdir(parents=True, exist_ok=True)
-    _reset_schedule_storage(storage_path)
+async def test_schedule_sync_sanitizes_schedule_storage_times(
+    hass, enphase_schedule_storage_path
+) -> None:
     raw = {
         "version": 1,
         "key": "schedule",
@@ -2039,63 +2038,59 @@ async def test_schedule_sync_sanitizes_schedule_storage_times(hass) -> None:
             ]
         },
     }
-    storage_path.write_text(json.dumps(raw), encoding="utf-8")
+    enphase_schedule_storage_path.write_text(json.dumps(raw), encoding="utf-8")
 
     sync = ScheduleSync(hass, SimpleNamespace(), None)
     assert await sync._sanitize_schedule_storage() is True
 
-    updated = json.loads(storage_path.read_text(encoding="utf-8"))
+    updated = json.loads(enphase_schedule_storage_path.read_text(encoding="utf-8"))
     entry = updated["data"]["items"][0][CONF_THURSDAY][0]
     assert entry[CONF_FROM] == "18:00:00"
     assert entry[CONF_TO] == "23:59:59"
 
 
 @pytest.mark.asyncio
-async def test_schedule_sync_sanitize_storage_missing_file(hass) -> None:
-    storage_path = Path(hass.config.path(".storage", SCHEDULE_DOMAIN))
-    _reset_schedule_storage(storage_path)
+async def test_schedule_sync_sanitize_storage_missing_file(
+    hass, enphase_schedule_storage_path
+) -> None:
+    assert not enphase_schedule_storage_path.exists()
+    sync = ScheduleSync(hass, SimpleNamespace(), None)
+    assert await sync._sanitize_schedule_storage() is False
+
+
+@pytest.mark.asyncio
+async def test_schedule_sync_sanitize_storage_load_error(
+    hass, enphase_schedule_storage_path
+) -> None:
+    enphase_schedule_storage_path.mkdir(parents=True, exist_ok=True)
 
     sync = ScheduleSync(hass, SimpleNamespace(), None)
     assert await sync._sanitize_schedule_storage() is False
 
 
 @pytest.mark.asyncio
-async def test_schedule_sync_sanitize_storage_load_error(hass) -> None:
-    storage_path = Path(hass.config.path(".storage", SCHEDULE_DOMAIN))
-    _reset_schedule_storage(storage_path)
-    storage_path.mkdir(parents=True, exist_ok=True)
+@pytest.mark.parametrize(
+    "data",
+    [
+        pytest.param("bad", id="data-not-dict"),
+        pytest.param({"items": "bad"}, id="items-not-list"),
+    ],
+)
+async def test_schedule_sync_sanitize_storage_invalid_structure(
+    hass, enphase_schedule_storage_path, data
+) -> None:
+    enphase_schedule_storage_path.write_text(
+        json.dumps({"data": data}), encoding="utf-8"
+    )
 
     sync = ScheduleSync(hass, SimpleNamespace(), None)
     assert await sync._sanitize_schedule_storage() is False
 
 
 @pytest.mark.asyncio
-async def test_schedule_sync_sanitize_storage_data_not_dict(hass) -> None:
-    storage_path = Path(hass.config.path(".storage", SCHEDULE_DOMAIN))
-    storage_path.parent.mkdir(parents=True, exist_ok=True)
-    _reset_schedule_storage(storage_path)
-    storage_path.write_text(json.dumps({"data": "bad"}), encoding="utf-8")
-
-    sync = ScheduleSync(hass, SimpleNamespace(), None)
-    assert await sync._sanitize_schedule_storage() is False
-
-
-@pytest.mark.asyncio
-async def test_schedule_sync_sanitize_storage_items_not_list(hass) -> None:
-    storage_path = Path(hass.config.path(".storage", SCHEDULE_DOMAIN))
-    storage_path.parent.mkdir(parents=True, exist_ok=True)
-    _reset_schedule_storage(storage_path)
-    storage_path.write_text(json.dumps({"data": {"items": "bad"}}), encoding="utf-8")
-
-    sync = ScheduleSync(hass, SimpleNamespace(), None)
-    assert await sync._sanitize_schedule_storage() is False
-
-
-@pytest.mark.asyncio
-async def test_schedule_sync_sanitize_storage_skips_invalid_items(hass) -> None:
-    storage_path = Path(hass.config.path(".storage", SCHEDULE_DOMAIN))
-    storage_path.parent.mkdir(parents=True, exist_ok=True)
-    _reset_schedule_storage(storage_path)
+async def test_schedule_sync_sanitize_storage_skips_invalid_items(
+    hass, enphase_schedule_storage_path
+) -> None:
     raw = {
         "data": {
             "items": [
@@ -2109,17 +2104,16 @@ async def test_schedule_sync_sanitize_storage_skips_invalid_items(hass) -> None:
             ]
         }
     }
-    storage_path.write_text(json.dumps(raw), encoding="utf-8")
+    enphase_schedule_storage_path.write_text(json.dumps(raw), encoding="utf-8")
 
     sync = ScheduleSync(hass, SimpleNamespace(), None)
     assert await sync._sanitize_schedule_storage() is False
 
 
 @pytest.mark.asyncio
-async def test_schedule_sync_sanitize_storage_save_error(hass, monkeypatch) -> None:
-    storage_path = Path(hass.config.path(".storage", SCHEDULE_DOMAIN))
-    storage_path.parent.mkdir(parents=True, exist_ok=True)
-    _reset_schedule_storage(storage_path)
+async def test_schedule_sync_sanitize_storage_save_error(
+    hass, enphase_schedule_storage_path, monkeypatch
+) -> None:
     raw = {
         "data": {
             "items": [
@@ -2127,7 +2121,7 @@ async def test_schedule_sync_sanitize_storage_save_error(hass, monkeypatch) -> N
             ]
         }
     }
-    storage_path.write_text(json.dumps(raw), encoding="utf-8")
+    enphase_schedule_storage_path.write_text(json.dumps(raw), encoding="utf-8")
 
     def _raise(*_args, **_kwargs):
         raise RuntimeError("boom")

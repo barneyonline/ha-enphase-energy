@@ -18,6 +18,8 @@ from tests.components.enphase_ev.test_api_client_methods import (
     _make_cre,
 )
 
+pytestmark = pytest.mark.no_enphase_session_stubs
+
 
 def test_debug_request_without_query_redacts_site_path():
     client = _make_client()
