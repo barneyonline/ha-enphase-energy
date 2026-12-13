@@ -37,6 +37,7 @@ All notable changes to this project will be documented in this file.
 
 ### 🔄 Other changes
 
+- Restore automatic pull request assignment using the Tests workflow, including for contributions from forks.
 - Consolidate sensor handling and update the pinned setup-uv GitHub Action to 10.4.2. (#1050, #1064)
 
 ## v5.8.0b2 - 2026-12-12

@@ -1,8 +1,11 @@
 name: Auto-Assign PRs
 
+# Run trusted default-branch code for fork and same-repository PRs alike.
+# Never check out the PR or consume artifacts from the triggering run.
 on:
-  pull_request_target:
-    types: [opened, ready_for_review, reopened, synchronize]
+  workflow_run:
+    workflows: [Tests]
+    types: [requested]
 
 permissions:
   pull-requests: write
@@ -10,26 +13,42 @@ permissions:
 
 jobs:
   auto-assign:
+    if: github.event.workflow_run.event == 'pull_request'
     runs-on: ubuntu-latest
     steps:
       - name: Assign and request review
-        uses: actions/github-script@v9
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         with:
           script: |
-            const { owner, repo } = context.repo;
-            const pr = context.payload.pull_request;
+            const run = context.payload.workflow_run;
             const login = 'barneyonline';
+            const source = run.head_repository;
+            if (!source || !run.head_branch || !run.head_sha) return;
 
-            // Assign to self (idempotent)
-            await github.rest.issues.addAssignees({
-              owner, repo, issue_number: pr.number, assignees: [login],
-            }).catch(() => {});
+            // GitHub may omit linked PRs for forks. Match the current source
+            // repository, branch and commit before changing any open PR.
+            const linked = run.pull_requests ?? [];
+            const pulls = await github.paginate(github.rest.pulls.list, {
+              ...context.repo, state: 'open', per_page: 100,
+              head: `${source.owner.login}:${run.head_branch}`,
+            });
+            for (const pr of pulls) {
+              if (pr.head.repo?.id !== source.id || pr.head.ref !== run.head_branch ||
+                  pr.head.sha !== run.head_sha ||
+                  (linked.length && !linked.some(item => item.number === pr.number))) continue;
 
-            // Request review from self (no-op if author is same)
-            const managed = pr.labels.some(label => label.name === 'automation/hal') ||
-              /^codex\/(?:issue-|bugfix-|release-|autonomous-maintenance(?:$|\/))/.test(pr.head.ref);
-            if (!managed) {
+              if (!pr.assignees.some(user => user.login === login)) {
+                await github.rest.issues.addAssignees({
+                  ...context.repo, issue_number: pr.number, assignees: [login],
+                });
+              }
+
+              const managed = pr.labels.some(label => label.name === 'automation/hal') ||
+                /^codex\/(?:issue-|bugfix-|release-|autonomous-maintenance(?:$|\/))/.test(pr.head.ref);
+              if (managed || pr.draft || pr.user.login === login ||
+                  pr.requested_reviewers?.some(user => user.login === login)) continue;
+
               await github.rest.pulls.requestReviewers({
-                owner, repo, pull_number: pr.number, reviewers: [login],
-              }).catch(() => {});
+                ...context.repo, pull_number: pr.number, reviewers: [login],
+              });
             }

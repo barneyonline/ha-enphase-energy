@@ -43,7 +43,13 @@ class RepositoryChecksTests(unittest.TestCase):
         )
         events = workflow["on"]
         self.assertIn("pull_request", events)
-        self.assertFalse(events["pull_request"])
+        # Keep all default PR events without branch or path filters. The extra
+        # event lets assignment request review when a draft becomes ready.
+        self.assertEqual({"types"}, set(events["pull_request"]))
+        self.assertCountEqual(
+            ["opened", "reopened", "synchronize", "ready_for_review"],
+            events["pull_request"]["types"],
+        )
         self.assertEqual({"main", "release/**"}, set(events["push"]["branches"]))
         self.assertNotIn("paths", events["push"])
 
