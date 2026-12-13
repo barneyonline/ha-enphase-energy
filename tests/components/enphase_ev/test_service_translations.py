@@ -1,20 +1,39 @@
 from __future__ import annotations
 
 import ast
+from collections.abc import Mapping
+from functools import cache
 import json
 import pathlib
 import re
+from types import MappingProxyType
 
+import pytest
 import yaml
 
 ROOT = pathlib.Path(__file__).resolve().parents[3] / "custom_components" / "enphase_ev"
 PLACEHOLDER_RE = re.compile(r"{([A-Za-z_][A-Za-z0-9_]*)}")
 
+pytestmark = pytest.mark.no_enphase_session_stubs
+
+
+@cache
+def _catalog(path: pathlib.Path) -> Mapping[str, object]:
+    """Parse each catalog once and protect nested objects from accidental writes."""
+    return json.loads(path.read_text(encoding="utf-8"), object_hook=MappingProxyType)
+
+
+@pytest.fixture(scope="module", autouse=True)
+def clear_enphase_catalog_cache():
+    yield
+    _flat_catalog.cache_clear()
+    _catalog.cache_clear()
+
 
 def _flatten_catalog(value: object, prefix: tuple[str, ...] = ()) -> dict[str, object]:
     """Return every catalog leaf keyed by its dotted path."""
 
-    if isinstance(value, dict):
+    if isinstance(value, Mapping):
         flattened: dict[str, object] = {}
         for key, child in value.items():
             flattened.update(_flatten_catalog(child, (*prefix, str(key))))
@@ -27,10 +46,16 @@ def _flatten_catalog(value: object, prefix: tuple[str, ...] = ()) -> dict[str, o
     return {".".join(prefix): value}
 
 
-def _catalog_has_path(catalog: dict[str, object], path: str) -> bool:
+@cache
+def _flat_catalog(path: pathlib.Path) -> Mapping[str, object]:
+    """Share dotted translation keys across checks of the same file."""
+    return MappingProxyType(_flatten_catalog(_catalog(path)))
+
+
+def _catalog_has_path(catalog: Mapping[str, object], path: str) -> bool:
     value: object = catalog
     for part in path.split("."):
-        if not isinstance(value, dict) or part not in value:
+        if not isinstance(value, Mapping) or part not in value:
             return False
         value = value[part]
     return True
@@ -141,15 +166,11 @@ def _intentional_identical_translation(
 def test_translation_catalogs_cover_every_canonical_leaf() -> None:
     """Require complete, non-empty locale catalogs with matching placeholders."""
 
-    canonical = _flatten_catalog(
-        json.loads((ROOT / "strings.json").read_text(encoding="utf-8"))
-    )
+    canonical = _flat_catalog(ROOT / "strings.json")
     assert all(isinstance(value, str) and value.strip() for value in canonical.values())
 
     for locale_path in sorted((ROOT / "translations").glob("*.json")):
-        translated = _flatten_catalog(
-            json.loads(locale_path.read_text(encoding="utf-8"))
-        )
+        translated = _flat_catalog(locale_path)
         missing = sorted(set(canonical) - set(translated))
         extra = sorted(set(translated) - set(canonical))
         assert not missing, f"{locale_path.name} missing translation paths: {missing}"
@@ -194,9 +215,7 @@ def test_charger_authentication_disabled_translations_use_device_sense() -> None
     path = "entity.sensor.charger_authentication.state.disabled"
 
     for locale, expected_value in expected.items():
-        catalog = json.loads(
-            (ROOT / "translations" / f"{locale}.json").read_text(encoding="utf-8")
-        )
+        catalog = _catalog(ROOT / "translations" / f"{locale}.json")
         assert _at_path(catalog, path) == expected_value
 
 
@@ -207,7 +226,7 @@ def test_non_english_catalogs_preserve_envoy_brand_name() -> None:
     for locale_path in sorted((ROOT / "translations").glob("*.json")):
         if locale_path.stem == "en" or locale_path.stem.startswith("en-"):
             continue
-        catalog = json.loads(locale_path.read_text(encoding="utf-8"))
+        catalog = _catalog(locale_path)
         assert re.search(
             r"\bEnvoy\b", _at_path(catalog, path)
         ), f"{locale_path.name} must preserve the Envoy product name"
@@ -234,26 +253,23 @@ def test_guided_tariff_fields_are_not_copied_from_danish() -> None:
         "export_off_peak_rate",
         "device_id",
     }
-    catalogs = {
-        path.stem: json.loads(path.read_text(encoding="utf-8"))
-        for path in sorted((ROOT / "translations").glob("*.json"))
-        if path.stem == "da" or (path.stem != "en" and not path.stem.startswith("en-"))
-    }
 
-    def guided_fields(catalog: dict[str, object]) -> dict[str, object]:
-        flattened = _flatten_catalog(catalog)
+    def guided_fields(catalog_path: pathlib.Path) -> dict[str, object]:
         return {
             path: value
-            for path, value in flattened.items()
+            for path, value in _flat_catalog(catalog_path).items()
             if path.startswith("services.update_tariff.fields.")
             and path.split(".")[3] in field_names
         }
 
-    danish = guided_fields(catalogs.pop("da"))
-    for locale, catalog in catalogs.items():
+    translations = ROOT / "translations"
+    danish = guided_fields(translations / "da.json")
+    for locale_path in sorted(translations.glob("*.json")):
+        if locale_path.stem in {"da", "en"} or locale_path.stem.startswith("en-"):
+            continue
         assert (
-            guided_fields(catalog) != danish
-        ), f"{locale}.json copied the Danish guided-tariff translations"
+            guided_fields(locale_path) != danish
+        ), f"{locale_path.name} copied the Danish guided-tariff translations"
 
 
 def test_advanced_grid_profile_labels_are_not_copied_from_estonian() -> None:
@@ -265,7 +281,7 @@ def test_advanced_grid_profile_labels_are_not_copied_from_estonian() -> None:
         locale = locale_path.stem
         if locale == "en" or locale.startswith("en-"):
             continue
-        catalog = json.loads(locale_path.read_text(encoding="utf-8"))
+        catalog = _catalog(locale_path)
         values = {
             _at_path(catalog, path_template.format(service)) for service in services
         }
@@ -316,17 +332,13 @@ def test_electrical_grid_and_site_terms_avoid_website_false_friends() -> None:
         "ro": r"\bsite(?:-ul|-uri|-ului|-urilor)?\b",
         "sv-SE": r"webbplats",
     }
-    canonical = _flatten_catalog(
-        json.loads((ROOT / "strings.json").read_text(encoding="utf-8"))
-    )
+    canonical = _flat_catalog(ROOT / "strings.json")
 
     for locale_path in sorted((ROOT / "translations").glob("*.json")):
         locale = locale_path.stem
         if locale == "en" or locale.startswith("en-"):
             continue
-        translated = _flatten_catalog(
-            json.loads(locale_path.read_text(encoding="utf-8"))
-        )
+        translated = _flat_catalog(locale_path)
         for path, source in canonical.items():
             value = translated[path]
             assert isinstance(source, str) and isinstance(value, str)
@@ -403,9 +415,7 @@ def test_reviewed_grid_mode_phrases_use_grammatical_locale_forms() -> None:
     }
 
     for locale, fragments in expected_fragments.items():
-        catalog = json.loads(
-            (ROOT / "translations" / f"{locale}.json").read_text(encoding="utf-8")
-        )
+        catalog = _catalog(ROOT / "translations" / f"{locale}.json")
         for path, fragment in fragments.items():
             assert fragment in _at_path(catalog, path)
 
@@ -427,9 +437,7 @@ def test_reviewed_locale_inflections_use_grammatical_forms() -> None:
     }
 
     for locale, fragments in expected_fragments.items():
-        catalog = json.loads(
-            (ROOT / "translations" / f"{locale}.json").read_text(encoding="utf-8")
-        )
+        catalog = _catalog(ROOT / "translations" / f"{locale}.json")
         for path, fragment in fragments.items():
             assert fragment in _at_path(catalog, path)
 
@@ -445,9 +453,7 @@ def test_reviewed_locale_labels_use_grammatical_forms() -> None:
     }
 
     for locale, labels in expected.items():
-        catalog = json.loads(
-            (ROOT / "translations" / f"{locale}.json").read_text(encoding="utf-8")
-        )
+        catalog = _catalog(ROOT / "translations" / f"{locale}.json")
         for path, expected_value in labels.items():
             assert _at_path(catalog, path) == expected_value
 
@@ -498,9 +504,7 @@ def test_reviewed_system_health_site_labels_use_valid_plurals() -> None:
     }
 
     for locale, labels in expected.items():
-        catalog = json.loads(
-            (ROOT / "translations" / f"{locale}.json").read_text(encoding="utf-8")
-        )
+        catalog = _catalog(ROOT / "translations" / f"{locale}.json")
         for key, expected_value in labels.items():
             assert _at_path(catalog, f"system_health.info.{key}") == expected_value
 
@@ -508,9 +512,7 @@ def test_reviewed_system_health_site_labels_use_valid_plurals() -> None:
 def test_finnish_grid_profile_target_descriptions_are_grammatical() -> None:
     """Keep target-site descriptions free of duplicated compound words."""
 
-    catalog = json.loads(
-        (ROOT / "translations" / "fi.json").read_text(encoding="utf-8")
-    )
+    catalog = _catalog(ROOT / "translations" / "fi.json")
     expected = "Valinnainen määrityskohteen tunniste valitulle kohteelle."
     for service in (
         "browse_grid_profiles",
@@ -534,9 +536,7 @@ def test_tariff_labels_use_native_bulgarian_and_greek_scripts() -> None:
         "entity.sensor.tariff_export_rate.state_attributes.export_plan.name",
     )
     for locale, native_script in {"bg": r"[А-Яа-я]", "el": r"[Α-Ωα-ω]"}.items():
-        catalog = json.loads(
-            (ROOT / "translations" / f"{locale}.json").read_text(encoding="utf-8")
-        )
+        catalog = _catalog(ROOT / "translations" / f"{locale}.json")
         for path in paths:
             assert re.search(
                 native_script, _at_path(catalog, path)
@@ -546,17 +546,13 @@ def test_tariff_labels_use_native_bulgarian_and_greek_scripts() -> None:
 def test_non_english_catalogs_have_no_unreviewed_english_fallbacks() -> None:
     """Reject untranslated English copy while allowing valid cognates and brands."""
 
-    canonical = _flatten_catalog(
-        json.loads((ROOT / "strings.json").read_text(encoding="utf-8"))
-    )
+    canonical = _flat_catalog(ROOT / "strings.json")
     unreviewed: list[str] = []
     for locale_path in sorted((ROOT / "translations").glob("*.json")):
         locale = locale_path.stem
         if locale == "en" or locale.startswith("en-"):
             continue
-        translated = _flatten_catalog(
-            json.loads(locale_path.read_text(encoding="utf-8"))
-        )
+        translated = _flat_catalog(locale_path)
         for path, value in translated.items():
             if (
                 isinstance(value, str)
@@ -572,7 +568,7 @@ def test_non_english_catalogs_have_no_unreviewed_english_fallbacks() -> None:
 def test_literal_translation_references_exist_in_canonical_catalog() -> None:
     """Verify literal entity, exception, repair, flow, and selector keys exist."""
 
-    catalog = json.loads((ROOT / "strings.json").read_text(encoding="utf-8"))
+    catalog = _catalog(ROOT / "strings.json")
     entity_modules = {
         "binary_sensor.py": "binary_sensor",
         "button.py": "button",
@@ -750,7 +746,7 @@ def test_clear_reauth_issue_device_field_translated() -> None:
         / "translations"
     )
     for lang in ("en", "fr"):
-        data = json.loads((translations_dir / f"{lang}.json").read_text())
+        data = _catalog(translations_dir / f"{lang}.json")
         fields = data["services"]["clear_reauth_issue"]["fields"]
         assert "device_id" in fields, f"{lang} missing device_id translation"
         entry = fields["device_id"]
@@ -762,7 +758,7 @@ def test_service_display_text_lives_in_translations() -> None:
     """Ensure service action display text follows Home Assistant translation docs."""
 
     services = yaml.safe_load((ROOT / "services.yaml").read_text(encoding="utf-8"))
-    strings = json.loads((ROOT / "strings.json").read_text(encoding="utf-8"))
+    strings = _catalog(ROOT / "strings.json")
     assert set(strings["services"]) == set(services)
 
     for service_key, service_data in services.items():
@@ -804,16 +800,16 @@ def test_service_display_text_lives_in_translations() -> None:
 
 def test_inverter_lifetime_energy_name_is_localized_for_all_locales() -> None:
     """Ensure per-inverter names retain their placeholder in every locale."""
-    strings = json.loads((ROOT / "strings.json").read_text(encoding="utf-8"))
+    strings = _catalog(ROOT / "strings.json")
     path = "entity.sensor.inverter_lifetime_energy.name"
     catalog_name = _at_path(strings, path)
     assert catalog_name == "{serial} Lifetime Energy"
 
     translations_dir = ROOT / "translations"
-    english = json.loads((translations_dir / "en.json").read_text(encoding="utf-8"))
+    english = _catalog(translations_dir / "en.json")
     english_name = _at_path(english, path)
     for locale in translations_dir.glob("*.json"):
-        name = _at_path(json.loads(locale.read_text(encoding="utf-8")), path)
+        name = _at_path(_catalog(locale), path)
         assert "{serial}" in name, f"{locale.name} missing {{serial}} placeholder"
         if locale.name != "en.json" and not locale.name.startswith("en-"):
             assert name != english_name, f"{locale.name} should localize {path}"
@@ -821,16 +817,16 @@ def test_inverter_lifetime_energy_name_is_localized_for_all_locales() -> None:
 
 def test_inverter_power_name_is_localized_for_all_locales() -> None:
     """Ensure per-inverter Power names retain their localized placeholder."""
-    strings = json.loads((ROOT / "strings.json").read_text(encoding="utf-8"))
+    strings = _catalog(ROOT / "strings.json")
     path = "entity.sensor.inverter_telemetry.name"
     catalog_name = _at_path(strings, path)
     assert catalog_name == "{serial_number} Power"
 
     translations_dir = ROOT / "translations"
-    english = json.loads((translations_dir / "en.json").read_text(encoding="utf-8"))
+    english = _catalog(translations_dir / "en.json")
     english_name = _at_path(english, path)
     for locale in translations_dir.glob("*.json"):
-        name = _at_path(json.loads(locale.read_text(encoding="utf-8")), path)
+        name = _at_path(_catalog(locale), path)
         assert (
             "{serial_number}" in name
         ), f"{locale.name} missing {{serial_number}} placeholder"
@@ -865,11 +861,11 @@ def test_try_reauth_now_strings_exist_for_all_locales() -> None:
         "services.clear_hems_auth_backoff.fields.site_id.name",
         "services.clear_hems_auth_backoff.fields.site_id.description",
     ]
-    strings_data = json.loads((root / "strings.json").read_text(encoding="utf-8"))
+    strings_data = _catalog(root / "strings.json")
     for path in paths:
         value = _at_path(strings_data, path)
         assert value.strip(), f"strings.json missing value for {path}"
-    en_data = json.loads((translations_dir / "en.json").read_text(encoding="utf-8"))
+    en_data = _catalog(translations_dir / "en.json")
     assert _at_path(strings_data, "services.trigger_message.name")
     try:
         _at_path(strings_data, "services.trigger_message.response.fields.success.name")
@@ -901,7 +897,7 @@ def test_try_reauth_now_strings_exist_for_all_locales() -> None:
         )
     for locale in translations_dir.glob("*.json"):
         name = locale.name
-        data = json.loads(locale.read_text(encoding="utf-8"))
+        data = _catalog(locale)
         for path in paths:
             value = _at_path(data, path)
             assert value.strip(), f"{name} missing value for {path}"
@@ -958,8 +954,8 @@ def test_cloud_error_code_states_exist_for_all_locales() -> None:
         "entity.sensor.cloud_error_code.state.dns_error",
         "entity.sensor.cloud_error_code.state.network_error",
     ]
-    strings_data = json.loads((root / "strings.json").read_text(encoding="utf-8"))
-    en_data = json.loads((translations_dir / "en.json").read_text(encoding="utf-8"))
+    strings_data = _catalog(root / "strings.json")
+    en_data = _catalog(translations_dir / "en.json")
     assert set(strings_data["entity"]["sensor"]["cloud_error_code"]["state"]) == set(
         CLOUD_ERROR_CODE_STATES
     )
@@ -970,7 +966,7 @@ def test_cloud_error_code_states_exist_for_all_locales() -> None:
     assert "{backoff_ends}" in rate_limited_issue
     for locale in translations_dir.glob("*.json"):
         name = locale.name
-        data = json.loads(locale.read_text(encoding="utf-8"))
+        data = _catalog(locale)
         assert set(data["entity"]["sensor"]["cloud_error_code"]["state"]) == set(
             CLOUD_ERROR_CODE_STATES
         ), f"{name} cloud error states differ from sensor options"
@@ -1014,8 +1010,8 @@ def test_site_service_status_states_exist_for_all_locales() -> None:
         "entity.sensor.site_service_status.state_attributes.degraded_endpoint_family_count.name",
         "entity.sensor.site_service_status.state_attributes.metrics_available.name",
     ]
-    strings_data = json.loads((root / "strings.json").read_text(encoding="utf-8"))
-    en_data = json.loads((translations_dir / "en.json").read_text(encoding="utf-8"))
+    strings_data = _catalog(root / "strings.json")
+    en_data = _catalog(translations_dir / "en.json")
     assert set(strings_data["entity"]["sensor"]["site_service_status"]["state"]) == set(
         SITE_SERVICE_STATUS_STATES
     )
@@ -1024,7 +1020,7 @@ def test_site_service_status_states_exist_for_all_locales() -> None:
         assert value.strip(), f"strings.json missing value for {path}"
     for locale in translations_dir.glob("*.json"):
         name = locale.name
-        data = json.loads(locale.read_text(encoding="utf-8"))
+        data = _catalog(locale)
         assert set(data["entity"]["sensor"]["site_service_status"]["state"]) == set(
             SITE_SERVICE_STATUS_STATES
         ), f"{name} site service-status states differ from sensor options"
@@ -1037,7 +1033,7 @@ def test_site_service_status_states_exist_for_all_locales() -> None:
                 ), f"{name} should localize {path} (still matches English)"
 
 
-def _at_path(data: dict, path: str) -> str:
+def _at_path(data: Mapping, path: str) -> str:
     cur = data
     for part in path.split("."):
         cur = cur[part]
@@ -1045,7 +1041,7 @@ def _at_path(data: dict, path: str) -> str:
     return cur
 
 
-def _string_paths_under(data: dict, path: str) -> list[str]:
+def _string_paths_under(data: Mapping, path: str) -> list[str]:
     """Return every string leaf path beneath the given translation subtree."""
 
     cur = data
@@ -1053,7 +1049,7 @@ def _string_paths_under(data: dict, path: str) -> list[str]:
         cur = cur[part]
 
     def _walk(node: object, prefix: str) -> list[str]:
-        if isinstance(node, dict):
+        if isinstance(node, Mapping):
             paths: list[str] = []
             for key, value in node.items():
                 child = f"{prefix}.{key}" if prefix else key
@@ -1066,7 +1062,7 @@ def _string_paths_under(data: dict, path: str) -> list[str]:
     return _walk(cur, path)
 
 
-def _battery_schedule_string_paths(data: dict) -> list[str]:
+def _battery_schedule_string_paths(data: Mapping) -> list[str]:
     """Return the full battery-scheduler translation surface from the catalog."""
 
     paths = [
@@ -1083,7 +1079,7 @@ def _battery_schedule_string_paths(data: dict) -> list[str]:
         "battery_rbd_schedules",
     )
     for platform, platform_entries in data["entity"].items():
-        if not isinstance(platform_entries, dict):
+        if not isinstance(platform_entries, Mapping):
             continue
         for entity_id in platform_entries:
             if entity_id.startswith(scheduler_entity_prefixes):
@@ -1119,7 +1115,7 @@ def test_battery_profile_strings_localized_for_non_english_locales() -> None:
         / "enphase_ev"
         / "translations"
     )
-    en_data = json.loads((translations_dir / "en.json").read_text(encoding="utf-8"))
+    en_data = _catalog(translations_dir / "en.json")
     paths = (
         _string_paths_under(en_data, "issues.battery_profile_pending.fix_flow")
         + _string_paths_under(en_data, "issues.battery_profile_mismatch.fix_flow")
@@ -1141,7 +1137,7 @@ def test_battery_profile_strings_localized_for_non_english_locales() -> None:
         name = locale.name
         if name == "en.json" or name.startswith("en-"):
             continue
-        data = json.loads(locale.read_text(encoding="utf-8"))
+        data = _catalog(locale)
         for path in paths:
             value = _at_path(data, path)
             assert value.strip(), f"{name} missing value for {path}"
@@ -1172,17 +1168,11 @@ def test_battery_profile_strings_localized_for_non_english_locales() -> None:
 
 def test_battery_control_request_status_translations() -> None:
     """Keep both controls' request status consistent across locales."""
-    integration_dir = (
-        pathlib.Path(__file__)
-        .resolve()
-        .parents[3]
-        .joinpath("custom_components", "enphase_ev")
-    )
-    for catalog in [
-        integration_dir / "strings.json",
-        *(integration_dir / "translations").glob("*.json"),
+    for catalog_path in [
+        ROOT / "strings.json",
+        *(ROOT / "translations").glob("*.json"),
     ]:
-        entities = json.loads(catalog.read_text(encoding="utf-8"))["entity"]
+        entities = _catalog(catalog_path)["entity"]
         reserve = entities["number"]["battery_reserve"]["state_attributes"][
             "control_update_status"
         ]
@@ -1192,8 +1182,8 @@ def test_battery_control_request_status_translations() -> None:
         schedule = entities["switch"]["restrict_battery_discharge_schedule"][
             "state_attributes"
         ]["control_update_status"]
-        assert profile == schedule, catalog.name
-        assert profile["name"] == reserve["name"], catalog.name
+        assert profile == schedule, catalog_path.name
+        assert profile["name"] == reserve["name"], catalog_path.name
         states = profile["state"]
         assert set(states) == {
             "idle",
@@ -1202,9 +1192,9 @@ def test_battery_control_request_status_translations() -> None:
             "unconfirmed",
             "failed",
             "cancelled",
-        }, catalog.name
-        assert list(states) == sorted(states), catalog.name
-        assert all(label.strip() for label in states.values()), catalog.name
+        }, catalog_path.name
+        assert list(states) == sorted(states), catalog_path.name
+        assert all(label.strip() for label in states.values()), catalog_path.name
 
 
 def test_shared_label_translations_exist_for_all_locales() -> None:
@@ -1216,7 +1206,7 @@ def test_shared_label_translations_exist_for_all_locales() -> None:
         / "enphase_ev"
         / "translations"
     )
-    en_data = json.loads((translations_dir / "en.json").read_text(encoding="utf-8"))
+    en_data = _catalog(translations_dir / "en.json")
     paths = [
         "entity.sensor.shared_labels.state.self_consumption",
         "entity.sensor.shared_labels.state.cost_savings",
@@ -1248,7 +1238,7 @@ def test_shared_label_translations_exist_for_all_locales() -> None:
     ]
     for locale in translations_dir.glob("*.json"):
         name = locale.name
-        data = json.loads(locale.read_text(encoding="utf-8"))
+        data = _catalog(locale)
         for path in paths:
             value = _at_path(data, path)
             assert value.strip(), f"{name} missing value for {path}"
@@ -1284,7 +1274,7 @@ def test_charge_mode_attribute_labels_exist_for_all_locales() -> None:
         "entity.sensor.charge_mode.state_attributes.amp_control_applies_in_modes.name",
     ]
     for locale in translations_dir.glob("*.json"):
-        data = json.loads(locale.read_text(encoding="utf-8"))
+        data = _catalog(locale)
         for path in paths:
             value = _at_path(data, path)
             assert value.strip(), f"{locale.name} missing value for {path}"
@@ -1329,12 +1319,12 @@ def test_battery_settings_entity_strings_exist_for_all_locales() -> None:
         "entity.calendar.system_event_history.name",
     ]
     for locale in translations_dir.glob("*.json"):
-        data = json.loads(locale.read_text(encoding="utf-8"))
+        data = _catalog(locale)
         for path in paths:
             value = _at_path(data, path)
             assert value.strip(), f"{locale.name} missing value for {path}"
 
-    en_data = json.loads((translations_dir / "en.json").read_text(encoding="utf-8"))
+    en_data = _catalog(translations_dir / "en.json")
     exception_paths = [
         "exceptions.power_match_unavailable.message",
         "exceptions.power_match_toggle_not_applied.message",
@@ -1342,7 +1332,7 @@ def test_battery_settings_entity_strings_exist_for_all_locales() -> None:
     for locale in translations_dir.glob("*.json"):
         if locale.name == "en.json" or locale.name.startswith("en-"):
             continue
-        data = json.loads(locale.read_text(encoding="utf-8"))
+        data = _catalog(locale)
         for path in exception_paths:
             assert _at_path(data, path) != _at_path(en_data, path)
 
@@ -1424,7 +1414,7 @@ def test_tariff_entity_strings_exist_for_all_locales() -> None:
         for attr in current_attrs:
             paths.append(f"entity.sensor.{current_key}.state_attributes.{attr}.name")
     for locale in translations_dir.glob("*.json"):
-        data = json.loads(locale.read_text(encoding="utf-8"))
+        data = _catalog(locale)
         for path in paths:
             value = _at_path(data, path)
             assert value.strip(), f"{locale.name} missing value for {path}"
@@ -1439,7 +1429,7 @@ def test_tariff_entity_strings_localized_for_non_english_locales() -> None:
         / "enphase_ev"
         / "translations"
     )
-    en_data = json.loads((translations_dir / "en.json").read_text(encoding="utf-8"))
+    en_data = _catalog(translations_dir / "en.json")
     paths = [
         "entity.sensor.tariff_billing_cycle.name",
         "entity.sensor.tariff_billing_cycle.state_attributes.start_date.name",
@@ -1467,7 +1457,7 @@ def test_tariff_entity_strings_localized_for_non_english_locales() -> None:
         name = locale.name
         if name == "en.json" or name.startswith("en-"):
             continue
-        data = json.loads(locale.read_text(encoding="utf-8"))
+        data = _catalog(locale)
         for path in paths:
             value = _at_path(data, path)
             assert value.strip(), f"{name} missing value for {path}"
@@ -1487,7 +1477,7 @@ def test_battery_cfg_schedule_status_strings_localized_for_non_english_locales()
         / "enphase_ev"
         / "translations"
     )
-    en_data = json.loads((translations_dir / "en.json").read_text(encoding="utf-8"))
+    en_data = _catalog(translations_dir / "en.json")
     paths = [
         "entity.sensor.battery_cfg_schedule_status.name",
         "entity.sensor.battery_cfg_schedule_status.state.none",
@@ -1498,7 +1488,7 @@ def test_battery_cfg_schedule_status_strings_localized_for_non_english_locales()
         name = locale.name
         if name == "en.json" or name.startswith("en-"):
             continue
-        data = json.loads(locale.read_text(encoding="utf-8"))
+        data = _catalog(locale)
         for path in paths:
             value = _at_path(data, path)
             assert value.strip(), f"{name} missing value for {path}"
@@ -1516,7 +1506,7 @@ def test_externalized_i18n_strings_localized_for_non_english_locales() -> None:
         / "enphase_ev"
         / "translations"
     )
-    en_data = json.loads((translations_dir / "en.json").read_text(encoding="utf-8"))
+    en_data = _catalog(translations_dir / "en.json")
     paths = [
         "exceptions.start_charging_rejected.message",
         "exceptions.stop_charging_rejected.message",
@@ -1530,7 +1520,7 @@ def test_externalized_i18n_strings_localized_for_non_english_locales() -> None:
         name = locale.name
         if name == "en.json" or name.startswith("en-"):
             continue
-        data = json.loads(locale.read_text(encoding="utf-8"))
+        data = _catalog(locale)
         for path in paths:
             value = _at_path(data, path)
             assert value.strip(), f"{name} missing value for {path}"
@@ -1548,14 +1538,14 @@ def test_battery_schedule_editor_strings_localized_for_non_english_locales() -> 
         / "enphase_ev"
         / "translations"
     )
-    en_data = json.loads((translations_dir / "en.json").read_text(encoding="utf-8"))
+    en_data = _catalog(translations_dir / "en.json")
     paths = _battery_schedule_string_paths(en_data)
     assert "services.force_refresh.fields.config_entry_id.name" in paths
     assert "exceptions.scheduler_service_unavailable.message" in paths
     assert "entity.button.battery_schedule_add.name" in paths
     for locale in translations_dir.glob("*.json"):
         name = locale.name
-        data = json.loads(locale.read_text(encoding="utf-8"))
+        data = _catalog(locale)
         for path in paths:
             value = _at_path(data, path)
             assert value.strip(), f"{name} missing value for {path}"
@@ -1657,7 +1647,7 @@ def test_evse_schedule_editor_strings_exist_for_all_locales() -> None:
         "exceptions.evse_schedule_change_rejected.message",
     ]
     for locale in translations_dir.glob("*.json"):
-        data = json.loads(locale.read_text(encoding="utf-8"))
+        data = _catalog(locale)
         for path in paths:
             value = _at_path(data, path)
             assert value.strip(), f"{locale.name} missing value for {path}"
@@ -1672,7 +1662,7 @@ def test_evse_schedule_editor_strings_localized_for_non_english_locales() -> Non
         / "enphase_ev"
         / "translations"
     )
-    en_data = json.loads((translations_dir / "en.json").read_text(encoding="utf-8"))
+    en_data = _catalog(translations_dir / "en.json")
     paths = [
         "entity.select.evse_schedule_selected.name",
         "entity.button.evse_schedule_add.name",
@@ -1684,7 +1674,7 @@ def test_evse_schedule_editor_strings_localized_for_non_english_locales() -> Non
         name = locale.name
         if name == "en.json" or name.startswith("en-"):
             continue
-        data = json.loads(locale.read_text(encoding="utf-8"))
+        data = _catalog(locale)
         for path in paths:
             value = _at_path(data, path)
             assert value.strip(), f"{name} missing value for {path}"
@@ -1704,7 +1694,7 @@ def test_update_cfg_schedule_service_strings_localized_for_non_english_locales()
         / "enphase_ev"
         / "translations"
     )
-    en_data = json.loads((translations_dir / "en.json").read_text(encoding="utf-8"))
+    en_data = _catalog(translations_dir / "en.json")
     paths = [
         "services.update_cfg_schedule.name",
         "services.update_cfg_schedule.description",
@@ -1719,7 +1709,7 @@ def test_update_cfg_schedule_service_strings_localized_for_non_english_locales()
     ]
     for locale in translations_dir.glob("*.json"):
         name = locale.name
-        data = json.loads(locale.read_text(encoding="utf-8"))
+        data = _catalog(locale)
         for path in paths:
             value = _at_path(data, path)
             assert value.strip(), f"{name} missing value for {path}"
@@ -1738,7 +1728,7 @@ def test_battery_entity_strings_localized_for_non_english_locales() -> None:
         / "enphase_ev"
         / "translations"
     )
-    en_data = json.loads((translations_dir / "en.json").read_text(encoding="utf-8"))
+    en_data = _catalog(translations_dir / "en.json")
     paths = [
         "entity.sensor.battery_available_energy.name",
         "entity.sensor.battery_available_power.name",
@@ -1755,7 +1745,7 @@ def test_battery_entity_strings_localized_for_non_english_locales() -> None:
     ]
     for locale in translations_dir.glob("*.json"):
         name = locale.name
-        data = json.loads(locale.read_text(encoding="utf-8"))
+        data = _catalog(locale)
         for path in paths:
             value = _at_path(data, path)
             assert value.strip(), f"{name} missing value for {path}"
@@ -1794,7 +1784,7 @@ def test_battery_options_description_mentions_status_not_inventory() -> None:
         "en-NZ.json",
         "en-US.json",
     ):
-        data = json.loads((translations_dir / locale_name).read_text(encoding="utf-8"))
+        data = _catalog(translations_dir / locale_name)
         for path in (
             "config.step.devices.data_description.type_encharge",
             "options.step.init.data_description.type_encharge",
@@ -1811,7 +1801,7 @@ def test_microinverter_inventory_strings_localized_for_non_english_locales() -> 
         / "enphase_ev"
         / "translations"
     )
-    en_data = json.loads((translations_dir / "en.json").read_text(encoding="utf-8"))
+    en_data = _catalog(translations_dir / "en.json")
     assert (
         _at_path(en_data, "entity.sensor.microinverter_reporting_count.name")
         == "Active Microinverters"
@@ -1823,7 +1813,7 @@ def test_microinverter_inventory_strings_localized_for_non_english_locales() -> 
     ]
     for locale in translations_dir.glob("*.json"):
         name = locale.name
-        data = json.loads(locale.read_text(encoding="utf-8"))
+        data = _catalog(locale)
         for path in paths:
             value = _at_path(data, path)
             assert value.strip(), f"{name} missing value for {path}"
@@ -1842,7 +1832,7 @@ def test_heatpump_inventory_strings_localized_for_non_english_locales() -> None:
         / "enphase_ev"
         / "translations"
     )
-    en_data = json.loads((translations_dir / "en.json").read_text(encoding="utf-8"))
+    en_data = _catalog(translations_dir / "en.json")
     assert (
         _at_path(en_data, "entity.sensor.heat_pump_status.name")
         == "Heat Pump Runtime Status"
@@ -1857,7 +1847,7 @@ def test_heatpump_inventory_strings_localized_for_non_english_locales() -> None:
     ]
     for locale in translations_dir.glob("*.json"):
         name = locale.name
-        data = json.loads(locale.read_text(encoding="utf-8"))
+        data = _catalog(locale)
         for path in paths:
             value = _at_path(data, path)
             assert value.strip(), f"{name} missing value for {path}"
@@ -1876,12 +1866,12 @@ def test_heatpump_binary_sensor_strings_localized_for_non_english_locales() -> N
         / "enphase_ev"
         / "translations"
     )
-    en_data = json.loads((translations_dir / "en.json").read_text(encoding="utf-8"))
+    en_data = _catalog(translations_dir / "en.json")
     path = "entity.binary_sensor.heat_pump_sg_ready_active.name"
     assert _at_path(en_data, path) == "Heat Pump SG-Ready Active"
     for locale in translations_dir.glob("*.json"):
         name = locale.name
-        data = json.loads(locale.read_text(encoding="utf-8"))
+        data = _catalog(locale)
         value = _at_path(data, path)
         assert value.strip(), f"{name} missing value for {path}"
         if name != "en.json" and not name.startswith("en-"):
@@ -1899,7 +1889,7 @@ def test_french_heatpump_inventory_strings_are_specific() -> None:
         / "enphase_ev"
         / "translations"
     )
-    fr_data = json.loads((translations_dir / "fr.json").read_text(encoding="utf-8"))
+    fr_data = _catalog(translations_dir / "fr.json")
     expected = {
         "entity.sensor.heat_pump_status.name": (
             "État de fonctionnement de la pompe à chaleur"
@@ -1935,7 +1925,7 @@ def test_heatpump_inventory_strings_are_not_site_consumption_concatenations() ->
         / "translations"
     )
     for locale in translations_dir.glob("*.json"):
-        data = json.loads(locale.read_text(encoding="utf-8"))
+        data = _catalog(locale)
         prefix = _at_path(data, "entity.sensor.site_heat_pump_consumption.name")
         assert _at_path(data, "entity.sensor.heat_pump_connectivity_status.name") != (
             f"{prefix} {_at_path(data, 'entity.sensor.gateway_connectivity_status.name')}"
@@ -1966,7 +1956,7 @@ def test_site_device_lifetime_strings_localized_for_non_english_locales() -> Non
         / "enphase_ev"
         / "translations"
     )
-    en_data = json.loads((translations_dir / "en.json").read_text(encoding="utf-8"))
+    en_data = _catalog(translations_dir / "en.json")
     paths = [
         "entity.sensor.site_evse_charging.name",
         "entity.sensor.site_heat_pump_consumption.name",
@@ -1974,7 +1964,7 @@ def test_site_device_lifetime_strings_localized_for_non_english_locales() -> Non
     ]
     for locale in translations_dir.glob("*.json"):
         name = locale.name
-        data = json.loads(locale.read_text(encoding="utf-8"))
+        data = _catalog(locale)
         for path in paths:
             value = _at_path(data, path)
             assert value.strip(), f"{name} missing value for {path}"
@@ -1994,10 +1984,10 @@ def test_gateway_connectivity_string_localized_for_non_english_locales() -> None
         / "translations"
     )
     path = "entity.sensor.gateway_connectivity_status.name"
-    en_data = json.loads((translations_dir / "en.json").read_text(encoding="utf-8"))
+    en_data = _catalog(translations_dir / "en.json")
     for locale in translations_dir.glob("*.json"):
         name = locale.name
-        data = json.loads(locale.read_text(encoding="utf-8"))
+        data = _catalog(locale)
         value = _at_path(data, path)
         assert value.strip(), f"{name} missing value for {path}"
         if name != "en.json" and not name.startswith("en-"):
@@ -2016,10 +2006,10 @@ def test_cloud_current_power_string_localized_for_non_english_locales() -> None:
         / "translations"
     )
     path = "entity.sensor.current_production_power.name"
-    en_data = json.loads((translations_dir / "en.json").read_text(encoding="utf-8"))
+    en_data = _catalog(translations_dir / "en.json")
     for locale in translations_dir.glob("*.json"):
         name = locale.name
-        data = json.loads(locale.read_text(encoding="utf-8"))
+        data = _catalog(locale)
         value = _at_path(data, path)
         assert value.strip(), f"{name} missing value for {path}"
         if name != "en.json" and not name.startswith("en-"):
@@ -2043,10 +2033,10 @@ def test_site_power_strings_localized_for_non_english_locales() -> None:
         "entity.sensor.site_battery_power.name",
         "entity.sensor.current_production_power.name",
     )
-    en_data = json.loads((translations_dir / "en.json").read_text(encoding="utf-8"))
+    en_data = _catalog(translations_dir / "en.json")
     for locale in translations_dir.glob("*.json"):
         name = locale.name
-        data = json.loads(locale.read_text(encoding="utf-8"))
+        data = _catalog(locale)
         for path in paths:
             value = _at_path(data, path)
             assert value.strip(), f"{name} missing value for {path}"
@@ -2076,7 +2066,7 @@ def test_live_power_sensor_names_align_in_english_locales() -> None:
         *translations_dir.glob("en*.json"),
     )
     for file in files:
-        sensors = json.loads(file.read_text(encoding="utf-8"))["entity"]["sensor"]
+        sensors = _catalog(file)["entity"]["sensor"]
         for key, name in expected.items():
             assert sensors[key]["name"] == name, f"{file.name}: {key}"
 
@@ -2084,7 +2074,7 @@ def test_live_power_sensor_names_align_in_english_locales() -> None:
 def test_retired_charging_buttons_are_absent_in_all_locales() -> None:
     paths = [ROOT / "strings.json", *(ROOT / "translations").glob("*.json")]
     for path in paths:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = _catalog(path)
         buttons = data["entity"]["button"]
         for action in ("start_charging", "stop_charging"):
             assert action not in buttons, path.name
@@ -2100,7 +2090,7 @@ def test_site_power_state_attribute_strings_exist_for_all_locales() -> None:
         / "enphase_ev"
         / "translations"
     )
-    en_data = json.loads((translations_dir / "en.json").read_text(encoding="utf-8"))
+    en_data = _catalog(translations_dir / "en.json")
     paths = [
         "entity.sensor.site_consumption_power.state_attributes.last_window_seconds.name",
         "entity.sensor.site_consumption_power.state_attributes.sampled_at_utc.name",
@@ -2114,7 +2104,7 @@ def test_site_power_state_attribute_strings_exist_for_all_locales() -> None:
     ]
     for locale in translations_dir.glob("*.json"):
         name = locale.name
-        data = json.loads(locale.read_text(encoding="utf-8"))
+        data = _catalog(locale)
         for path in paths:
             value = _at_path(data, path)
             assert value.strip(), f"{name} missing value for {path}"
@@ -2133,14 +2123,14 @@ def test_update_entity_strings_localized_for_non_english_locales() -> None:
         / "enphase_ev"
         / "translations"
     )
-    en_data = json.loads((translations_dir / "en.json").read_text(encoding="utf-8"))
+    en_data = _catalog(translations_dir / "en.json")
     paths = [
         "entity.update.gateway_firmware.name",
         "entity.update.charger_firmware.name",
     ]
     for locale in translations_dir.glob("*.json"):
         name = locale.name
-        data = json.loads(locale.read_text(encoding="utf-8"))
+        data = _catalog(locale)
         for path in paths:
             value = _at_path(data, path)
             assert value.strip(), f"{name} missing value for {path}"
@@ -2160,10 +2150,10 @@ def test_gateway_iq_energy_router_string_localized_for_non_english_locales() -> 
         / "translations"
     )
     path = "entity.sensor.gateway_iq_energy_router.name"
-    en_data = json.loads((translations_dir / "en.json").read_text(encoding="utf-8"))
+    en_data = _catalog(translations_dir / "en.json")
     for locale in translations_dir.glob("*.json"):
         name = locale.name
-        data = json.loads(locale.read_text(encoding="utf-8"))
+        data = _catalog(locale)
         value = _at_path(data, path)
         assert value.strip(), f"{name} missing value for {path}"
         assert "{index}" in value, f"{name} missing {{index}} placeholder for {path}"
@@ -2182,7 +2172,7 @@ def test_ev_charger_status_and_storm_guard_labels_localized() -> None:
         / "enphase_ev"
         / "translations"
     )
-    en_data = json.loads((translations_dir / "en.json").read_text(encoding="utf-8"))
+    en_data = _catalog(translations_dir / "en.json")
     paths = [
         "entity.sensor.status.name",
         "entity.sensor.storm_guard_state.name",
@@ -2191,7 +2181,7 @@ def test_ev_charger_status_and_storm_guard_labels_localized() -> None:
 
     for locale in translations_dir.glob("*.json"):
         name = locale.name
-        data = json.loads(locale.read_text(encoding="utf-8"))
+        data = _catalog(locale)
         for path in paths:
             value = _at_path(data, path)
             assert value.strip(), f"{name} missing value for {path}"
@@ -2266,10 +2256,10 @@ def test_grid_control_strings_exist_for_all_locales() -> None:
         "exceptions.grid_site_required.message",
         "exceptions.grid_site_ambiguous.message",
     ]
-    english = json.loads((translations_dir / "en.json").read_text(encoding="utf-8"))
+    english = _catalog(translations_dir / "en.json")
     option_paths = paths[:25]
     for locale in translations_dir.glob("*.json"):
-        data = json.loads(locale.read_text(encoding="utf-8"))
+        data = _catalog(locale)
         for path in paths:
             value = _at_path(data, path)
             assert value.strip(), f"{locale.name} missing value for {path}"
@@ -2303,7 +2293,7 @@ def test_pricing_edit_strings_exist_for_all_locales() -> None:
         "options.step.features.sections.device_features.data_description.pricing_edits_enabled",
         "exceptions.pricing_edits_disabled.message",
     ]
-    english = json.loads((translations_dir / "en.json").read_text(encoding="utf-8"))
+    english = _catalog(translations_dir / "en.json")
     assert (
         _at_path(
             english,
@@ -2319,7 +2309,7 @@ def test_pricing_edit_strings_exist_for_all_locales() -> None:
         "Default: Enabled."
     )
     for locale in translations_dir.glob("*.json"):
-        data = json.loads(locale.read_text(encoding="utf-8"))
+        data = _catalog(locale)
         for path in paths:
             value = _at_path(data, path)
             assert value.strip(), f"{locale.name} missing value for {path}"
@@ -2451,10 +2441,10 @@ def test_options_device_category_strings_exist_for_all_locales() -> None:
         "options.step.init.data_description.nominal_voltage",
         "exceptions.grid_profile_controls_disabled.message",
     ]
-    en_data = json.loads((translations_dir / "en.json").read_text(encoding="utf-8"))
+    en_data = _catalog(translations_dir / "en.json")
     for locale in translations_dir.glob("*.json"):
         name = locale.name
-        data = json.loads(locale.read_text(encoding="utf-8"))
+        data = _catalog(locale)
         for path in paths:
             value = _at_path(data, path)
             assert value.strip(), f"{name} missing value for {path}"
@@ -2474,17 +2464,17 @@ def test_grid_profile_description_warns_about_malfunction_for_all_locales() -> N
         "WARNING: APPLYING AN INCORRECT GRID PROFILE MAY CAUSE THE SYSTEM TO "
         "MALFUNCTION."
     )
-    strings = json.loads((ROOT / "strings.json").read_text(encoding="utf-8"))
+    strings = _catalog(ROOT / "strings.json")
     assert _at_path(strings, path) == expected_english
 
     translations_dir = ROOT / "translations"
-    english = json.loads((translations_dir / "en.json").read_text(encoding="utf-8"))
+    english = _catalog(translations_dir / "en.json")
     assert _at_path(english, path) == expected_english
     english_warning = expected_english.split("\n\n", 1)[1]
 
     for locale in translations_dir.glob("*.json"):
         value = _at_path(
-            json.loads(locale.read_text(encoding="utf-8")),
+            _catalog(locale),
             path,
         )
         introduction, warning = value.split("\n\n", 1)
@@ -2499,9 +2489,9 @@ def test_grid_profile_description_warns_about_malfunction_for_all_locales() -> N
 
 def test_features_and_session_guidance_are_localized() -> None:
     root = ROOT
-    english = json.loads((root / "strings.json").read_text())
+    english = _catalog(root / "strings.json")
     for path in [root / "strings.json", *(root / "translations").glob("*.json")]:
-        data = json.loads(path.read_text())
+        data = _catalog(path)
         steps = data["options"]["step"]
         assert set(steps["devices"]["sections"]) == {"devices"}
         assert set(steps["features"]["sections"]) == {
@@ -2555,7 +2545,7 @@ def test_features_and_session_guidance_are_localized() -> None:
 
 def test_array_production_sensor_names_are_localized() -> None:
     for path in [ROOT / "strings.json", *(ROOT / "translations").glob("*.json")]:
-        data = json.loads(path.read_text())
+        data = _catalog(path)
         for key, english in (
             ("inverter_array_energy", "{array} Lifetime Energy"),
             ("inverter_array_power", "{array} Current Power"),
@@ -2598,9 +2588,7 @@ def test_export_limit_selector_states_are_localized() -> None:
     assert {path.stem for path in paths if path.name != "strings.json"} == set(expected)
     for path in paths:
         locale = "en" if path.name == "strings.json" else path.stem
-        state = json.loads(path.read_text())["entity"]["select"]["export_limit"][
-            "state"
-        ]
+        state = _catalog(path)["entity"]["select"]["export_limit"]["state"]
         assert state == dict(
             zip(("enable_limit", "disable_limit"), expected[locale], strict=True)
         )
@@ -2608,9 +2596,7 @@ def test_export_limit_selector_states_are_localized() -> None:
 
 def test_vehicle_connection_binary_sensor_name_is_localized() -> None:
     for path in [ROOT / "strings.json", *(ROOT / "translations").glob("*.json")]:
-        name = json.loads(path.read_text())["entity"]["binary_sensor"]["plugged_in"][
-            "name"
-        ]
+        name = _catalog(path)["entity"]["binary_sensor"]["plugged_in"]["name"]
         if path.name == "strings.json" or path.stem.startswith("en"):
             assert name == "Vehicle Connection"
         else:
@@ -2619,7 +2605,7 @@ def test_vehicle_connection_binary_sensor_name_is_localized() -> None:
 
 def test_charger_and_gateway_connectivity_labels_match() -> None:
     for path in [ROOT / "strings.json", *(ROOT / "translations").glob("*.json")]:
-        entity = json.loads(path.read_text())["entity"]
+        entity = _catalog(path)["entity"]
         charger = entity["binary_sensor"]["connected"]
         gateway = entity["sensor"]["gateway_connectivity_status"]
         assert charger["name"] == gateway["name"]
@@ -2643,16 +2629,12 @@ def test_descriptive_activity_option_is_localized_in_all_locales() -> None:
     root = (
         pathlib.Path(__file__).resolve().parents[3] / "custom_components" / "enphase_ev"
     )
-    source = json.loads((root / "strings.json").read_text())["options"]["step"][
-        "repair_notifications"
-    ]
+    source = _catalog(root / "strings.json")["options"]["step"]["repair_notifications"]
     key = "descriptive_activity_entries"
     assert source["data"][key] == "Enable Descriptive Activity Entries"
     assert source["data_description"][key].endswith("Disabled by default.")
     for locale in (root / "translations").glob("*.json"):
-        strings = json.loads(locale.read_text())["options"]["step"][
-            "repair_notifications"
-        ]
+        strings = _catalog(locale)["options"]["step"]["repair_notifications"]
         for category in ("data", "data_description"):
             assert strings[category][key].strip()
             if not locale.stem.startswith("en"):
@@ -2669,7 +2651,7 @@ def test_directional_battery_strings_are_localized() -> None:
     directions = ("from_grid", "from_solar", "to_home", "to_grid")
 
     def translated_texts(path):
-        data = json.loads(path.read_text())
+        data = _catalog(path)
         features = data["options"]["step"]["features"]
         device_features = features["sections"]["device_features"]
         sensors = data["entity"]["sensor"]

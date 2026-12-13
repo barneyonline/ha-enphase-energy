@@ -12,32 +12,29 @@
 - Use the pinned Docker environment for all linting, formatting, coverage, and test commands. Do not use a local virtualenv in this repository.
   - In a managed cloud session, run `bash devtools/cloud/environment.sh start` once, then use `bash devtools/cloud/environment.sh compose exec -T ha-dev <command>` for the checks below. This adapter supplies the cloud proxy and CA trust while using the same pinned Docker lane. Reuse the running container; routine startup performs dependency/version checks without running the full suite.
   - `docker compose -f devtools/docker/docker-compose.yml build ha-dev`
-  - `docker compose -f devtools/docker/docker-compose.yml run --rm ha-dev bash -lc "<command>"`
+  - Start once with `docker compose -f devtools/docker/docker-compose.yml up -d ha-dev`. Reuse it for the checks below. When switching worktrees, ensure the service mounts the intended checkout.
 - For manual Home Assistant UI verification, start the runtime container against this checkout:
   - `mkdir -p .ha-config`
   - `docker compose -f devtools/docker/docker-compose.yml up -d ha-runtime`
   - `ha-runtime` mounts `.ha-config/` at `/config`, mounts `custom_components/enphase_ev` into Home Assistant, and inherits `TZ` from your shell (default `UTC`).
   - Use `ha-runtime` for manual verification only; keep lint, coverage, and pytest runs on `ha-dev`.
 - Run the repository’s standard checks before finalizing changes:
-  - `docker compose -f devtools/docker/docker-compose.yml run --rm ha-dev bash -lc "ruff check ."`
-  - `docker compose -f devtools/docker/docker-compose.yml run --rm ha-dev bash -lc "black custom_components/enphase_ev tests/components/enphase_ev"`
-  - `docker compose -f devtools/docker/docker-compose.yml run --rm ha-dev bash -lc "pytest -q tests/components/enphase_ev"`
-  - `docker compose -f devtools/docker/docker-compose.yml run --rm ha-dev bash -lc "pytest -q tests/components/enphase_ev/test_service_translations.py"`
-  - `docker compose -f devtools/docker/docker-compose.yml run --rm ha-dev bash -lc "python scripts/validate_quality_scale.py"`
-  - `docker compose -f devtools/docker/docker-compose.yml run --rm ha-dev bash -lc "python scripts/validate_quality_scale.py --validate-remote-brands"`
-  - `docker compose -f devtools/docker/docker-compose.yml run --rm ha-dev bash -lc "python scripts/importtime_profile.py --strict-integration-warnings --output importtime-enphase-ev.log"`
-  - `docker compose -f devtools/docker/docker-compose.yml run --rm ha-dev bash -lc "mypy --strict --ignore-missing-imports --follow-imports=skip custom_components/enphase_ev"`
-  - `docker compose -f devtools/docker/docker-compose.yml run --rm ha-dev bash -lc "pre-commit run --all-files"`
-- Keep changed Python modules at 100% targeted coverage:
-  - `docker compose -f devtools/docker/docker-compose.yml run --rm ha-dev bash -lc "COVERAGE_FILE=/tmp/enphase_ev.coverage python -m coverage erase && COVERAGE_FILE=/tmp/enphase_ev.coverage python -m coverage run -m pytest tests/components/enphase_ev -q && COVERAGE_FILE=/tmp/enphase_ev.coverage python -m coverage report -m --include=<comma-separated-paths> --fail-under=100"`
-- When running pytest in Docker, target the on-disk test directory in this checkout: `docker compose -f devtools/docker/docker-compose.yml run --rm ha-dev bash -lc "pytest -q tests/components/enphase_ev"`.
+  - `docker compose -f devtools/docker/docker-compose.yml exec -T ha-dev bash -lc "ruff check ."`
+  - `docker compose -f devtools/docker/docker-compose.yml exec -T ha-dev bash -lc "black custom_components/enphase_ev tests/components/enphase_ev"`
+  - `docker compose -f devtools/docker/docker-compose.yml exec -T ha-dev bash devtools/docker/test.sh` (append each changed integration Python path as a separate argument).
+  - `docker compose -f devtools/docker/docker-compose.yml exec -T ha-dev bash -lc "python scripts/validate_quality_scale.py"`
+  - `docker compose -f devtools/docker/docker-compose.yml exec -T ha-dev bash -lc "python scripts/validate_quality_scale.py --validate-remote-brands"`
+  - `docker compose -f devtools/docker/docker-compose.yml exec -T ha-dev bash -lc "python scripts/importtime_profile.py --strict-integration-warnings --output importtime-enphase-ev.log"`
+  - `docker compose -f devtools/docker/docker-compose.yml exec -T ha-dev bash -lc "mypy --strict --ignore-missing-imports --follow-imports=skip custom_components/enphase_ev"`
+  - `docker compose -f devtools/docker/docker-compose.yml exec -T ha-dev bash -lc "pre-commit run --all-files"`
+- The test script runs the full integration suite once, including translation tests, enforces 100% statement and branch coverage, checks any named modules against the same report, then runs the Python script tests. For example, use `bash devtools/docker/test.sh custom_components/enphase_ev/api.py custom_components/enphase_ev/coordinator.py` inside ha-dev. Use focused pytest runs during development. Avoid repeating the full suite for an unchanged checkout.
 - CI runs `pre-commit run --from-ref "origin/<base>" --to-ref HEAD` on pull requests unless `.pre-commit-config.yaml` or `.ruff.toml` changed, in which case it runs `pre-commit run --all-files`; mirror that scope locally when debugging CI-only hook failures.
 
 ## Maintenance Workflows
 - Firmware catalog updates are generated by `.github/workflows/firmware-catalog.yml` with Python `3.14` and published to the `firmware-catalog` branch. To test generation locally, keep generated output outside the checkout, for example:
-  - `docker compose -f devtools/docker/docker-compose.yml run --rm ha-dev bash -lc "python scripts/firmware_catalog.py --output-dir /tmp/firmware-catalog"`
+  - `docker compose -f devtools/docker/docker-compose.yml exec -T ha-dev bash -lc "python scripts/firmware_catalog.py --output-dir /tmp/firmware-catalog"`
 - Service-status checks are generated by `.github/workflows/service-status.yml`, run every 30 minutes, and publish branch/wiki artifacts from `scripts/service_status.py`. Local runs need Enphase credentials in `ENPHASE_EMAIL` and `ENPHASE_PASSWORD`; optional site/device hints use `ENPHASE_SITE_ID`, `ENPHASE_SERIAL`, and `ENPHASE_LOCALE`.
-  - `docker compose -f devtools/docker/docker-compose.yml run --rm ha-dev bash -lc "python scripts/service_status.py --output-dir /tmp/service-status"`
+  - `docker compose -f devtools/docker/docker-compose.yml exec -T ha-dev bash -lc "python scripts/service_status.py --output-dir /tmp/service-status"`
 - Issue labels are reconciled by `.github/workflows/auto_label_issues.yml` via `scripts/issue_labeling.py`; run it only with the GitHub workflow environment or equivalent `GITHUB_TOKEN` and issue-form environment variables.
 
 ## Coding Style & Naming Conventions
@@ -60,7 +57,7 @@
 ## Translations, Docs, and Changelog
 - Any user-facing string change must update `custom_components/enphase_ev/strings.json` and every locale file under `custom_components/enphase_ev/translations/`.
 - Do not leave new non-English locale entries in English.
-- If translations changed, run `docker compose -f devtools/docker/docker-compose.yml run --rm ha-dev bash -lc "pytest tests/components/enphase_ev/test_service_translations.py -q"`.
+- For a focused translation check during development, run `docker compose -f devtools/docker/docker-compose.yml exec -T ha-dev bash -lc "pytest tests/components/enphase_ev/test_service_translations.py -q"`.
 - If translation or manifest changes need `hassfest` validation, follow `CONTRIBUTING.md` for the local workflow; CI also runs hassfest for this repository.
   - Local `hassfest` runs require a Home Assistant Core checkout; run `python -m script.hassfest` from this integration checkout using that workflow rather than inventing a repo-local command.
 - Update `README.md` or `docs/` when supported features, setup, or behavior change.
@@ -83,19 +80,9 @@ Follow this exact sequence to create a PR correctly:
    - Preserve unrelated worktree changes instead of staging or discarding them. Temporarily stash them when a clean worktree is required, and restore them after publishing.
    - If the branch is behind `origin/main`, rebase it only after tracked and untracked work has been safely committed or stashed.
 2. Run quality gates in Docker and fix any failures before commit:
-   - `docker compose -f devtools/docker/docker-compose.yml run --rm ha-dev bash -lc "ruff check ."`
-   - `docker compose -f devtools/docker/docker-compose.yml run --rm ha-dev bash -lc "black <changed-python-files>"` and include `tests/components/enphase_ev/...` for changed test files.
-   - `docker compose -f devtools/docker/docker-compose.yml run --rm ha-dev bash -lc "python -m pre_commit run --all-files"`
-   - `docker compose -f devtools/docker/docker-compose.yml run --rm ha-dev bash -lc "python scripts/validate_quality_scale.py"`
-   - `docker compose -f devtools/docker/docker-compose.yml run --rm ha-dev bash -lc "python scripts/validate_quality_scale.py --validate-remote-brands"`
-   - `docker compose -f devtools/docker/docker-compose.yml run --rm ha-dev bash -lc "python scripts/importtime_profile.py --strict-integration-warnings --output importtime-enphase-ev.log"`
-   - `docker compose -f devtools/docker/docker-compose.yml run --rm ha-dev bash -lc "mypy --strict --ignore-missing-imports --follow-imports=skip custom_components/enphase_ev"`
+   - Run the standard checks above once on the final changes, passing all changed integration Python paths to `devtools/docker/test.sh`. The script covers both Python test directories. Do not repeat the integration suite via bare pytest.
    - Rerun Black and full-package mypy after any subsequent Python edit and before every push to `origin`.
-   - `docker compose -f devtools/docker/docker-compose.yml run --rm ha-dev bash -lc "COVERAGE_FILE=/tmp/enphase_ev.coverage python -m coverage erase && COVERAGE_FILE=/tmp/enphase_ev.coverage python -m coverage run -m pytest tests/components/enphase_ev -q && COVERAGE_FILE=/tmp/enphase_ev.coverage python -m coverage report -m --include=<touched-module-paths-comma-separated> --fail-under=100"`
-   - If `strings.json` changed: update every locale file under `custom_components/enphase_ev/translations/` and verify non-English values are localized (no English fallback for new keys).
-   - If translations changed: `docker compose -f devtools/docker/docker-compose.yml run --rm ha-dev bash -lc "pytest tests/components/enphase_ev/test_service_translations.py -q"`
-   - `docker compose -f devtools/docker/docker-compose.yml run --rm ha-dev bash -lc "pytest tests/components/enphase_ev -q"`
-   - `docker compose -f devtools/docker/docker-compose.yml run --rm ha-dev bash -lc "pytest"`
+   - If `strings.json` changed, update every locale under `custom_components/enphase_ev/translations/` and verify non-English values are localized.
 3. Commit with an imperative message and keep scope focused:
    - `git diff --name-only`
    - `git add <scoped-files>`

@@ -48,7 +48,6 @@ before sharing it and omit Grid Mode action history that contains an OTP.
 4. **Start `ha-dev` once, then develop and test inside it**:
    ```bash
    docker compose -f devtools/docker/docker-compose.yml up -d ha-dev
-   docker compose -f devtools/docker/docker-compose.yml exec ha-dev pytest -q tests/components/enphase_ev
    ```
    Reuse the running container with `docker compose exec` for subsequent checks
    to avoid paying container startup costs on every command.
@@ -70,7 +69,9 @@ before sharing it and omit Grid Mode action history that contains an OTP.
 6. **Commit with clear messages** and push your branch.
 7. **Open a pull request** using the template. Fill in every section and link any related issues.
 
-Use the pinned Docker environment for linting, formatting, coverage, and tests:
+### Local validation
+
+Use the pinned Docker environment for linting, formatting, coverage, and tests.
 
 ```bash
 docker compose -f devtools/docker/docker-compose.yml exec ha-dev ruff check .
@@ -78,7 +79,7 @@ docker compose -f devtools/docker/docker-compose.yml exec ha-dev black custom_co
 docker compose -f devtools/docker/docker-compose.yml exec ha-dev python scripts/validate_quality_scale.py
 docker compose -f devtools/docker/docker-compose.yml exec ha-dev mypy --strict --ignore-missing-imports --follow-imports=skip custom_components/enphase_ev
 docker compose -f devtools/docker/docker-compose.yml exec ha-dev pre-commit run --all-files
-docker compose -f devtools/docker/docker-compose.yml exec ha-dev pytest -q tests/components/enphase_ev
+docker compose -f devtools/docker/docker-compose.yml exec -T ha-dev bash devtools/docker/test.sh
 ```
 
 The quality-scale validator checks the bundled `brand/` PNG images. The legacy
@@ -87,16 +88,23 @@ performs the same local checks; it no longer requests retired brands CDN assets.
 
 The full integration suite must maintain 100% statement and branch coverage.
 The shared `.coveragerc` enables branch measurement and the 100% report gate.
-Collect coverage once and reuse the data for the full gate and changed-module
-statement report. Replace the example `--include` value with your changed modules.
-This coverage run replaces the separate integration pytest invocation above.
+The test script runs the integration suite once, including translations, then runs
+the Python maintenance tests with the lightweight CI plugin set. Pass changed
+integration module paths to that same command to check their statement coverage
+from the same report. For example, when changing the API and coordinator, use
 
 ```bash
-docker compose -f devtools/docker/docker-compose.yml exec -e COVERAGE_FILE=/tmp/enphase_ev.coverage ha-dev python -m coverage run --branch --source=custom_components.enphase_ev -m pytest -q tests/components/enphase_ev
-docker compose -f devtools/docker/docker-compose.yml exec -e COVERAGE_FILE=/tmp/enphase_ev.coverage ha-dev python -m coverage report -m --fail-under=100
-docker compose -f devtools/docker/docker-compose.yml exec -e COVERAGE_FILE=/tmp/enphase_ev.coverage ha-dev python -m coverage json -o /tmp/enphase_ev.coverage.json
-docker compose -f devtools/docker/docker-compose.yml exec ha-dev python scripts/check_statement_coverage.py --report /tmp/enphase_ev.coverage.json --include="custom_components/enphase_ev/api.py,custom_components/enphase_ev/coordinator.py"
+docker compose -f devtools/docker/docker-compose.yml exec -T ha-dev bash devtools/docker/test.sh custom_components/enphase_ev/api.py custom_components/enphase_ev/coordinator.py
 ```
+
+Keep the full coverage run serial. For an optional isolation check on machines
+with spare CPU capacity, run `pytest -p xdist.plugin -n 2 --dist=loadfile -q tests/components/enphase_ev`
+inside ha-dev. Parallel execution can cost more on small Docker VMs.
+
+Use `pytest.mark.no_enphase_session_stubs` only for modules that need neither the Home Assistant
+client session stubs nor coordinator history stubs. Coordinator cleanup, lifecycle
+log checks and network restrictions remain active. Translation catalog mappings
+are shared and read-only within the translation test module.
 
 Shared fixtures preserve explicit empty serial lists and payloads. Give unit-test
 coordinator doubles an explicit `inventory_view` with only the capabilities the
@@ -139,7 +147,7 @@ Maintenance-script tests use only lightweight dependencies and can be run
 separately while iterating on `scripts/`:
 
 ```bash
-docker compose -f devtools/docker/docker-compose.yml exec ha-dev pytest -q tests/scripts
+docker compose -f devtools/docker/docker-compose.yml exec -T -e PYTEST_PLUGINS=pytest_asyncio.plugin ha-dev pytest -q tests/scripts
 ```
 
 Coverage Reporting uses the [official Codecov action inputs](https://github.com/codecov/codecov-action#arguments)
@@ -208,8 +216,7 @@ imports the integration. Neither command runs the full test suite. Reuse the
 running container for the checks appropriate to your changes:
 
 ```bash
-bash devtools/cloud/environment.sh compose exec -T ha-dev pytest -q tests/components/enphase_ev
-bash devtools/cloud/environment.sh compose exec -T ha-dev pytest -q tests/scripts
+bash devtools/cloud/environment.sh compose exec -T ha-dev bash devtools/docker/test.sh
 ```
 
 Use `bash devtools/cloud/environment.sh rebuild` for an explicit uncached rebuild
@@ -268,16 +275,7 @@ Home Assistant integrations must follow the [core development guidelines](https:
 - Use Google-style docstrings when detailed documentation is needed.
 - Keep YAML and documentation formatting consistent with the [Home Assistant style guide](https://developers.home-assistant.io/docs/documenting/yaml-style-guide/).
 
-This repository relies on the following checks. Please run them locally before pushing:
-
-```bash
-docker compose -f devtools/docker/docker-compose.yml exec ha-dev ruff check .
-docker compose -f devtools/docker/docker-compose.yml exec ha-dev black custom_components/enphase_ev tests/components/enphase_ev
-docker compose -f devtools/docker/docker-compose.yml exec ha-dev pytest -q tests/components/enphase_ev
-docker compose -f devtools/docker/docker-compose.yml exec ha-dev python scripts/validate_quality_scale.py
-docker compose -f devtools/docker/docker-compose.yml exec ha-dev mypy --strict --ignore-missing-imports --follow-imports=skip custom_components/enphase_ev
-docker compose -f devtools/docker/docker-compose.yml exec ha-dev pre-commit run --all-files
-```
+Before pushing, run the [local validation checks](#local-validation).
 
 > hassfest validation runs automatically in CI via [`home-assistant/actions/hassfest`](https://github.com/home-assistant/actions/tree/master/hassfest). If you need to run it locally, clone the Home Assistant Core repository and execute `python -m script.hassfest` from your integration checkout.
 
