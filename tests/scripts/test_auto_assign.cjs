@@ -62,3 +62,38 @@ test('avoids self-review, draft, managed and duplicate requests', async () => {
   assert.deepEqual(await run({ assignees: [owner] }), [review]);
   assert.deepEqual(await run({ assignees: [owner], requested_reviewers: [owner] }), []);
 });
+
+test('the scheduled fallback covers conflicting PRs without a Tests run', async () => {
+  const pr = {
+    number: 42, head: { ref: 'conflict' }, user: { login: 'author' },
+    assignees: [], labels: [], requested_reviewers: [],
+  };
+  const calls = [];
+  const history = [];
+  const github = {
+    rest: {
+      issues: { addAssignees: params => calls.push(params), listEventsForTimeline() {} },
+      pulls: { list() {}, requestReviewers: params => calls.push(params) },
+    },
+    paginate: async (method, params) => {
+      if (method === github.rest.pulls.list) {
+        assert.equal(params.head, undefined);
+        assert.equal(params.state, 'open');
+        return [pr];
+      }
+      assert.equal(method, github.rest.issues.listEventsForTimeline);
+      assert.equal(params.issue_number, 42);
+      return history;
+    },
+  };
+  const context = { repo, payload: {}, eventName: 'schedule' };
+  await assign(context, github);
+  assert.deepEqual(calls.splice(0), [assignment, review]);
+  history.push({ event: 'unassigned', assignee: owner }, { event: 'reviewed', user: owner });
+  await assign(context, github);
+  assert.deepEqual(calls, []);
+  history.pop();
+  history.push({ event: 'review_request_removed', requested_reviewer: owner });
+  await assign(context, github);
+  assert.deepEqual(calls, []);
+});
