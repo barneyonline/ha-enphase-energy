@@ -37,6 +37,7 @@ from .device_info_helpers import _cloud_device_info
 from .directional_battery_energy import DirectionalBatteryPowerReading
 from .directional_battery_power import DIRECTIONAL_BATTERY_POWER_FIELDS
 from .energy import (
+    EnergyManager,
     LIFETIME_RESET_DROP_THRESHOLD_KWH,
     LIFETIME_RESET_FLOOR_KWH,
     LIFETIME_RESET_RATIO,
@@ -70,7 +71,14 @@ from .sensor_common import (
     _restore_optional_int_value,
 )
 from .sensor_snapshot_helpers import restore_power_w
-from .site_energy_continuity import SITE_ENERGY_PRECISION, DailyCheckpoint, DailySample
+from .site_energy_continuity import (
+    DAILY_FLOWS,
+    SITE_ENERGY_PRECISION,
+    DailyCheckpoint,
+    DailySample,
+    DailyContinuity,
+    VerifiedFloor,
+)
 
 # Legacy sensor facade export; freshness now follows the endpoint-family policy.
 CURRENT_POWER_CACHE_TTL_MULTIPLIER = 2
@@ -341,7 +349,9 @@ class EnphaseSiteEnergySensor(_SiteBaseEntity, RestoreSensor):  # type: ignore[m
         self._composition_offset_kwh = 0.0
         self._composition_offset_reset_at: str | None = None
         self._composition_source_start_date: str | None = None
-        self._daily: DailyCheckpoint | None = None
+        self._continuity = DailyContinuity()
+        self._daily_active = False
+        self._restore_complete = False
         self._composition_migration_checked = flow_key != "grid_export"
 
     async def async_added_to_hass(self) -> None:
@@ -369,7 +379,7 @@ class EnphaseSiteEnergySensor(_SiteBaseEntity, RestoreSensor):  # type: ignore[m
         if self._flow_key == "grid_export" or self._restored_value is not None:
             last_extra = await self.async_get_last_extra_data()
             restored_data = last_extra.as_dict() if last_extra is not None else {}
-            self._daily = DailyCheckpoint.restore(
+            self._continuity.checkpoint = DailyCheckpoint.restore(
                 restored_data.get("daily"), self._restored_value
             )
         if self._flow_key == "grid_export":
@@ -387,11 +397,108 @@ class EnphaseSiteEnergySensor(_SiteBaseEntity, RestoreSensor):  # type: ignore[m
                 self._composition_migration_checked = True
         if self._restored_value is not None:
             self._last_source_value = self._raw_baseline_kwh(self._restored_value)
+            if (
+                self._continuity.checkpoint is None
+                and self._flow_key in DAILY_FLOWS
+                and "recorder" in self.hass.config.components
+            ):
+                await self._async_verify_prior_day(self._restored_value)
+
+        energy = getattr(self._coord, "energy", None)
+        if self._flow_key in DAILY_FLOWS and isinstance(energy, EnergyManager):
+            self.async_on_remove(
+                energy.register_continuity_reader(
+                    self._flow_key, self._continuity_diagnostics
+                )
+            )
+
+        self._restore_complete = True
+        self._process_daily_report()
+
+    @callback
+    def _handle_coordinator_update(self) -> None:
+        # The subscription is live while Recorder is still checking history.
+        if not self._restore_complete:
+            return
+        self._process_daily_report()
+        super()._handle_coordinator_update()
+
+    def _process_daily_report(self) -> None:
+        """Apply a report once before HA reads the value and restore data."""
+        if self._flow_key not in DAILY_FLOWS:
+            return
+        if (
+            self._daily_active
+            or self._continuity.checkpoint is not None
+            or self._continuity.verified_floor is not None
+            or isinstance(self._flow_data().get("daily_sample"), DailySample)
+        ):
+            self._daily_active = True
+            self._update_lifetime_total()
+
+    def _continuity_diagnostics(
+        self, sample: DailySample | None, source_wh: int | None
+    ) -> dict[str, object] | None:
+        if self._restored_value is None:
+            return None
+        return self._continuity.diagnostics(
+            sample,
+            source_wh,
+            self._restored_value,
+            self._composition_offset_kwh,
+        )
+
+    async def _async_verify_prior_day(self, restored: float) -> None:
+        """Check a legacy floor once, off the event loop, before seeding today."""
+        from homeassistant.components.recorder import get_instance
+
+        start = dt_util.start_of_local_day()
+        midnight = dt_util.as_utc(start)
+        hass, entity_id = self.hass, self.entity_id
+
+        reset_at = self._restored_reset_at
+        parse_total = self._coerce_nonnegative_float
+
+        def history_matches() -> bool:
+            from homeassistant.components.recorder import history
+
+            try:
+                rows = history.get_significant_states(
+                    hass,
+                    midnight - timedelta(minutes=5),
+                    None,
+                    [entity_id],
+                    significant_changes_only=False,
+                )
+            except Exception:  # A failed history read cannot establish a floor.
+                return False
+            # Decode lazy attributes here. A matching closing state alone
+            # cannot rule out newer credits missing from a stale restore.
+            for state in reversed(rows.get(entity_id, [])):
+                if (
+                    state.attributes.get("unit_of_measurement")
+                    != UnitOfEnergy.KILO_WATT_HOUR
+                    or state.attributes.get("last_reset_at") != reset_at
+                    or parse_total(state.state) != restored
+                ):
+                    return False
+                if state.last_updated < midnight:
+                    return True
+            return False
+
+        try:
+            verified = await get_instance(hass).async_add_executor_job(history_matches)
+        except (KeyError, RuntimeError):  # Recorder unavailable during startup.
+            return
+        if verified:
+            self._continuity.verified_floor = VerifiedFloor(
+                start.timestamp(), (start + timedelta(days=1)).timestamp(), restored
+            )
 
     def _raw_baseline_kwh(self, published_kwh: float) -> float:
         """Compare potential meter resets against the source before adjustments."""
-        if self._daily is not None:
-            return self._daily.raw_wh / 1000
+        if self._continuity.checkpoint is not None:
+            return self._continuity.checkpoint.raw_wh / 1000
         return published_kwh + self._composition_offset_kwh
 
     @staticmethod
@@ -515,6 +622,12 @@ class EnphaseSiteEnergySensor(_SiteBaseEntity, RestoreSensor):  # type: ignore[m
 
     @property
     def native_value(self) -> Any:
+        if self._daily_active:
+            return self._restored_value
+        # Other lifetime channels retain the existing direct read path.
+        return self._update_lifetime_total()
+
+    def _update_lifetime_total(self) -> float | None:
         current = self._current_value()
         if current is not None:
             self._ensure_composition_migration()
@@ -546,16 +659,10 @@ class EnphaseSiteEnergySensor(_SiteBaseEntity, RestoreSensor):  # type: ignore[m
                 assert previous is not None
                 value = round(previous, self._value_precision)
             elif decreased or new_reset:
-                self._daily = None
-            sample = flow.get("daily_sample")
-            if isinstance(sample, DailySample):
-                self._daily = DailyCheckpoint.observe(
-                    self._daily, sample, value, self._composition_offset_kwh
-                )
-                value = self._daily.published_kwh
-            elif self._daily is not None:
-                self._daily = self._daily.reconcile_floor(
-                    value, self._composition_offset_kwh
+                self._continuity = DailyContinuity()
+            if self._daily_active:
+                value = self._continuity.apply(
+                    flow.get("daily_sample"), value, self._composition_offset_kwh
                 )
             self._restored_value = value
             # Attribute reads may already have cleared a migration offset.
@@ -570,7 +677,7 @@ class EnphaseSiteEnergySensor(_SiteBaseEntity, RestoreSensor):  # type: ignore[m
 
     @property
     def extra_restore_state_data(self) -> ExtraStoredData | None:
-        if self._flow_key != "grid_export" and self._daily is None:
+        if self._flow_key != "grid_export" and self._continuity.checkpoint is None:
             return super().extra_restore_state_data
         sensor_restore = super().extra_restore_state_data
         return _SiteEnergyRestoreData(
@@ -580,13 +687,14 @@ class EnphaseSiteEnergySensor(_SiteBaseEntity, RestoreSensor):  # type: ignore[m
             composition_offset_reset_at=self._composition_offset_reset_at,
             composition_source_start_date=self._composition_source_start_date,
             composition_migration_checked=self._composition_migration_checked,
-            daily=self._daily,
+            daily=self._continuity.checkpoint,
         )
 
     @property
     def extra_state_attributes(self) -> Any:
         data = self._flow_data()
-        self._ensure_composition_migration()
+        if not self._daily_active:
+            self._ensure_composition_migration()
         attrs: dict[str, object] = {}
         last_report_raw = data.get("last_report_date")
         parsed_sample_ts = _EnphaseSiteLifetimePowerSensor._parse_sample_timestamp(

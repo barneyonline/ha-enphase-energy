@@ -1631,6 +1631,9 @@ async def test_config_entry_diagnostics_includes_site_energy(
 ) -> None:
     coord = DummyCoordinator()
     coord.energy = SimpleNamespace(
+        continuity_diagnostics=lambda key: (
+            {"status": "holding", "gap_wh": 1234} if key == "consumption" else None
+        ),
         site_energy={
             "consumption": SiteEnergyFlow(
                 value_kwh=3.1,
@@ -1699,6 +1702,10 @@ async def test_config_entry_diagnostics_includes_site_energy(
     assert site_energy["flows"]["grid_import"]["interval_minutes"] == 60
     assert site_energy["flows"]["legacy_flow"]["interval_minutes"] == 30
     assert site_energy["meta"]["last_report_date"].startswith("2024-01-03")
+    assert site_energy["flows"]["consumption"]["continuity"] == {
+        "status": "holding",
+        "gap_wh": 1234,
+    }
     assert site_energy["flows"]["consumption"]["latest_bucket_wh"] == 0
     assert (
         site_energy["flows"]["consumption"]["power_sample_error"]

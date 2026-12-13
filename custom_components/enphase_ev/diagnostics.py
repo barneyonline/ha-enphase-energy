@@ -703,6 +703,7 @@ async def async_get_config_entry_diagnostics(
 
     site_energy: dict[str, Any] = {}
     energy = getattr(coord, "energy", None)
+    continuity = getattr(energy, "continuity_diagnostics", None)
     try:
         flows = (
             getattr(energy, "site_energy", None)
@@ -716,6 +717,7 @@ async def async_get_config_entry_diagnostics(
             if isinstance(flow, SiteEnergyFlow):
                 raw = {
                     "value_kwh": flow.value_kwh,
+                    "continuity": continuity(key) if callable(continuity) else None,
                     "bucket_count": flow.bucket_count,
                     "fields_used": flow.fields_used,
                     "start_date": flow.start_date,

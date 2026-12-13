@@ -30,7 +30,7 @@ from .directional_battery_energy import (
 )
 from .directional_battery_power import DirectionalBatteryPower
 from .log_redaction import redact_site_id, redact_text
-from .site_energy_continuity import DailySample
+from .site_energy_continuity import DAILY_FLOWS, DailySample
 from .storage import async_finish_storage_operation
 
 LIFETIME_DROP_JITTER_KWH = 0.02
@@ -55,6 +55,11 @@ def directional_battery_source_is_fresh(source: datetime | None) -> bool:
     now: datetime = dt_util.utcnow()
     age = (now - source).total_seconds()
     return -SITE_ENERGY_SOURCE_FUTURE_SKEW_S <= age < CLOUD_TELEMETRY_STALE_AFTER_S
+
+
+type ContinuityReader = Callable[
+    [DailySample | None, int | None], dict[str, object] | None
+]
 
 
 class EnergyClient(Protocol):
@@ -132,6 +137,9 @@ class EnergyManager:
         self._hems_auth_failure = hems_auth_failure
         self._hems_auth_success = hems_auth_success
         self.site_energy: dict[str, SiteEnergyFlow] = {}
+        # Diagnostic-only data stays out of coordinator publication equality.
+        self._source_readings: dict[str, tuple[SiteEnergyFlow, int | None]] = {}
+        self._continuity_readers: dict[str, ContinuityReader] = {}
         self.consumption_power_diagnostics: dict[str, object] = {}
         self._site_energy_fetch_attempts = 0
         self._site_energy_fetch_failures = 0
@@ -720,6 +728,30 @@ class EnergyManager:
         if self.directional_battery_power is not None:
             self.directional_battery_power.invalidate()
 
+    def register_continuity_reader(
+        self,
+        key: str,
+        reader: ContinuityReader,
+    ) -> Callable[[], None]:
+        """Read entity-owned credit only when diagnostics are requested."""
+        self._continuity_readers[key] = reader
+
+        def remove() -> None:
+            if self._continuity_readers.get(key) is reader:
+                del self._continuity_readers[key]
+
+        return remove
+
+    def continuity_diagnostics(self, key: str) -> dict[str, object] | None:
+        reader = self._continuity_readers.get(key)
+        source = self._source_readings.get(key)
+        if reader is None or source is None:
+            return None
+        flow, raw_wh = source
+        if self.site_energy.get(key) is not flow:
+            return None
+        return reader(flow.daily_sample, raw_wh)
+
     def _aggregate_site_energy(
         self,
         payload: dict[str, object] | None,
@@ -793,20 +825,12 @@ class EnergyManager:
         )
 
         def daily_sample(
-            flow: str, fields: list[str], total_wh: float
+            flow: str, fields: list[str], source_wh: int | None
         ) -> DailySample | None:
             # Only additive channels have the same composition in the daily
             # and lifetime calculations. Exclude subtractive import fallbacks.
             if (
-                flow
-                not in {
-                    "solar_production",
-                    "consumption",
-                    "grid_import",
-                    "grid_export",
-                    "battery_charge",
-                    "battery_discharge",
-                }
+                flow not in DAILY_FLOWS
                 or (
                     flow == "grid_import"
                     and not set(fields) <= {"import", "grid_home", "grid_battery"}
@@ -817,8 +841,7 @@ class EnergyManager:
                 )
                 or daily_start is None
                 or last_report_date is None
-                or not math.isfinite(total_wh)
-                or total_wh <= 0
+                or source_wh is None
             ):
                 return None
             days = (dt_util.as_local(last_report_date).date() - daily_start).days + 1
@@ -841,7 +864,7 @@ class EnergyManager:
                 fields=fields.copy(),
                 days=days,
                 timestamp=last_report_date.timestamp(),
-                raw_wh=round(total_wh),
+                raw_wh=source_wh,
                 today_wh=round(today),
                 yesterday_wh=round(yesterday) if math.isfinite(yesterday) else None,
             )
@@ -926,6 +949,7 @@ class EnergyManager:
             flow_interval = hems_interval_minutes if from_hems else interval_minutes
             if directional:
                 flow_interval = DAILY_ENERGY_BUCKET_MINUTES
+            source_wh = round(total_wh) if math.isfinite(total_wh) else None
             flows[flow] = SiteEnergyFlow(
                 value_kwh=filtered,
                 bucket_count=bucket_count,
@@ -940,9 +964,13 @@ class EnergyManager:
                 latest_bucket_wh=latest_bucket_wh,
                 previous_bucket_wh=previous_bucket_wh,
                 raw_bucket_count=raw_bucket_count,
-                daily_sample=daily_sample(flow, fields, total_wh),
+                daily_sample=(
+                    daily_sample(flow, fields, source_wh) if total_wh > 0 else None
+                ),
                 power_sample_error=power_sample_error,
             )
+            if apply_guards and flow in DAILY_FLOWS:
+                self._source_readings[flow] = (flows[flow], source_wh)
             if last_reset and apply_guards:
                 self._site_energy_last_reset[flow] = last_reset
 
