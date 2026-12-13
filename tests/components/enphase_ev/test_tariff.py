@@ -5344,7 +5344,10 @@ async def test_tariff_refresh_retired_during_fetch_preserves_state(
 
 
 @pytest.mark.asyncio
-async def test_tariff_reconcile_sleep_observes_retired_runtime(coordinator_factory):
+async def test_tariff_reconcile_sleep_observes_retired_runtime(
+    coordinator_factory, monkeypatch
+):
+    monkeypatch.setattr(tariff_mod, "TARIFF_WRITE_RECONCILE_DELAYS_S", (0.0,))
     coord = coordinator_factory()
     runtime = coord.tariff_runtime
     coord.mark_runtime_stopped()

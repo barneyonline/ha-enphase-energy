@@ -43,6 +43,8 @@ from .api_test_helpers import (
 
 TEST_EVSE_SERIAL = "EVSE-SERIAL-0001"
 
+pytestmark = pytest.mark.no_enphase_session_stubs
+
 
 class _BadCookie:
     def split(self, *_args, **_kwargs):
@@ -3823,31 +3825,6 @@ async def test_start_charging_raises_when_order_empty(monkeypatch) -> None:
 
 
 @pytest.mark.asyncio
-async def test_start_charging_falls_through_and_raises_generic(monkeypatch) -> None:
-    class FakeList(list):
-        def __bool__(self):
-            return True
-
-    client = _make_client()
-    monkeypatch.setattr(
-        client, "_start_charging_candidates", lambda *args, **kwargs: []
-    )
-
-    orig_list = list
-
-    class PatchedList(FakeList):
-        pass
-
-    def _patched_list(*args, **kwargs):
-        return PatchedList(orig_list(*args, **kwargs))
-
-    monkeypatch.setattr("builtins.list", _patched_list)
-
-    with pytest.raises(aiohttp.ClientError):
-        await client.start_charging("SN", 16)
-
-
-@pytest.mark.asyncio
 async def test_start_charging_whitespace_error_message() -> None:
     client = _make_client()
     client._json = _RequestMock(side_effect=[_make_cre(400, "  ")] * 8)
@@ -3885,14 +3862,32 @@ async def test_start_charging_retries_only_route_failures(status, message) -> No
 
 
 @pytest.mark.asyncio
-async def test_start_charging_no_candidates_raises_client_error(monkeypatch) -> None:
+@pytest.mark.parametrize(
+    ("amps", "include_level"), [(16, True), (32, None)], ids=["strict-level", "default"]
+)
+async def test_start_charging_no_candidates_raises_client_error(
+    monkeypatch, amps, include_level
+) -> None:
     client = _make_client()
+    client._json = _RequestMock()
+    on_dispatch = MagicMock()
     monkeypatch.setattr(
         client, "_start_charging_candidates", lambda *args, **kwargs: []
     )
 
-    with pytest.raises(aiohttp.ClientError):
-        await client.start_charging("SN", 32)
+    # An empty candidate set takes precedence over level preference errors.
+    with pytest.raises(
+        aiohttp.ClientError, match="start_charging has no request candidates"
+    ):
+        await client.start_charging(
+            "SN",
+            amps,
+            include_level=include_level,
+            strict_preference=include_level is not None,
+            on_dispatch=on_dispatch,
+        )
+    client._json.assert_not_awaited()
+    on_dispatch.assert_not_called()
 
 
 @pytest.mark.asyncio

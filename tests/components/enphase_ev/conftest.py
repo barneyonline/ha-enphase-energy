@@ -331,7 +331,9 @@ def stub_coordinator_session_history(monkeypatch, request) -> None:
     """Avoid network lookups for session history unless explicitly requested."""
     from custom_components.enphase_ev import coordinator as coord_mod
 
-    if request.node.get_closest_marker("session_history_real"):
+    if request.node.get_closest_marker(
+        "session_history_real"
+    ) or request.node.get_closest_marker("no_enphase_session_stubs"):
         return
 
     async def _fake_sessions(self, sn: str, *, day_local=None):
@@ -379,9 +381,15 @@ def mock_issue_registry(monkeypatch) -> SimpleNamespace:
 
 
 @pytest.fixture(autouse=True)
-def mock_clientsession(monkeypatch):
+def mock_clientsession(monkeypatch, request):
     """Stub out aiohttp client session factory used by the integration."""
+    if request.node.get_closest_marker("no_enphase_session_stubs"):
+        return None
+
     session = SimpleNamespace(cookie_jar=SimpleNamespace(filter_cookies=lambda _: {}))
+
+    async def get_session(hass):
+        return session
 
     class StatelessSession:
         closed = False
@@ -406,12 +414,12 @@ def mock_clientsession(monkeypatch):
     )
     monkeypatch.setattr(
         "custom_components.enphase_ev.config_flow.async_get_clientsession",
-        AsyncMock(return_value=session),
+        get_session,
         raising=False,
     )
     monkeypatch.setattr(
         "custom_components.enphase_ev.options_flow.async_get_clientsession",
-        AsyncMock(return_value=session),
+        get_session,
         raising=False,
     )
     monkeypatch.setattr(

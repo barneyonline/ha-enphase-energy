@@ -471,9 +471,30 @@ async def test_lifecycle_scope_rename_enable_and_delayed_discovery(activity, has
     assert len(activity.events) == 2
 
 
+@pytest.fixture(params=[False, True], ids=["fallback", "translated"])
+async def enphase_activity_labels(hass, monkeypatch, request):
+    """Exercise both cache states regardless of which modules ran first."""
+    from custom_components.enphase_ev import labels
+
+    if request.param:
+        hass.config.language = "en"
+        await labels.async_prime_label_translations(hass)
+        return SimpleNamespace(
+            actions={"set": "Set export limit", "disable": "Disable export limiting"},
+            reason="Service unavailable",
+        )
+
+    monkeypatch.setattr(labels, "async_get_cached_translations", lambda *args: {})
+    return SimpleNamespace(
+        actions={"set": "set", "disable": "disable"}, reason="service_unavailable"
+    )
+
+
 @pytest.mark.parametrize("result", ["confirmed", "unconfirmed", "rejected"])
 @pytest.mark.parametrize("target", [0, None, 3000])
-async def test_export_request_context_and_outcome(activity, hass, result, target):
+async def test_export_request_context_and_outcome(
+    activity, hass, result, target, enphase_activity_labels
+):
     record = activity.make(
         "export_limit", "limited", {"confirmed_watts": 5000, "request_status": "idle"}
     )
@@ -512,8 +533,8 @@ async def test_export_request_context_and_outcome(activity, hass, result, target
     assert len(activity.events) == 2
     expected = "Unknown" if target is None else str(target)
     assert f"Requested limit (W): {expected}" in activity.events[-1]["message"]
-    if target is None:
-        assert "Requested action: disable" in activity.events[-1]["message"]
+    action = enphase_activity_labels.actions[pending["requested_action"]]
+    assert f"Requested action: {action}" in activity.events[-1]["message"]
     hass.states.async_set(
         record.entity_id,
         "pending",
@@ -778,7 +799,7 @@ async def test_battery_name_sources_and_unrelated_registry_updates(activity, has
 
 
 async def test_cloud_reachability_uses_failure_evidence_when_error_disabled(
-    activity, hass
+    activity, hass, enphase_activity_labels
 ):
     record = activity.make("cloud_reachable", "on", domain="binary_sensor")
     await hass.async_block_till_done()
@@ -789,7 +810,7 @@ async def test_cloud_reachability_uses_failure_evidence_when_error_disabled(
     hass.states.async_set(record.entity_id, "off")
     await hass.async_block_till_done()
     assert "HTTP status: 503" in activity.events[-1]["message"]
-    assert "Reason: service_unavailable" in activity.events[-1]["message"]
+    assert f"Reason: {enphase_activity_labels.reason}" in activity.events[-1]["message"]
 
 
 async def test_real_coordinator_service_health(activity, hass, coordinator_factory):

@@ -15,6 +15,8 @@ from custom_components.enphase_ev import api
 
 import pytest
 
+pytestmark = pytest.mark.no_enphase_session_stubs
+
 
 def test_mfa_headers_without_session_cookies():
     from custom_components.enphase_ev.api_client.auth import mfa_headers
