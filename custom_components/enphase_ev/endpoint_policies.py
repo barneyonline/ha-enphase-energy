@@ -27,6 +27,7 @@ class EndpointFamilyPolicy:
     suppress_after_failures: int | None = None
     support_state_on_success: bool = False
     preserve_failure_cooldown: bool = False
+    retry_first_disconnect_early: bool = False
 
 
 def build_endpoint_family_policies() -> dict[str, EndpointFamilyPolicy]:
@@ -48,6 +49,7 @@ def build_endpoint_family_policies() -> dict[str, EndpointFamilyPolicy]:
             max_backoff_s=600.0,
         ),
         "current_power": EndpointFamilyPolicy(
+            retry_first_disconnect_early=True,
             success_ttl_s=60.0,
             stale_after_s=PRODUCTION_POWER_STALE_AFTER_S,
             failure_backoff_schedule_s=(300.0, 900.0, 1800.0, 3600.0),
@@ -57,6 +59,7 @@ def build_endpoint_family_policies() -> dict[str, EndpointFamilyPolicy]:
             support_state_on_success=True,
         ),
         "battery_status": EndpointFamilyPolicy(
+            retry_first_disconnect_early=True,
             success_ttl_s=300.0,
             stale_after_s=1800.0,
             failure_backoff_schedule_s=(300.0, 900.0, 1800.0, 3600.0),
@@ -145,18 +148,21 @@ def build_endpoint_family_policies() -> dict[str, EndpointFamilyPolicy]:
             support_state_on_success=True,
         ),
         "battery_settings": EndpointFamilyPolicy(
+            retry_first_disconnect_early=True,
             success_ttl_s=300.0,
             failure_backoff_schedule_s=(300.0, 900.0, 1800.0, 3600.0),
             max_backoff_s=3600.0,
             support_state_on_success=True,
         ),
         "battery_site_settings": EndpointFamilyPolicy(
+            retry_first_disconnect_early=True,
             success_ttl_s=300.0,
             failure_backoff_schedule_s=(300.0, 900.0, 1800.0, 3600.0),
             max_backoff_s=3600.0,
             support_state_on_success=True,
         ),
         "battery_schedules": EndpointFamilyPolicy(
+            retry_first_disconnect_early=True,
             success_ttl_s=300.0,
             failure_backoff_schedule_s=(300.0, 900.0, 1800.0, 3600.0),
             max_backoff_s=3600.0,
@@ -180,6 +186,7 @@ def build_endpoint_family_policies() -> dict[str, EndpointFamilyPolicy]:
             support_state_on_success=True,
         ),
         "tariff": EndpointFamilyPolicy(
+            retry_first_disconnect_early=True,
             success_ttl_s=TARIFF_SUCCESS_TTL_S,
             stale_after_s=86400.0,
             failure_backoff_schedule_s=(60.0, 60.0, 60.0, 60.0),
@@ -189,6 +196,7 @@ def build_endpoint_family_policies() -> dict[str, EndpointFamilyPolicy]:
             support_state_on_success=True,
         ),
         "tariff_dated_rates": EndpointFamilyPolicy(
+            retry_first_disconnect_early=True,
             success_ttl_s=300.0,
             stale_after_s=86400.0,
             failure_backoff_schedule_s=(3600.0, 21600.0, 86400.0),
@@ -198,6 +206,7 @@ def build_endpoint_family_policies() -> dict[str, EndpointFamilyPolicy]:
             support_state_on_success=True,
         ),
         "inventory_topology": EndpointFamilyPolicy(
+            retry_first_disconnect_early=True,
             success_ttl_s=21600.0,
             failure_backoff_schedule_s=(1800.0, 3600.0, 7200.0, 21600.0),
             max_backoff_s=21600.0,
@@ -215,6 +224,7 @@ def build_endpoint_family_policies() -> dict[str, EndpointFamilyPolicy]:
             support_state_on_success=True,
         ),
         "inverter_inventory": EndpointFamilyPolicy(
+            retry_first_disconnect_early=True,
             success_ttl_s=21600.0,
             failure_backoff_schedule_s=(1800.0, 3600.0, 7200.0, 21600.0),
             max_backoff_s=21600.0,
@@ -223,6 +233,7 @@ def build_endpoint_family_policies() -> dict[str, EndpointFamilyPolicy]:
             support_state_on_success=True,
         ),
         "inverter_status": EndpointFamilyPolicy(
+            retry_first_disconnect_early=True,
             success_ttl_s=300.0,
             stale_after_s=1800.0,
             failure_backoff_schedule_s=(300.0, 900.0, 1800.0, 3600.0),
@@ -232,6 +243,7 @@ def build_endpoint_family_policies() -> dict[str, EndpointFamilyPolicy]:
             support_state_on_success=True,
         ),
         "inverter_production": EndpointFamilyPolicy(
+            retry_first_disconnect_early=True,
             success_ttl_s=600.0,
             stale_after_s=1800.0,
             failure_backoff_schedule_s=(300.0, 900.0, 1800.0, 3600.0),
@@ -241,6 +253,7 @@ def build_endpoint_family_policies() -> dict[str, EndpointFamilyPolicy]:
             support_state_on_success=True,
         ),
         "inverter_dashboard_inventory": EndpointFamilyPolicy(
+            retry_first_disconnect_early=True,
             success_ttl_s=21600.0,
             stale_after_s=86400.0,
             failure_backoff_schedule_s=(1800.0, 3600.0, 7200.0, 21600.0),
@@ -250,6 +263,7 @@ def build_endpoint_family_policies() -> dict[str, EndpointFamilyPolicy]:
             support_state_on_success=True,
         ),
         "inverter_parameter_catalog": EndpointFamilyPolicy(
+            retry_first_disconnect_early=True,
             success_ttl_s=21600.0,
             stale_after_s=86400.0,
             failure_backoff_schedule_s=(1800.0, 3600.0, 7200.0, 21600.0),
@@ -259,6 +273,7 @@ def build_endpoint_family_policies() -> dict[str, EndpointFamilyPolicy]:
             support_state_on_success=True,
         ),
         "inverter_parameter_telemetry": EndpointFamilyPolicy(
+            retry_first_disconnect_early=True,
             success_ttl_s=900.0,
             stale_after_s=1800.0,
             failure_backoff_schedule_s=(3600.0, 7200.0, 14400.0, 21600.0),

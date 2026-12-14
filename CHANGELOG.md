@@ -6,6 +6,7 @@ All notable changes to this project will be documented in this file.
 
 ### 🐛 Bug fixes
 
+- Retry site energy, battery, tariff and inverter reads sooner after a brief connection loss, so affected entities can recover on the next poll after 30 seconds. (#1072)
 - Resume counting new site energy after an upgrade when Recorder confirms that the restored total was already present before midnight. Site energy diagnostics now show the gap to the source and any remaining hold.
 
 ## v5.8.0 - 2026-12-13

@@ -1645,7 +1645,6 @@ class TariffRuntime:
             billing = parse_tariff_billing(billing_payload)
             import_rate = parse_tariff_rate(tariff_payload, "purchase")
             export_rate = parse_tariff_rate(tariff_payload, "buyback")
-            export_rate = await self._async_export_rate_with_dated_fallback(export_rate)
         except (
             aiohttp.ClientError,
             AttributeError,
@@ -1667,8 +1666,20 @@ class TariffRuntime:
                 )
                 return
 
-        if not self._runtime_active():
-            return
+        success_ttl = TARIFF_SUCCESS_TTL_S
+        if export_rate is not None and not tariff_rate_sensor_specs(export_rate):
+            export_rate = await self._async_export_rate_with_dated_fallback(export_rate)
+            if not self._runtime_active():
+                return
+            # The bundle gates dated reads. Its success cache must not hide
+            # an earlier retry for a failed export rate.
+            retry_at = coord.endpoint_family_next_retry_mono(
+                TARIFF_DATED_RATES_ENDPOINT_FAMILY
+            )
+            if retry_at is not None and coord.endpoint_family_has_failures(
+                TARIFF_DATED_RATES_ENDPOINT_FAMILY
+            ):
+                success_ttl = min(success_ttl, max(0.0, retry_at - monotonic()))
         refresh_time = dt_util.utcnow()
         coord.tariff_billing = billing
         coord.tariff_import_rate = import_rate
@@ -1676,18 +1687,16 @@ class TariffRuntime:
         coord.tariff_last_refresh_utc = refresh_time
         if isinstance(tariff_payload, dict) and tariff_payload:
             coord.tariff_rates_last_refresh_utc = refresh_time
-        coord._note_endpoint_family_success(TARIFF_ENDPOINT_FAMILY)
+        coord.note_endpoint_family_success(
+            TARIFF_ENDPOINT_FAMILY, success_ttl_s=success_ttl
+        )
 
     async def _async_export_rate_with_dated_fallback(
         self,
-        export_rate: TariffRateSnapshot | None,
-    ) -> TariffRateSnapshot | None:
+        export_rate: TariffRateSnapshot,
+    ) -> TariffRateSnapshot:
         """Fetch dated export rates when the main tariff payload has no rates."""
 
-        if export_rate is None:
-            return None
-        if tariff_rate_sensor_specs(export_rate):
-            return export_rate
         coord = self.coordinator
         site_tariff_rates = getattr(coord.client, "site_tariff_rates", None)
         if not callable(site_tariff_rates):
