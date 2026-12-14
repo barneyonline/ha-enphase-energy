@@ -1,6 +1,20 @@
 {
-  "current_status": "Fully Operational",
-  "generated_at": "2026-12-14T05:12:51.782132Z",
-  "incidents": [],
+  "current_status": "Degraded",
+  "generated_at": "2026-12-14T23:07:45.648919Z",
+  "incidents": [
+    {
+      "active": true,
+      "duration_minutes": 0,
+      "ended_at": null,
+      "failed_checks": [
+        "battery_config",
+        "battery_runtime",
+        "session_history"
+      ],
+      "last_seen_at": "2026-12-14T23:07:45.648919Z",
+      "started_at": "2026-12-14T23:07:45.648919Z",
+      "status": "Degraded"
+    }
+  ],
   "retention_days": 30
 }
