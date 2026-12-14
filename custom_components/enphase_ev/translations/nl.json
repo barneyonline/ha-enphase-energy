@@ -1222,8 +1222,14 @@
         }
       },
       "set_amps": {
-        "name": "Ampère instellen",
+        "name": "Stroomsterkte",
         "state_attributes": {
+          "amp_control_applicable": {
+            "name": "Ampèreregeling van toepassing"
+          },
+          "amp_control_managed_by_mode": {
+            "name": "Modus die ampères beheert"
+          },
           "min_amp": {
             "name": "Minimale ampère"
           },

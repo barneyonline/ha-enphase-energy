@@ -1222,8 +1222,14 @@
         }
       },
       "set_amps": {
-        "name": "Nastavit ampéry",
+        "name": "Proud v ampérech",
         "state_attributes": {
+          "amp_control_applicable": {
+            "name": "Použitelnost řízení proudu"
+          },
+          "amp_control_managed_by_mode": {
+            "name": "Režim řídící proud"
+          },
           "min_amp": {
             "name": "Minimální ampéry"
           },

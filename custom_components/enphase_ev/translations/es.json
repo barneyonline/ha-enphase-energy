@@ -1222,8 +1222,14 @@
         }
       },
       "set_amps": {
-        "name": "Intensidad configurada",
+        "name": "Corriente en amperios",
         "state_attributes": {
+          "amp_control_applicable": {
+            "name": "Control de amperaje aplicable"
+          },
+          "amp_control_managed_by_mode": {
+            "name": "Modo que gestiona el amperaje"
+          },
           "min_amp": {
             "name": "Amperios mínimos"
           },

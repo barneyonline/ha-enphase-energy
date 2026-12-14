@@ -1222,8 +1222,14 @@
         }
       },
       "set_amps": {
-        "name": "Ställ in ampere",
+        "name": "Strömstyrka",
         "state_attributes": {
+          "amp_control_applicable": {
+            "name": "Amperestyrning tillämplig"
+          },
+          "amp_control_managed_by_mode": {
+            "name": "Läge som styr amperetal"
+          },
           "min_amp": {
             "name": "Minimala ampere"
           },

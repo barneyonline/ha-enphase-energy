@@ -1222,8 +1222,14 @@
         }
       },
       "set_amps": {
-        "name": "Iestatīt ampērus",
+        "name": "Strāvas stiprums",
         "state_attributes": {
+          "amp_control_applicable": {
+            "name": "Ampēru vadība piemērojama"
+          },
+          "amp_control_managed_by_mode": {
+            "name": "Režīms, kas pārvalda ampērus"
+          },
           "min_amp": {
             "name": "Minimālie ampēri"
           },

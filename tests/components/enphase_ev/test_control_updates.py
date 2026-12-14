@@ -89,7 +89,11 @@ def tracker(hass, monkeypatch):
         return cancel
 
     monkeypatch.setattr(updates_mod, "async_call_later", schedule)
-    coord = SimpleNamespace(hass=hass, publish_runtime_state_update=Mock())
+    coord = SimpleNamespace(
+        hass=hass,
+        publish_runtime_state_update=Mock(),
+        evse_runtime=SimpleNamespace(schedule_profile_charge_mode_refresh=Mock()),
+    )
     coord.control_updates = ControlUpdates(coord)
     yield coord, coord.control_updates, timers
     coord.control_updates.cleanup()
