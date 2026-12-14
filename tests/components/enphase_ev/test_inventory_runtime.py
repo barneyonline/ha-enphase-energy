@@ -1452,7 +1452,18 @@ async def test_inventory_runtime_refresh_inverters_paths(coordinator_factory) ->
 
 
 @pytest.mark.asyncio
-async def test_inventory_runtime_bulk_parameter_telemetry(coordinator_factory) -> None:
+@pytest.mark.parametrize(
+    "interrupted",
+    [
+        None,
+        "system_dashboard_envoy_inverters",
+        "system_dashboard_master_data",
+        "system_dashboard_parameter_view",
+    ],
+)
+async def test_inventory_runtime_bulk_parameter_telemetry(
+    coordinator_factory, monkeypatch, interrupted, site_retry_clock
+) -> None:
     coord = coordinator_factory()
     runtime = coord.inventory_runtime
     coord._type_device_buckets["envoy"] = {  # noqa: SLF001
@@ -1511,11 +1522,30 @@ async def test_inventory_runtime_bulk_parameter_telemetry(coordinator_factory) -
     coord.client.inverter_status = AsyncMock(return_value={})
     coord.client.inverter_production = AsyncMock(return_value={})
 
+    if interrupted:
+        with monkeypatch.context() as patch:
+            failed = AsyncMock(side_effect=TimeoutError())
+            patch.setattr(coord.client, interrupted, failed)
+            await runtime._async_refresh_inverters()
+            attempts = failed.await_count
+            assert attempts > 0
+            site_retry_clock.value += 29
+            await runtime._async_refresh_inverters()
+            assert failed.await_count == attempts
+        site_retry_clock.value += 1
+        assert runtime.inverters_refresh_due()
+
     await runtime._async_refresh_inverters()  # noqa: SLF001
 
     snapshot = coord.inverter_data("INV-A")
     assert snapshot is not None
     assert snapshot["device_id"] is None
+    if interrupted == "system_dashboard_parameter_view":
+        # Only power should retry early. Frequency and temperature keep
+        # their independent diagnostic sampling interval.
+        assert snapshot["telemetry"]["power"] == 212.0
+        coord.client.system_dashboard_parameter_view.assert_awaited_once()
+        return
     assert snapshot["telemetry"] == {
         "power": 212.0,
         "parameter_ids": {

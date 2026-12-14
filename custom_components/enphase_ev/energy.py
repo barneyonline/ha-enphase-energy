@@ -16,7 +16,12 @@ from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 
 from .api import SiteEnergyUnavailable, guarded_read_scope
-from .cloud_retry import ReadCooldown, retry_after_delay, transient_backoff_delay
+from .cloud_retry import (
+    ReadCooldown,
+    retry_after_delay,
+    site_read_delay,
+    transient_backoff_delay,
+)
 from .const import (
     CLOUD_TELEMETRY_STALE_AFTER_S,
     DAILY_ENERGY_BUCKET_MINUTES,
@@ -367,7 +372,12 @@ class EnergyManager:
         )
         if transient:
             self._transient_failures += 1
-            delay = transient_backoff_delay(self._transient_failures)
+            regular_delay = transient_backoff_delay(self._transient_failures)
+            delay = site_read_delay(err, self._transient_failures, regular_delay)
+            if delay < regular_delay:
+                # A reset confirmation can fail inside the previous success
+                # window. Keep its data, but let the retry deadline govern.
+                self._site_energy_refresh_ts = None
         if isinstance(err, BaseException):
             delay = max(delay, retry_after_delay(err) or 0.0)
         delay = max(delay, (self._service_backoff_until or 0.0) - time.monotonic())

@@ -52,7 +52,7 @@ from homeassistant.helpers.update_coordinator import (
 )
 from homeassistant.util import dt as dt_util
 
-from .cloud_retry import ReadCooldown, retry_after_delay
+from .cloud_retry import ReadCooldown, retry_after_delay, site_read_delay
 from .evse_status_health import EvseStatusHealth, EvseStatusObservation
 
 from .api import (
@@ -2304,6 +2304,12 @@ class EnphaseCoordinator(
         health.last_status = status
         health.last_error = redact_text(err, site_ids=(self.site_id,))
         delay = self._endpoint_family_backoff_delay(family, health.consecutive_failures)
+        if policy.retry_first_disconnect_early:
+            # Tariff reads without cached data wrap the transport error.
+            cause = (
+                err.__cause__ if isinstance(err, OptionalEndpointUnavailable) else err
+            )
+            delay = site_read_delay(cause, health.consecutive_failures, delay)
         retry_after_delay = self._retry_after_delay(err)
         if retry_after_delay is not None:
             delay = max(delay, retry_after_delay)
