@@ -374,6 +374,25 @@ async def test_default_off_and_opt_in(runtime, hass):
     runtime.coordinator.client.async_set_export_limit.assert_not_called()
 
 
+async def test_delayed_cleanup_does_not_redisplay_old_rejection(runtime, hass):
+    runtime._store.async_save.side_effect = [OSError(), None]
+    await runtime._retire_rejected_intent()
+    assert runtime._unsent_cleanup_pending
+    hass.data[runtime._cleanup_display_deadline_key] = hass.loop.time() - 1
+    await runtime._clear_unsent_intent()
+    assert runtime.request_status == "rejected"
+    assert not runtime.rejection_visible
+    assert not runtime._unsent_cleanup_pending
+
+
+async def test_export_retry_replaces_rejection_timer(runtime):
+    await runtime._clear_unsent_intent()
+    assert runtime.rejection_visible
+    await runtime.async_apply(0, confirm=True)
+    assert not runtime.rejection_visible
+    assert runtime.request_status == "pending"
+
+
 async def test_apply_and_readback(runtime):
     client = runtime.coordinator.client
     snapshot = await runtime.async_prepare()
@@ -1094,6 +1113,7 @@ async def test_export_limit_restores_rejection_retry_deadline(
         clock += 600
         await replacement.async_refresh(background=True)
         assert client.async_get_export_limit_settings.await_count == 2
+        replacement.stop()
 
 
 async def test_export_limit_ignores_nonfinite_rejected_retry_deadline(runtime):
@@ -1418,15 +1438,17 @@ async def test_unacknowledged_store_write_blocks_dispatch_or_preserves_cleanup(
                 )
         if fail_cleanup:
             assert str(error.value) == "Planner withdrew authority"
-            assert runtime._unsent_cleanup_key in coord.hass.data
+            assert runtime._unsent_cleanup_pending
             assert (await runtime._store.async_load())["pending"]["watts"] == 0
         else:
             assert isinstance(error.value, OSError)
             coord.client.async_set_export_limit.assert_not_awaited()
+        runtime.stop()
         replacement = ExportLimitRuntime(coord)
         await replacement.async_refresh()
         assert replacement.pending is None
-        assert runtime._unsent_cleanup_key not in coord.hass.data
+        assert not runtime._unsent_cleanup_pending
+        replacement.stop()
 
 
 @pytest.mark.parametrize("session_expired", [False, True])
@@ -1494,7 +1516,7 @@ async def test_rejection_survives_failed_store_cleanup_and_runtime_reload(
             else "export_limit_unavailable"
         )
         assert runtime.pending["watts"] == 0
-        assert runtime._unsent_cleanup_key in coord.hass.data
+        assert runtime._unsent_cleanup_pending
         saved = await runtime._store.async_load()
         assert (
             saved["pending"] is None
@@ -1506,7 +1528,8 @@ async def test_rejection_survives_failed_store_cleanup_and_runtime_reload(
         await replacement.async_refresh()
         assert replacement.pending is None
         assert await replacement._store.async_load() == {"pending": None}
-        assert runtime._unsent_cleanup_key not in coord.hass.data
+        assert not runtime._unsent_cleanup_pending
+        replacement.stop()
     guard.assert_called_once_with()
     coord.client.async_set_export_limit.assert_awaited_once()
 
@@ -1589,7 +1612,7 @@ async def test_storage_failure_prevents_submission_and_can_retry(runtime):
     runtime._store.async_save.side_effect = OSError("disk unavailable")
     with pytest.raises(ServiceValidationError):
         await runtime.async_apply(0, confirm=True)
-    assert runtime._unsent_cleanup_key in runtime.coordinator.hass.data
+    assert runtime._unsent_cleanup_pending
     runtime.coordinator.client.async_set_export_limit.assert_not_awaited()
     runtime._store.async_save.side_effect = None
     await runtime.async_apply(0, confirm=True)
@@ -2113,7 +2136,7 @@ async def test_export_limit_select_waits_for_unsent_storage_cleanup(runtime):
     assert err.value.translation_key == "export_limit_unavailable"
     assert runtime.pending is None
     assert entity.current_option == "enable_limit"
-    assert runtime._unsent_cleanup_key in runtime.coordinator.hass.data
+    assert runtime._unsent_cleanup_pending
 
     with pytest.raises(ServiceValidationError) as err:
         await entity.async_select_option("disable_limit")
@@ -2588,7 +2611,7 @@ async def test_guarded_intent_rejects_store_that_cannot_write(runtime):
             await runtime.async_apply_guarded(0, expected=snapshot, before_write=guard)
     guard.assert_not_called()
     coord.client.async_set_export_limit.assert_not_awaited()
-    assert runtime._unsent_cleanup_key in coord.hass.data
+    assert runtime._unsent_cleanup_pending
 
 
 async def test_cancel_before_send_clears_durable_intent(runtime):
@@ -4533,8 +4556,9 @@ async def test_failed_unsent_intent_cleanup_survives_runtime_reload(
         assert restored.pending is None
         assert restored.request_status == ("rejected" if cleanup_fails else "idle")
         assert cleanup_attempts == 1 + cleanup_fails
-        assert restored._unsent_cleanup_key not in coord.hass.data
+        assert not restored._unsent_cleanup_pending
         coord.client.async_set_export_limit.assert_awaited_once()
+    restored.stop()
 
 
 async def test_config_entry_reload_waits_for_retiring_guarded_write(runtime, hass):

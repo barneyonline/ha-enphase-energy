@@ -7,6 +7,7 @@ All notable changes to this project will be documented in this file.
 ### 🐛 Bug fixes
 
 - Resume counting new site energy after an upgrade when Recorder confirms that the restored total was already present before midnight. Site energy diagnostics now show the gap to the source and any remaining hold.
+- **Update Status** now clears failed control requests after ten minutes. For example, trying to start charging while unplugged no longer leaves the charger showing **Failed** indefinitely. Clearing the failure does not trigger a retry.
 
 ## v5.8.0 - 2026-12-13
 
