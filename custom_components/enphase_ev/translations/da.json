@@ -1222,8 +1222,14 @@
         }
       },
       "set_amps": {
-        "name": "Indstil ampere",
+        "name": "Strømstyrke",
         "state_attributes": {
+          "amp_control_applicable": {
+            "name": "Ampere-styring tilgængelig"
+          },
+          "amp_control_managed_by_mode": {
+            "name": "Tilstand der styrer ampere"
+          },
           "min_amp": {
             "name": "Minimale ampere"
           },

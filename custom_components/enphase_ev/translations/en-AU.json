@@ -1225,8 +1225,14 @@
         "name": "Storm Guard"
       },
       "set_amps": {
-        "name": "Set Amps",
+        "name": "Current Amps",
         "state_attributes": {
+          "amp_control_applicable": {
+            "name": "Amp Control Applicable"
+          },
+          "amp_control_managed_by_mode": {
+            "name": "Amp Control Managed By Mode"
+          },
           "min_amp": {
             "name": "Minimum Amps"
           },

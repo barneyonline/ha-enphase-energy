@@ -65,6 +65,7 @@ from .device_info_helpers import _cloud_device_info
 from .entity import (
     EnphaseBaseEntity,
     evse_amp_control_applicable,
+    evse_amp_control_attributes,
     evse_resolved_charge_mode,
 )
 from .log_redaction import redact_text
@@ -2579,7 +2580,15 @@ class EnphaseChargingLevelSensor(EnphaseBaseEntity, SensorEntity):  # type: igno
 
     @property
     def available(self) -> bool:
-        return super().available and evse_amp_control_applicable(self._coord, self._sn)
+        return super().available and self.data.get("connected") is not False
+
+    @property
+    def icon(self) -> str:
+        mode = evse_resolved_charge_mode(self._coord, self._sn)
+        return {
+            "GREEN_CHARGING": "mdi:leaf",
+            "SMART_CHARGING": "mdi:flash",
+        }.get(mode or "", "mdi:current-ac")
 
     _safe_limit_active = staticmethod(evse_safe_limit_active)
 
@@ -2589,6 +2598,9 @@ class EnphaseChargingLevelSensor(EnphaseBaseEntity, SensorEntity):  # type: igno
 
     @property
     def native_value(self) -> Any:
+        # A saved setpoint or fallback cannot establish the managed current.
+        if not evse_amp_control_applicable(self._coord, self._sn):
+            return None
         data = self.data
         if self._safe_limit_active(
             data.get("safe_limit_state")
@@ -2627,6 +2639,7 @@ class EnphaseChargingLevelSensor(EnphaseBaseEntity, SensorEntity):  # type: igno
         amp_granularity = self._coerce_amp(self.data.get("amp_granularity"))
         safe_limit_state = self.data.get("safe_limit_state")
         return {
+            **evse_amp_control_attributes(self._coord, self._sn),
             "min_amp": min_amp,
             "max_amp": max_amp,
             "max_current": max_current,
@@ -2726,8 +2739,6 @@ class EnphaseChargeModeSensor(EnphaseBaseEntity, SensorEntity):  # type: ignore[
 
     @property
     def extra_state_attributes(self) -> Any:
-        applicable = evse_amp_control_applicable(self._coord, self._sn)
-        resolved_mode = evse_resolved_charge_mode(self._coord, self._sn)
         return {
             "requested_mode": self._requested_mode,
             "preferred_mode": self.data.get("charge_mode_pref"),
@@ -2735,8 +2746,7 @@ class EnphaseChargeModeSensor(EnphaseBaseEntity, SensorEntity):  # type: ignore[
             "charge_mode_supported": coerce_snapshot_bool(
                 self.data.get("charge_mode_supported")
             ),
-            "amp_control_applicable": applicable,
-            "amp_control_managed_by_mode": None if applicable else resolved_mode,
+            **evse_amp_control_attributes(self._coord, self._sn),
             "amp_control_applies_in_modes": [
                 "MANUAL_CHARGING",
                 "SCHEDULED_CHARGING",

@@ -1222,8 +1222,14 @@
         }
       },
       "set_amps": {
-        "name": "Ustaw ampery",
+        "name": "Natężenie prądu",
         "state_attributes": {
+          "amp_control_applicable": {
+            "name": "Sterowanie amperażem ma zastosowanie"
+          },
+          "amp_control_managed_by_mode": {
+            "name": "Tryb zarządzający amperażem"
+          },
           "min_amp": {
             "name": "Minimalne ampery"
           },

@@ -1222,8 +1222,14 @@
         }
       },
       "set_amps": {
-        "name": "Aseta vahvistimet",
+        "name": "Virranvoimakkuus",
         "state_attributes": {
+          "amp_control_applicable": {
+            "name": "Ampeeriohjaus käytettävissä"
+          },
+          "amp_control_managed_by_mode": {
+            "name": "Ampeereja ohjaava tila"
+          },
           "min_amp": {
             "name": "Minimi ampeeri"
           },

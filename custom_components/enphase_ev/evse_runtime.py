@@ -26,7 +26,11 @@ from .api import (
     SchedulerUnavailable,
     runtime_read_scope,
 )
-from .api_client.common import check_enlighten_read_current, narrow_read_scope
+from .api_client.common import (
+    check_enlighten_read_current,
+    guarded_read_scope,
+    narrow_read_scope,
+)
 from .api_client.errors import (
     EnlightenReadSuperseded,
     HttpUnauthorized,
@@ -56,6 +60,7 @@ from .const import (
     DEFAULT_SLOW_POLL_INTERVAL,
     DOMAIN,
     EVSE_AMP_SUMMARY_VALID_UNTIL,
+    EVSE_AUTOMATIC_CURRENT_MODES,
     EVSE_LIVE_POWER,
     EVSE_STATUS_VALID_UNTIL,
     EVSE_SUMMARY_READ_FIELDS,
@@ -194,6 +199,10 @@ class _ChargingCommandSuperseded(Exception):
     """Stop dispatch when a newer charging command owns the charger."""
 
 
+class _StartWithoutLevel(Exception):
+    """A newly confirmed managed mode requires a connector-only start."""
+
+
 class _AutoResumeBlocked(Exception):
     """Stop an automatic start when the selected charge mode disallows it."""
 
@@ -315,7 +324,8 @@ class EvseRuntime:
         self._amp_restart_intents: dict[str, _AmpRestartIntent] = {}
         self._charging_command_tokens: dict[str, object] = {}
         self._charging_command_locks: dict[str, asyncio.Lock] = {}
-        self._charge_mode_submitting: set[str] = set()
+        self._profile_revision = object()
+        self._charge_mode_submitting: dict[str, asyncio.Event] = {}
         self._charge_mode_scheduler_received_at: dict[str, datetime] = {}
         self._charge_mode_status_readbacks: dict[str, tuple[str, datetime]] = {}
         self._auto_resume_evidence: dict[str, _AutoResumeEvidence] = {}
@@ -1534,6 +1544,8 @@ class EvseRuntime:
             if requested_amps is not None:
                 self.require_start_level(sn_str, requested_amps)
             elif has_level:
+                if self.charge_mode_start_preferences(sn_str).include_level is False:
+                    raise _StartWithoutLevel
                 require_evse_amp_capability(coord, sn_str)
             level_dispatched = has_level
 
@@ -1586,7 +1598,13 @@ class EvseRuntime:
             except _ChargingCommandSuperseded:
                 return {"status": "superseded"}
 
-        result = await dispatch(include_level, strict_preference)
+        try:
+            result = await dispatch(include_level, strict_preference)
+        except _StartWithoutLevel:
+            # The original request did not specify amps. Rebuild the variants
+            # without a level, preserving the requested connector.
+            include_level = False
+            result = await dispatch(False, True)
         if getattr(coord, "runtime_active", True) is False:
             return result
         if expected_token is not None and not self._charging_command_is_current(
@@ -2186,6 +2204,56 @@ class EvseRuntime:
             pending and time.monotonic() - pending[1] < CHARGE_MODE_CONFIRMATION_FAST_S
         )
 
+    def schedule_profile_charge_mode_refresh(self) -> None:
+        """Read the scheduler choices once after a confirmed system profile write."""
+        coord = self.coordinator
+        # A read started under the previous profile must not win the cache race.
+        self._profile_revision = revision = object()
+        serials = coord.iter_serials()
+        if not serials or coord.scheduler_backoff_active():
+            return
+
+        async def refresh() -> None:
+            # The profile read may have finished by the time this task runs.
+            with (
+                guarded_read_scope(
+                    lambda: coord.runtime_active and self._profile_revision is revision
+                ),
+                request_metrics_scope("write_followup"),
+            ):
+                # Read idle chargers first. A write can fail without scheduling
+                # its own readback, so wait for its outcome before reading.
+                for sn in sorted(
+                    serials, key=self._charge_mode_submitting.__contains__
+                ):
+                    for _ in range(2):
+                        if submission := self._charge_mode_submitting.get(sn):
+                            await submission.wait()
+                        if (
+                            coord.scheduler_backoff_active()
+                            or self._profile_revision is not revision
+                        ):
+                            return
+                        status = self._charge_mode_status_readbacks.get(sn)
+                        pending = self.state._charge_mode_pending.get(sn)
+                        mode = await self.async_get_charge_mode(sn, force_read=True)
+                        # Retry once if newer status or a write superseded the read.
+                        if mode or (
+                            self._charge_mode_status_readbacks.get(sn) is status
+                            and self.state._charge_mode_pending.get(sn) is pending
+                        ):
+                            break
+                    # The scheduler can return choices without an enabled mode.
+                    coord.publish_enrichment(
+                        dict(coord.data or {}), only_when_changed=True
+                    )
+
+        coord.track_entry_background_task(
+            coord.hass.async_create_task(
+                refresh(), name="enphase_ev_profile_charge_modes"
+            )
+        )
+
     @control_readback("evse:charge_mode")
     async def async_get_charge_mode(
         self, sn: str, *, force_read: bool = False
@@ -2200,12 +2268,14 @@ class EvseRuntime:
             and not self.charge_mode_confirmation_active(sn)
         ):
             return cached
+        profile_revision = self._profile_revision
         previous_readback = self.state._charge_mode_cache.get(sn)
         previous_status_readback = self._charge_mode_status_readbacks.get(sn)
 
         def is_current() -> bool:
             return (
                 self.coordinator.runtime_active
+                and profile_revision is self._profile_revision
                 and self.state._charge_mode_pending.get(sn) is pending
                 and self.state._charge_mode_cache.get(sn) is previous_readback
                 and (
@@ -2614,7 +2684,7 @@ class EvseRuntime:
         key = ("charge_mode", sn_str)
         update = controls.updates[key]
         self.state._charge_mode_pending[sn_str] = (mode, time.monotonic())
-        self._charge_mode_submitting.add(sn_str)
+        self._charge_mode_submitting[sn_str] = asyncio.Event()
         self.coordinator.publish_runtime_state_update("charge_mode")
         accepted = False
         try:
@@ -2633,7 +2703,7 @@ class EvseRuntime:
                 self.coordinator.note_scheduler_unavailable(err)
             raise
         finally:
-            self._charge_mode_submitting.discard(sn_str)
+            self._charge_mode_submitting.pop(sn_str).set()
             # Failed/cancelled submissions have no accepted request to confirm.
             if not accepted:
                 self.state._charge_mode_pending.pop(sn_str, None)
@@ -3463,7 +3533,7 @@ class EvseRuntime:
         elif mode == "SCHEDULED_CHARGING":
             include_level = True
             enforce_mode = "SCHEDULED_CHARGING"
-        elif mode in {"GREEN_CHARGING", "SMART_CHARGING"}:
+        elif mode in EVSE_AUTOMATIC_CURRENT_MODES:
             include_level = False
             strict = True
         return ChargeModeStartPreferences(

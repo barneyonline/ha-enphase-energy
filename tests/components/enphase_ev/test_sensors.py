@@ -92,6 +92,8 @@ def test_charging_level_attributes_include_limits():
     sensor = EnphaseChargingLevelSensor(coord, sn)
     attrs = sensor.extra_state_attributes
     assert attrs == {
+        "amp_control_applicable": True,
+        "amp_control_managed_by_mode": None,
         "min_amp": 6,
         "max_amp": 40,
         "max_current": 48,
@@ -108,6 +110,8 @@ def test_charging_level_attributes_include_limits():
     coord.data[sn]["amp_granularity"] = "bad"
     attrs = sensor.extra_state_attributes
     assert attrs == {
+        "amp_control_applicable": True,
+        "amp_control_managed_by_mode": None,
         "min_amp": None,
         "max_amp": None,
         "max_current": None,
@@ -119,24 +123,42 @@ def test_charging_level_attributes_include_limits():
     }
 
 
-@pytest.mark.parametrize("mode", ["GREEN_CHARGING", "SMART_CHARGING"])
-def test_charging_level_unavailable_when_amp_control_not_applicable(mode):
+@pytest.mark.parametrize(
+    "mode,icon", [("GREEN_CHARGING", "mdi:leaf"), ("SMART_CHARGING", "mdi:flash")]
+)
+@pytest.mark.parametrize("direct_mode", ["MANUAL_CHARGING", "SCHEDULED_CHARGING"])
+def test_charging_level_unknown_while_managed(mode, icon, direct_mode):
     from custom_components.enphase_ev.sensor import EnphaseChargingLevelSensor
 
     sn = RANDOM_SERIAL
-    coord = _mk_coord_with(
-        sn,
-        {
-            "sn": sn,
-            "name": "Garage EV",
-            "charging_level": 32,
-            "charge_mode_pref": mode,
-        },
-    )
-
+    data = {
+        "sn": sn,
+        "connected": True,
+        "charging_level": 32,
+        "charge_mode_pref": direct_mode,
+    }
+    coord = _mk_coord_with(sn, data)
     sensor = EnphaseChargingLevelSensor(coord, sn)
+    assert sensor.available
+    assert sensor.native_value == 32
+    assert sensor.icon == "mdi:current-ac"
 
-    assert sensor.available is False
+    data["charge_mode_pref"] = mode
+    assert sensor.available
+    assert sensor.native_value is None
+    assert sensor.icon == icon
+    assert sensor.extra_state_attributes["amp_control_applicable"] is False
+    assert sensor.extra_state_attributes["amp_control_managed_by_mode"] == mode
+    data.update(charging=True, safe_limit_state=1)
+    assert sensor.native_value is None
+    data.update(connected=False)
+    assert not sensor.available
+    data.update(connected=True, charging=False, charge_mode_pref=direct_mode)
+    assert sensor.available
+    assert sensor.native_value == 32
+    assert sensor.icon == "mdi:current-ac"
+    coord.last_update_success = False
+    assert not sensor.available
 
 
 def test_charging_level_invalid_value_falls_back():

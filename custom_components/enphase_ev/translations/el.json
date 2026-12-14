@@ -1222,8 +1222,14 @@
         }
       },
       "set_amps": {
-        "name": "Ορισμός αμπέρ",
+        "name": "Ένταση ρεύματος",
         "state_attributes": {
+          "amp_control_applicable": {
+            "name": "Εφαρμογή ελέγχου έντασης"
+          },
+          "amp_control_managed_by_mode": {
+            "name": "Λειτουργία που ελέγχει την ένταση"
+          },
           "min_amp": {
             "name": "Ελάχιστα αμπέρ"
           },

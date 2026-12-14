@@ -1222,8 +1222,14 @@
         }
       },
       "set_amps": {
-        "name": "Määra amprid",
+        "name": "Voolutugevus",
         "state_attributes": {
+          "amp_control_applicable": {
+            "name": "Amprite juhtimine rakendub"
+          },
+          "amp_control_managed_by_mode": {
+            "name": "Amprite juhtiv režiim"
+          },
           "min_amp": {
             "name": "Minimaalsed amprid"
           },

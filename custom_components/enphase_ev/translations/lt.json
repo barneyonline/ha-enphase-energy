@@ -1222,8 +1222,14 @@
         }
       },
       "set_amps": {
-        "name": "Nustatyti amperus",
+        "name": "Srovės stipris",
         "state_attributes": {
+          "amp_control_applicable": {
+            "name": "Srovės valdymas taikomas"
+          },
+          "amp_control_managed_by_mode": {
+            "name": "Režimas, valdantis srovę"
+          },
           "min_amp": {
             "name": "Minimalūs amperai"
           },

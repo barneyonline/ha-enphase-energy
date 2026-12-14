@@ -10,7 +10,7 @@ from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .control_updates import evse_control_status_ready
-from .const import DOMAIN
+from .const import DOMAIN, EVSE_AUTOMATIC_CURRENT_MODES
 from .scalar_helpers import coerce_snapshot_bool
 from .coordinator import EnphaseCoordinator
 from .device_info_helpers import (
@@ -57,12 +57,26 @@ def evse_resolved_charge_mode(coord: EnphaseCoordinator, serial: str) -> str | N
     return None
 
 
+def _evse_amp_managing_mode(coord: EnphaseCoordinator, serial: str) -> str | None:
+    """Return the charging mode that manages current automatically, if any."""
+    mode = evse_resolved_charge_mode(coord, serial)
+    return mode if mode in EVSE_AUTOMATIC_CURRENT_MODES else None
+
+
 def evse_amp_control_applicable(coord: EnphaseCoordinator, serial: str) -> bool:
     """Return whether direct amp control applies for the charger's current mode."""
 
-    return evse_resolved_charge_mode(coord, serial) not in {
-        "GREEN_CHARGING",
-        "SMART_CHARGING",
+    return _evse_amp_managing_mode(coord, serial) is None
+
+
+def evse_amp_control_attributes(
+    coord: EnphaseCoordinator, serial: str
+) -> dict[str, object]:
+    """Describe current control consistently on Current Amps and Charge Mode."""
+    mode = _evse_amp_managing_mode(coord, serial)
+    return {
+        "amp_control_applicable": mode is None,
+        "amp_control_managed_by_mode": mode,
     }
 
 

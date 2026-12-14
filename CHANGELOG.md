@@ -4,11 +4,17 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+### ✨ Changes
+
+- Rename the EV charger **Set Amps** sensor to **Current Amps**. Green and Smart modes now show **Unknown** with a mode-specific icon while Enphase manages charging. Existing entity IDs and history are preserved.
+
 ### 🐛 Bug fixes
 
 - Retry site energy, battery, tariff and inverter reads sooner after a brief connection loss, so affected entities can recover on the next poll after 30 seconds. (#1072)
 - Resume counting new site energy after an upgrade when Recorder confirms that the restored total was already present before midnight. Site energy diagnostics now show the gap to the source and any remaining hold.
 - **Update Status** now clears failed control requests after ten minutes. For example, trying to start charging while unplugged no longer leaves the charger showing **Failed** indefinitely. Clearing the failure does not trigger a retry.
+- Omit the saved current when a Start Charging retry follows a switch to Green or Smart mode.
+- Refresh EV charger Smart and Green options when Enphase confirms a System Profile change, without waiting for the five-minute charge mode cache to expire.
 
 ## v5.8.0 - 2026-12-13
 
