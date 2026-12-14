@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+## v5.8.1 - 2026-12-14
+
 ### ✨ Changes
 
 - Rename the EV charger **Set Amps** sensor to **Current Amps**. Green and Smart modes now show **Unknown** with a mode-specific icon while Enphase manages charging. Existing entity IDs and history are preserved.
