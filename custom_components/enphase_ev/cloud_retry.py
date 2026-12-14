@@ -34,6 +34,23 @@ class ReadCooldown:
             return None
 
 
+def site_read_delay(error: object, failures: int, delay: float) -> float:
+    """Allow one early poll after a connection loss, before provider limits."""
+    if isinstance(error, aiohttp.ClientPayloadError):
+        error = error.__cause__
+    if (
+        failures == 1
+        and isinstance(
+            error, (aiohttp.ClientConnectionError, ConnectionError, TimeoutError)
+        )
+        and not isinstance(
+            error, (aiohttp.ClientSSLError, aiohttp.ServerFingerprintMismatch)
+        )
+    ):
+        return min(delay, 30.0)
+    return delay
+
+
 def transient_backoff_delay(failures: int) -> float:
     """Back off transient reads for one to fifteen minutes with positive jitter."""
     return float(

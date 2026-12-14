@@ -69,7 +69,7 @@ async def test_energy_timeout_backoff_recovery_preserves_cache(
     await energy._async_refresh_site_energy()
     accepted, source = energy.site_energy, energy.site_energy_meta
     client.lifetime_energy.side_effect = TimeoutError()
-    for delay in (60, 120, 240, 480, 900, 900):
+    for delay in (30, 120, 240, 480, 900, 900):
         now.value += 1000
         await energy._async_refresh_site_energy(force=True)
         assert energy._service_backoff_until == now.value + delay
@@ -646,6 +646,30 @@ async def test_superseded_energy_read_leaves_hems_available_for_queued_force(
     assert auth_events == ["hems_consumption_lifetime"]
     assert energy.site_energy["heat_pump"].value_kwh == 2
     assert energy.site_energy_fetch_diagnostics["last_outcome"] == "success"
+
+
+async def test_timeout_during_lifetime_reset_confirmation_retries_before_cache_expiry(
+    coordinator_factory, monkeypatch
+):
+    now = clock(monkeypatch)
+    energy = coordinator_factory().energy
+    reset = {"production": [1000]}
+    fetch = AsyncMock(
+        side_effect=[{"production": [10_000]}, reset, TimeoutError(), reset]
+    )
+    energy._client_provider = lambda: SimpleNamespace(lifetime_energy=fetch)
+    await energy._async_refresh_site_energy()
+    await energy._async_refresh_site_energy(force=True)
+    assert energy.site_energy_refresh_due()
+    await energy._async_refresh_site_energy()
+    assert energy.site_energy["solar_production"].value_kwh == 10
+    now.value += 29
+    assert not energy.site_energy_refresh_due()
+    now.value += 1
+    assert energy.site_energy_refresh_due()
+    await energy._async_refresh_site_energy()
+    assert energy.site_energy["solar_production"].value_kwh == 1
+    assert not energy.site_energy_refresh_due()
 
 
 @pytest.mark.parametrize("reset_confirmation", [False, True])
@@ -1752,3 +1776,232 @@ async def test_invalidation_after_completion_does_not_suppress_queued_force(kind
     release.set()
     await asyncio.gather(first, second)
     assert attempts == 2
+
+
+def site_poll_coordinator(coordinator_factory, monkeypatch, client, site_retry_clock):
+    """Start a site-only poll with synchronized source and cooldown clocks."""
+    from custom_components.enphase_ev import coordinator as coord_mod
+
+    monkeypatch.setattr(
+        coord_mod.dt_util,
+        "utcnow",
+        lambda: DAY + timedelta(seconds=site_retry_clock.value),
+    )
+    client.site_bootstrap = AsyncMock(return_value={})
+    client.system_dashboard_summary = AsyncMock(return_value={})
+    coord = coordinator_factory(serials=[], client=client)
+    coord.site_only = True
+    coord._has_successful_refresh = True
+    return coord
+
+
+async def test_site_poll_recovers_after_brief_disconnect(
+    coordinator_factory, monkeypatch, site_retry_clock
+):
+    """Recover failed reads even when Cloud Reachable is already on."""
+    from custom_components.enphase_ev.binary_sensor import (
+        SiteCloudReachableBinarySensor,
+    )
+    from custom_components.enphase_ev.sensor_site_energy import (
+        EnphaseSiteEnergySensor,
+        EnphaseCurrentPowerConsumptionSensor,
+        EnphaseSiteConsumptionPowerSensor,
+        EnphaseGridPowerSensor,
+        EnphaseBatteryPowerSensor,
+    )
+
+    def report(seconds, wh):
+        return {
+            "last_report_date": (DAY + timedelta(seconds=seconds)).timestamp(),
+            "production": [wh],
+            "consumption": [3 * wh],
+            "import": [wh],
+            "discharge": [wh],
+            "evse": [wh],
+            "interval_minutes": 5,
+        }
+
+    client = SimpleNamespace(
+        lifetime_energy=AsyncMock(
+            side_effect=[
+                report(1000, 1000),
+                report(1300, 1100),
+                TimeoutError(),
+                report(3100, 2000),
+            ]
+        ),
+    )
+    coord = site_poll_coordinator(
+        coordinator_factory, monkeypatch, client, site_retry_clock
+    )
+    sensors = [
+        EnphaseCurrentPowerConsumptionSensor(coord),
+        EnphaseSiteConsumptionPowerSensor(coord),
+        EnphaseGridPowerSensor(coord),
+        EnphaseBatteryPowerSensor(coord),
+    ]
+    charging = EnphaseSiteEnergySensor(
+        coord, "evse_charging", "site_evse_charging", "Site EVSE Charging"
+    )
+    # Seed a valid power window before the interrupted poll.
+    await coord.energy._async_refresh_site_energy()
+    assert [sensor.native_value for sensor in sensors] == [None] * 4
+    site_retry_clock.value += 300
+    await coord.energy._async_refresh_site_energy()
+    assert [sensor.native_value for sensor in sensors] == [1200, 3600, 1200, 1200]
+    site_retry_clock.value += 1800
+    await coord.async_refresh()
+    assert SiteCloudReachableBinarySensor(coord).is_on
+    assert not coord.energy.service_available
+    assert not any(sensor.available for sensor in sensors)
+    site_retry_clock.value += 10
+    await coord.async_refresh()
+    assert client.lifetime_energy.await_count == 3
+    site_retry_clock.value += 20
+    await coord.async_refresh()
+    assert client.lifetime_energy.await_count == 4
+    assert coord.energy.service_available
+    assert [sensor.native_value for sensor in sensors] == [1800, 5400, 1800, 1800]
+    assert all(sensor.available for sensor in sensors)
+    assert charging.available and charging.native_value == 2
+
+
+def test_site_read_retry_preserves_failure_and_provider_limits(
+    coordinator_factory, monkeypatch
+):
+    coord = coordinator_factory()
+    monkeypatch.setattr(cloud_retry.random, "uniform", lambda low, high: low)
+
+    def delay(family, error):
+        assert coord.note_endpoint_family_failure(family, error)
+        health = coord._endpoint_family_state(family)
+        return (health.next_retry_utc - health.last_failure_utc).total_seconds()
+
+    assert delay("inverter_inventory", TimeoutError()) == 30
+    assert delay("inverter_inventory", TimeoutError()) == 3600
+    assert delay("battery_status", http_error("600")) == 600
+    assert delay("battery_schedules", http_error(status=503)) == 300
+    truncated = aiohttp.ClientPayloadError()
+    truncated.__cause__ = ConnectionResetError()
+    assert delay("inverter_status", truncated) == 30
+    assert delay("battery_settings", aiohttp.ClientPayloadError()) == 300
+    assert (
+        delay(
+            "battery_site_settings",
+            aiohttp.ServerFingerprintMismatch(b"a", b"b", "example.invalid", 443),
+        )
+        == 300
+    )
+    wrapped = aiohttp.ClientConnectionError()
+    wrapped.__cause__ = http_error("900")
+    assert delay("tariff", wrapped) == 900
+
+
+@pytest.mark.parametrize("interval", [60, 300])
+async def test_site_controls_and_inventory_resume_after_disconnect(
+    hass,
+    coordinator_factory,
+    monkeypatch,
+    interval,
+    battery_owner_site_settings,
+    site_retry_clock,
+):
+    from pytest_homeassistant.common import async_fire_time_changed
+
+    from custom_components.enphase_ev.binary_sensor import (
+        SiteCloudReachableBinarySensor,
+    )
+    from custom_components.enphase_ev.number import BatteryReserveNumber
+    from custom_components.enphase_ev.switch import ChargeFromGridScheduleSwitch
+    from custom_components.enphase_ev.sensor_tariff import (
+        EnphaseCurrentTariffRateSensor,
+    )
+    from custom_components.enphase_ev.sensor_inverter import (
+        EnphaseMicroinverterConnectivityStatusSensor,
+        EnphaseMicroinverterReportingCountSensor,
+    )
+
+    def recover(payload):
+        return AsyncMock(side_effect=[TimeoutError(), payload])
+
+    client = SimpleNamespace(
+        battery_site_settings=recover(battery_owner_site_settings),
+        battery_settings_details=recover(
+            {
+                "data": {
+                    "profile": "self-consumption",
+                    "batteryBackupPercentage": 20,
+                    "systemTask": False,
+                    "chargeFromGrid": True,
+                    "chargeFromGridScheduleEnabled": True,
+                    "cfgControl": {
+                        "show": True,
+                        "enabled": True,
+                        "forceScheduleSupported": True,
+                    },
+                }
+            }
+        ),
+        site_tariff_bundle=recover(
+            (
+                {},
+                {
+                    "purchase": {
+                        "typeId": "flat",
+                        "typeKind": "single",
+                        "seasons": [
+                            {
+                                "id": "default",
+                                "days": [{"id": "all", "periods": [{"rate": "0.25"}]}],
+                            }
+                        ],
+                    }
+                },
+            )
+        ),
+        inverters_inventory=recover(
+            {
+                "total": 1,
+                "normal_count": 1,
+                "inverters": [{"serial_number": "INV-A", "status": "normal"}],
+            }
+        ),
+        inverter_status=AsyncMock(
+            return_value={
+                "1001": {"serialNum": "INV-A", "deviceId": 11, "statusCode": "normal"}
+            }
+        ),
+        lifetime_energy=AsyncMock(return_value={"consumption": [1000]}),
+    )
+    coord = site_poll_coordinator(
+        coordinator_factory, monkeypatch, client, site_retry_clock
+    )
+    reserve = BatteryReserveNumber(coord)
+    schedule = ChargeFromGridScheduleSwitch(coord)
+    rate = EnphaseCurrentTariffRateSensor(coord, is_import=True)
+    active = EnphaseMicroinverterReportingCountSensor(coord)
+    connectivity = EnphaseMicroinverterConnectivityStatusSensor(coord)
+    coord.last_update_success = False
+    cloud = SiteCloudReachableBinarySensor(coord)
+    assert not cloud.available
+    await coord.async_refresh()
+    assert cloud.available and cloud.is_on
+    assert not rate.available
+    assert not schedule.available
+    assert reserve.native_value is None
+    assert active.native_value is None
+    coord.update_interval = timedelta(seconds=interval)
+    unsubscribe = coord.async_add_listener(lambda: None)
+    try:
+        site_retry_clock.value += interval
+        async_fire_time_changed(
+            hass, datetime.now(timezone.utc) + timedelta(seconds=interval)
+        )
+        await hass.async_block_till_done(wait_background_tasks=True)
+    finally:
+        unsubscribe()
+    assert reserve.available and reserve.native_value == 20
+    assert schedule.available and schedule.is_on
+    assert rate.available and rate.native_value == 0.25
+    assert active.available and active.native_value == 1
+    assert connectivity.available and connectivity.native_value == "Online"

@@ -2598,3 +2598,91 @@ async def test_status_recovery_save_cannot_overwrite_newer_summary_power(
     finally:
         release.set()
         await hass.config_entries.async_unload(config_entry.entry_id)
+
+
+async def test_cloud_reachable_reload_preserves_short_site_retry(
+    hass,
+    config_entry,
+    lifecycle_cloud,
+    monkeypatch,
+    battery_owner_site_settings,
+    site_retry_clock,
+):
+    """A reload can briefly remove reachability while a site read is pending."""
+    from homeassistant.helpers import entity_registry as er
+    from custom_components import enphase_ev
+    from custom_components.enphase_ev.api import EnphaseEVClient
+    from custom_components.enphase_ev.const import CONF_SITE_ONLY
+    from tests.components.enphase_ev.conftest import _seed_default_type_buckets
+
+    def settings(reserve):
+        return {
+            "data": {
+                "profile": "self-consumption",
+                "batteryBackupPercentage": reserve,
+                "systemTask": False,
+            }
+        }
+
+    read = AsyncMock(side_effect=[settings(20), TimeoutError(), settings(35)])
+    monkeypatch.setattr(EnphaseEVClient, "battery_settings_details", read)
+    monkeypatch.setattr(
+        EnphaseEVClient,
+        "battery_site_settings",
+        AsyncMock(return_value=battery_owner_site_settings),
+    )
+
+    async def poll(coord):
+        _seed_default_type_buckets(coord)
+        await coord.battery_runtime.async_refresh_battery_site_settings()
+        await coord.battery_runtime.async_refresh_battery_settings()
+        coord.last_success_utc = dt_util.utcnow()
+        return {}
+
+    monkeypatch.setattr(EnphaseCoordinator, "_async_update_data", poll)
+    entries = hass.config_entries
+    entries.async_update_entry(
+        config_entry, data={**config_entry.data, CONF_SITE_ONLY: True, CONF_SERIALS: []}
+    )
+    monkeypatch.setattr(enphase_ev, "PLATFORMS", ["binary_sensor", "number"])
+    for method in ("async_forward_entry_setups", "async_forward_entry_unload"):
+        monkeypatch.setattr(
+            entries, method, getattr(type(entries), method).__get__(entries)
+        )
+    assert await entries.async_setup(config_entry.entry_id)
+    try:
+        coord = config_entry.runtime_data.coordinator
+        entity_id = er.async_get(hass).async_get_entity_id(
+            "binary_sensor", DOMAIN, f"{DOMAIN}_site_{coord.site_id}_cloud_reachable"
+        )
+        reserve_id = er.async_get(hass).async_get_entity_id(
+            "number", DOMAIN, f"{DOMAIN}_site_{coord.site_id}_battery_reserve"
+        )
+        assert hass.states.get(entity_id).state == "on"
+        assert float(hass.states.get(reserve_id).state) == 20
+        await coord.battery_runtime.async_refresh_battery_settings(force=True)
+        deadline = coord.endpoint_family_next_retry_mono("battery_settings")
+        assert deadline == site_retry_clock.value + 30
+        forward = entries.async_forward_entry_setups
+
+        async def check_unloaded(entry, platforms):
+            assert hass.states.get(entity_id).state == "unavailable"
+            assert hass.states.get(reserve_id).state == "unavailable"
+            await forward(entry, platforms)
+
+        monkeypatch.setattr(entries, "async_forward_entry_setups", check_unloaded)
+        assert await entries.async_reload(config_entry.entry_id)
+        await hass.async_block_till_done(wait_background_tasks=True)
+        restored = config_entry.runtime_data.coordinator
+        assert hass.states.get(entity_id).state == "on"
+        assert restored.endpoint_family_next_retry_mono("battery_settings") == deadline
+        assert read.await_count == 2
+        site_retry_clock.value += 60
+        await restored.async_refresh()
+        await hass.async_block_till_done()
+        assert read.await_count == 3
+        assert restored.battery_reserve_editable
+        assert restored.last_update_success
+        assert float(hass.states.get(reserve_id).state) == 35
+    finally:
+        await entries.async_unload(config_entry.entry_id)

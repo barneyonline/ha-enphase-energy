@@ -101,6 +101,14 @@ source-report windows. Production Power uses the same lifetime-energy feed as
 Site Solar Production. These readings can lag local gateway power; batched cloud
 updates can produce spikes even when daily energy totals agree.
 
+**Cloud Reachable** can turn on before individual readings recover. After a
+first connection error or timeout, the integration retries affected site energy,
+battery, tariff and inverter reads on the next eligible poll after 30 seconds.
+Your polling interval still applies. For example, with five-minute polling,
+the retry normally runs at the next five-minute poll. Repeated failures and
+longer waits requested by Enphase can delay recovery.
+Power sensors need fresh source reports before they can resume updating.
+
 Enable **Use 15-minute Power Average** under **Configure → Polling** to smooth
 Production, Grid and Battery Power over a rolling 15-minute window. Consumption
 Power uses matching windows for its power balance and smooths its energy fallback.

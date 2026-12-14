@@ -1739,7 +1739,7 @@ async def test_tariff_runtime_uses_dated_buyback_when_export_seasons_empty(
 
 @pytest.mark.parametrize("read_failure", [False, True])
 async def test_dated_export_expires_at_site_midnight_without_new_rates(
-    hass, coordinator_factory, monkeypatch, read_failure
+    hass, coordinator_factory, monkeypatch, read_failure, site_retry_clock
 ) -> None:
     coord = coordinator_factory()
     coord._battery_timezone = None
@@ -1754,6 +1754,7 @@ async def test_dated_export_expires_at_site_midnight_without_new_rates(
         side_effect=[
             {"data": {"buyback": [{"start": 0, "end": 1439, "rate": 0.28}]}},
             TimeoutError(),
+            {"data": {"buyback": [{"start": 0, "end": 1439, "rate": 0.32}]}},
         ]
     )
     runtime = TariffRuntime(coord)
@@ -1784,6 +1785,17 @@ async def test_dated_export_expires_at_site_midnight_without_new_rates(
     assert coord.client.site_tariff_rates.await_count == (2 if read_failure else 1)
     assert tariff_rate_sensor_specs(coord.tariff_export_rate) == ()
     assert sensor.native_value is None
+
+    if read_failure:
+        site_retry_clock.value += 29
+        assert not runtime.refresh_due()
+        site_retry_clock.value += 1
+        assert runtime.refresh_due()
+        await runtime.async_refresh()
+        assert sensor.available
+        assert sensor.native_value == 0.32
+        assert coord.tariff_export_rate.request_date == date(2026, 12, 1)
+        assert not runtime.refresh_due()
 
 
 @pytest.mark.asyncio
@@ -5315,7 +5327,7 @@ async def test_tariff_refresh_retired_during_fetch_preserves_state(
     original = parse_tariff_rate({"purchase": _write_test_branch("0.2")}, "purchase")
     coord.tariff_import_rate = original
 
-    async def blocked(*_args):
+    async def blocked(*_args, **_kwargs):
         entered.set()
         await release.wait()
         return (
@@ -5326,12 +5338,18 @@ async def test_tariff_refresh_retired_during_fetch_preserves_state(
 
     coord.client.site_tariff_bundle = AsyncMock(
         side_effect=blocked if late_stage == "bundle" else None,
-        return_value=(None, {"purchase": _write_test_branch("0.3")}),
+        return_value=(
+            None,
+            {
+                "purchase": _write_test_branch("0.3"),
+                "buyback": {"typeId": "tou", "seasons": []},
+            },
+        ),
     )
     if late_stage == "dated_fallback":
-        runtime._async_export_rate_with_dated_fallback = blocked
+        coord.client.site_tariff_rates = blocked
     task = asyncio.create_task(runtime.async_refresh(force=True))
-    await entered.wait()
+    await asyncio.wait_for(entered.wait(), 5)
     coord.mark_runtime_stopped()
     release.set()
     await task

@@ -434,6 +434,37 @@ def mock_clientsession(monkeypatch, request):
 
 
 @pytest.fixture
+def site_retry_clock(monkeypatch) -> SimpleNamespace:
+    """Advance site retry deadlines without changing the event loop clock."""
+    from custom_components.enphase_ev import (
+        cloud_retry,
+        coordinator,
+        energy,
+        inventory_runtime,
+        tariff,
+    )
+
+    now = SimpleNamespace(value=1000.0)
+    timer = SimpleNamespace(monotonic=lambda: now.value)
+    for module in (cloud_retry, coordinator, energy, inventory_runtime):
+        monkeypatch.setattr(module, "time", timer)
+    monkeypatch.setattr(tariff, "monotonic", timer.monotonic)
+    return now
+
+
+@pytest.fixture
+def battery_owner_site_settings() -> dict[str, Any]:
+    """A battery owner whose site exposes reserve controls."""
+    return {
+        "data": {
+            "hasEncharge": True,
+            "showBatteryBackupPercentage": True,
+            "userDetails": {"isOwner": True},
+        }
+    }
+
+
+@pytest.fixture
 def coordinator_factory(hass, mock_clientsession, mock_issue_registry, monkeypatch):
     """Return a factory that builds a patched EnphaseCoordinator instance."""
     from custom_components.enphase_ev import coordinator as coord_mod

@@ -1441,7 +1441,16 @@ when it fills a device channel with usable buckets.
 
 Site-energy and EVSE timeseries transport/general fetch failures use independent
 transient streaks with local delays of 60, 120, 240, 480 and at most 900 seconds,
-including up to ten percent positive jitter below the cap. Valid acquisitions
+including up to ten percent positive jitter below the cap.
+For lifetime energy, latest power, battery status and settings, battery schedules,
+tariffs, site inventory and inverter reads (including dashboard inventory and
+parameter telemetry), a first connection error or timeout caps the local delay
+at 30 seconds. When a dated
+export rate fails, the main tariff cache expires by the dated retry deadline.
+The next eligible poll retries the read. HTTP errors and repeated failures retain their
+usual backoff, and longer provider Retry-After deadlines still apply.
+Cloud Reachable can be on while individual reads are pending. The retry does
+not extend the source timestamps used for power freshness. Valid acquisitions
 reset those streaks; cancellation is not a failure. Recognized service outages
 retain their existing cooldowns. Forced reads bypass the ordinary refresh
 interval while respecting active failure or provider deadlines. Accepted
