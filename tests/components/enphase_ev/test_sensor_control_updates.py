@@ -161,6 +161,7 @@ def test_gateway_export_and_profile_confirmation(coordinator_factory):
         enabled=True,
         pending=None,
         request_status="confirmed",
+        rejection_visible=False,
         attributes=lambda: {"confirmed_watts": 500},
     )
     assert sensor.native_value == "idle"

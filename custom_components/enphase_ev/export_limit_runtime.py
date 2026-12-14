@@ -42,6 +42,7 @@ from .const import (
     OPT_FAST_POLL_INTERVAL,
     OPT_SLOW_POLL_INTERVAL,
 )
+from .control_updates import FAILURE_DISPLAY_S
 from .device_types import member_is_retired
 from .runtime_helpers import normalize_poll_intervals
 from .repair_issues import entry_issue_kwargs
@@ -220,6 +221,7 @@ class ExportLimitRuntime:
         self.last_readback: float | None = None
         self.pending: dict[str, Any] | None = None
         self.request_status = "idle"
+        self._rejection_timer: asyncio.TimerHandle | None = None
         self._applies_in_progress = 0
         self._select_preflight_enabled: bool | None = None
         self._show_pending_selection = False
@@ -249,7 +251,7 @@ class ExportLimitRuntime:
         )
         self._lock = locks.setdefault(storage_key, asyncio.Lock())
         # The entry may reload while its old Store still contains unsent intent.
-        self._unsent_cleanup_key = f"{storage_key}.unsent_cleanup"
+        self._cleanup_display_deadline_key = f"{storage_key}.unsent_cleanup"
         self._retry_deadline_key = f"{storage_key}.retry_deadline"
         self._submit_denied_key = f"{storage_key}.submit_denied"
         self._store: Store[dict[str, Any]] = AcknowledgedStore(
@@ -282,7 +284,7 @@ class ExportLimitRuntime:
             and self.pending is not None
             and self.snapshot is not None
             and self.snapshot.gateway == self.pending["gateway"]
-            and self._unsent_cleanup_key not in self.coordinator.hass.data
+            and not self._unsent_cleanup_pending
         ):
             return self.pending["watts"] is not None
         return None
@@ -347,6 +349,7 @@ class ExportLimitRuntime:
                 self.snapshot,
                 self.write_access_available,
                 self.request_status,
+                self.rejection_visible,
                 self.pending and dict(self.pending),
             )
             changed = state != self._published_state
@@ -468,7 +471,7 @@ class ExportLimitRuntime:
         }
 
     async def _load(self) -> None:
-        if self._unsent_cleanup_key in self.coordinator.hass.data:
+        if self._unsent_cleanup_pending:
             try:
                 await self._clear_unsent_intent()
             except Exception as err:
@@ -532,9 +535,18 @@ class ExportLimitRuntime:
             self._retry_at = max(self._retry_at, self._write_retry_at)
         return True
 
+    @property
+    def _unsent_cleanup_pending(self) -> bool:
+        """Block writes until storage cleanup succeeds, even after display expiry."""
+        return self._cleanup_display_deadline_key in self.coordinator.hass.data
+
     async def _clear_unsent_intent(self) -> None:
         """Keep rejected intent blocked until its removal is acknowledged."""
-        self.coordinator.hass.data[self._unsent_cleanup_key] = True
+        # A Store retry or entry reload must not restart the display window.
+        self.coordinator.hass.data.setdefault(
+            self._cleanup_display_deadline_key,
+            self.coordinator.hass.loop.time() + FAILURE_DISPLAY_S,
+        )
         self._publish(selection_only=True)
         try:
             await self._clear_intent("rejected")
@@ -542,6 +554,20 @@ class ExportLimitRuntime:
             self._publish()
             self._schedule()
             raise
+
+    @property
+    def rejection_visible(self) -> bool:
+        """Show a recent rejection independently of the provider retry deadline."""
+        return self._rejection_timer is not None
+
+    def _cancel_rejection_timer(self) -> None:
+        if self._rejection_timer is not None:
+            self._rejection_timer.cancel()
+            self._rejection_timer = None
+
+    def _expire_rejection(self) -> None:
+        self._rejection_timer = None
+        self._publish()
 
     async def _clear_intent(self, status: str) -> None:
         saved: dict[str, Any] = {"pending": None}
@@ -555,9 +581,15 @@ class ExportLimitRuntime:
         await self._store.async_save(saved)
         self.pending = None
         self._show_pending_selection = False
-        self.coordinator.hass.data.pop(self._unsent_cleanup_key, None)
+        display_until = self.coordinator.hass.data.pop(
+            self._cleanup_display_deadline_key, 0.0
+        )
         self.coordinator.hass.data.pop(self._retry_deadline_key, None)
+        self._cancel_rejection_timer()
         self.request_status = status
+        loop = self.coordinator.hass.loop
+        if status == "rejected" and self._is_active() and display_until > loop.time():
+            self._rejection_timer = loop.call_at(display_until, self._expire_rejection)
         self._publish()
 
     async def _retire_rejected_intent(self) -> None:
@@ -900,7 +932,7 @@ class ExportLimitRuntime:
             if (
                 self._applies_in_progress
                 or self.pending is not None
-                or self._unsent_cleanup_key in self.coordinator.hass.data
+                or self._unsent_cleanup_pending
             ):
                 fail("export_limit_pending")
         self._applies_in_progress += 1
@@ -1000,6 +1032,7 @@ class ExportLimitRuntime:
                     translation_key="export_limit_unavailable",
                 ) from err
             self.pending = pending
+            self._cancel_rejection_timer()
             self.request_status = "pending"
             self._show_pending_selection = True
             self._select_preflight_enabled = None
@@ -1153,11 +1186,12 @@ class ExportLimitRuntime:
         if self._stopped and (summary := self._portal_summary_task) is not None:
             await asyncio.gather(summary, return_exceptions=True)
         async with self._lock:
-            if self._unsent_cleanup_key in self.coordinator.hass.data:
+            if self._unsent_cleanup_pending:
                 await self._retire_rejected_intent()
 
     def stop(self) -> asyncio.Task[None] | None:
         self._stopped = True
+        self._cancel_rejection_timer()
         self._select_preflight_enabled = None
         self._show_pending_selection = False
         self._sync_pending_issue()

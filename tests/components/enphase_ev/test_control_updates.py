@@ -8,6 +8,7 @@ import time
 
 import pytest
 from homeassistant.exceptions import ServiceValidationError
+from pytest_homeassistant.common import async_fire_time_changed
 
 from custom_components.enphase_ev import control_updates as updates_mod
 from custom_components.enphase_ev.control_updates import (
@@ -170,6 +171,54 @@ def test_failed_followup_hides_option_without_cancelling_accepted_request(tracke
     assert update.status == "confirmed"
     coord.publish_runtime_state_update.reset_mock()
     runtime.finish(key, update, failed=True)
+    coord.publish_runtime_state_update.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_failed_charging_expires_without_changing_confirmed_values(
+    hass, coordinator_factory, monkeypatch
+):
+    coord = coordinator_factory(serials=["EV1"])
+    runtime = coord.control_updates
+    monkeypatch.setattr(coord, "publish_runtime_state_update", Mock())
+    charger = EnphaseChargerUpdateStatusSensor(coord, "EV1")
+    key = ("charging", "EV1")
+    update = runtime.begin(*key, {"enabled": True}, {"enabled": False})
+    runtime.finish(key, update, failed=True)
+    now = datetime.now(UTC)
+    async_fire_time_changed(hass, now + timedelta(minutes=9))
+    await hass.async_block_till_done()
+    assert charger.native_value == "failed"
+    coord.publish_runtime_state_update.reset_mock()
+    async_fire_time_changed(hass, now + timedelta(minutes=10, seconds=1))
+    await hass.async_block_till_done()
+    coord.publish_runtime_state_update.assert_called_once_with("control_updates")
+    assert charger.native_value == runtime.status("EV1") == "idle"
+    assert charger.extra_state_attributes["updates"]["charging"] == {
+        "status": "idle",
+        "requested": {"enabled": True},
+        "confirmed": {"enabled": False},
+    }
+    assert runtime.value("charging", "enabled", True, "EV1") is False
+    runtime.observe(*key, {"enabled": True}, runtime.read_tokens())
+    assert runtime.value("charging", "enabled", False, "EV1") is True
+    assert update.status == "idle"
+
+
+def test_failure_timer_cannot_clear_retry_or_survive_cleanup(tracker):
+    coord, runtime, timers = tracker
+    key = ("charging", "EV1")
+    runtime.finish(key, runtime.begin(*key, {}, {}), failed=True)
+    expire, cancel = timers[-1]
+    retry = runtime.begin(*key, {}, {})
+    cancel.assert_called_once_with()
+    runtime.finish(key, retry, failed=True)
+    coord.publish_runtime_state_update.reset_mock()
+    expire(None)
+    assert runtime.status("EV1") == "failed"
+    runtime.cleanup()
+    timers[-1][1].assert_called_once_with()
+    timers[-1][0](None)
     coord.publish_runtime_state_update.assert_not_called()
 
 
@@ -844,18 +893,24 @@ async def test_grid_profile_acceptance_survives_cancelled_readback(
     assert update.status == "confirmed"
 
 
-def test_export_rejection_is_reported_separately(coordinator_factory):
+@pytest.mark.asyncio
+async def test_export_rejection_is_reported_separately(
+    hass, coordinator_factory, monkeypatch
+):
     coord = coordinator_factory()
-    coord.export_limit_runtime.request_status = "rejected"
-    coord.export_limit_runtime = SimpleNamespace(
-        stop=Mock(return_value=None),
-        async_wait_for_intent_transactions=AsyncMock(),
-        enabled=True,
-        pending=None,
-        request_status="rejected",
-        attributes=lambda: {},
-    )
-    assert EnphaseDeviceUpdateStatusSensor(coord, "envoy").native_value == "failed"
+    runtime = coord.export_limit_runtime
+    monkeypatch.setattr(type(runtime), "enabled", True)
+    monkeypatch.setattr(runtime, "_store", SimpleNamespace(async_save=AsyncMock()))
+    sensor = EnphaseDeviceUpdateStatusSensor(coord, "envoy")
+    changes = []
+    runtime.async_add_listener(lambda: changes.append(sensor.native_value))
+    await runtime._clear_unsent_intent()
+    assert changes == ["failed"]
+    now = datetime.now(UTC)
+    async_fire_time_changed(hass, now + timedelta(minutes=10, seconds=1))
+    await hass.async_block_till_done()
+    assert changes == ["failed", "idle"]
+    assert runtime.request_status == "rejected"
 
 
 @pytest.mark.asyncio
