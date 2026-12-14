@@ -1222,8 +1222,14 @@
         }
       },
       "set_amps": {
-        "name": "Still inn ampere",
+        "name": "Strømstyrke",
         "state_attributes": {
+          "amp_control_applicable": {
+            "name": "Amperekontroll gjelder"
+          },
+          "amp_control_managed_by_mode": {
+            "name": "Modus som styrer ampere"
+          },
           "min_amp": {
             "name": "Minimale ampere"
           },

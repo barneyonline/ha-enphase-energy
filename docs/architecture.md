@@ -257,8 +257,12 @@ pending command separately. Non-finite current values are treated as unset and
 cannot block a new current write. An acknowledgement alone does not confirm the write.
 Failed or cancelled commands accept subsequent unset readback. Fresh startup
 summary values can replace older summary fallbacks when config readback is absent.
-The Set Current sensor reports the session setpoint from charger status; this can
-differ from the persistent default until Enphase reports the updated session.
+The Current Amps sensor shows Unknown in Green and Smart modes because Enphase
+manages the current. In Manual and Scheduled modes it shows the session setpoint,
+which can differ from the persistent default. If the setpoint is missing, the
+sensor uses the saved setting or the coordinator’s start-current fallback.
+An active safe limit during charging takes precedence in those modes. The
+sensor does not measure the current drawn by the vehicle.
 
 `coordinator.py` owns polling cadence, auth refresh coordination, endpoint health, backoff state, runtime managers, and normalized integration state. `refresh_plan.py` defines which endpoint families are refreshed in each phase. `refresh_runner.py` executes those plans and isolates optional endpoint failures so one unhealthy Enphase service does not fail the whole coordinator refresh.
 

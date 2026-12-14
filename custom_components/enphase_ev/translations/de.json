@@ -1222,8 +1222,14 @@
         }
       },
       "set_amps": {
-        "name": "Eingestellter Strom",
+        "name": "Stromstärke",
         "state_attributes": {
+          "amp_control_applicable": {
+            "name": "Ampere-Steuerung anwendbar"
+          },
+          "amp_control_managed_by_mode": {
+            "name": "Modus mit Ampere-Steuerung"
+          },
           "min_amp": {
             "name": "Minimaler Strom"
           },

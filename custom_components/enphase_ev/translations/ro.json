@@ -1222,8 +1222,14 @@
         }
       },
       "set_amps": {
-        "name": "Setează amperii",
+        "name": "Intensitatea curentului",
         "state_attributes": {
+          "amp_control_applicable": {
+            "name": "Controlul amperajului este aplicabil"
+          },
+          "amp_control_managed_by_mode": {
+            "name": "Modul care gestionează amperajul"
+          },
           "min_amp": {
             "name": "Amperi minimi"
           },

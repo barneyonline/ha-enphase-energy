@@ -1222,8 +1222,14 @@
         }
       },
       "set_amps": {
-        "name": "Задай ампери",
+        "name": "Сила на тока",
         "state_attributes": {
+          "amp_control_applicable": {
+            "name": "Приложимост на управлението на ампеража"
+          },
+          "amp_control_managed_by_mode": {
+            "name": "Режим, управляващ ампеража"
+          },
           "min_amp": {
             "name": "Минимални ампери"
           },

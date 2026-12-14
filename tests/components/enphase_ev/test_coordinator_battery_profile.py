@@ -15,7 +15,7 @@ from custom_components.enphase_ev.api_client.common import (
     check_enlighten_read_admission,
 )
 from custom_components.enphase_ev.const import FAST_TOGGLE_POLL_HOLD_S
-from custom_components.enphase_ev.select import SystemProfileSelect
+from custom_components.enphase_ev.select import ChargeModeSelect, SystemProfileSelect
 from custom_components.enphase_ev.state_models import BatteryControlCapability
 from custom_components.enphase_ev.switch import RestrictBatteryDischargeScheduleSwitch
 
@@ -676,6 +676,60 @@ async def test_system_profile_rate_limited_ticket_keeps_polling(
     coord.client.battery_mqtt_signed_url.assert_awaited_once()
     assert coord.client.set_battery_profile.await_count == 2
     assert coord.async_request_refresh.await_count == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "initial,target,before,after",
+    [
+        ("ai_optimisation", "self-consumption", "Smart", "Green"),
+        ("ai_optimisation", "self-consumption", "Smart", "Smart"),
+        ("self-consumption", "ai_optimisation", "Green", "Smart"),
+    ],
+)
+async def test_confirmed_profile_refreshes_manual_charger_choices(
+    coordinator_factory, initial, target, before, after
+):
+    coord = coordinator_factory()
+    sn = coord.iter_serials()[0]
+    runtime = coord.battery_runtime
+    runtime.parse_battery_profile_payload(_profile_payload(profile=initial))
+    coord._battery_show_ai_optimisation_mode = True
+    coord._battery_user_is_owner = True
+    coord.client.set_battery_profile = AsyncMock(side_effect=_accept_profile_write)
+    coord.client.storm_guard_profile = AsyncMock(
+        return_value=_profile_payload(profile=target)
+    )
+    coord.async_request_refresh = AsyncMock()
+    coord.kick_fast = MagicMock()
+    modes = {
+        "manualCharging": {"enabled": True, "chargingMode": "MANUAL_CHARGING"},
+        f"{before.lower()}Charging": {"enabled": False},
+    }
+    coord.client._json = AsyncMock(return_value={"data": {"modes": modes}})
+    await coord.evse_runtime.async_get_charge_mode(sn)
+    select = ChargeModeSelect(coord, sn)
+    assert select.options == ["Manual", "Scheduled", before]
+    del modes["manualCharging"]  # Choices can arrive without an enabled mode.
+    modes[f"{before.lower()}Charging"]["isHidden"] = True
+    modes[f"{after.lower()}Charging"] = {"enabled": False}
+    coord.client._json.reset_mock()
+    await runtime.async_set_system_profile(target)
+    coord.client._json.assert_not_awaited()
+    seen = []
+    coord.async_add_listener(lambda: seen.append(select.options))
+    assert await runtime.async_refresh_storm_guard_profile(force=True)
+    await coord.hass.async_block_till_done()
+    assert seen[-1] == ["Manual", "Scheduled", after]
+    assert select.current_option == "Manual"
+    assert await runtime.async_refresh_storm_guard_profile(force=True)
+    await coord.hass.async_block_till_done()
+    coord.client._json.assert_awaited_once()
+    coord.client.set_charge_mode = AsyncMock(return_value={"status": "accepted"})
+    await select.async_handle_select_option(after)
+    coord.client.set_charge_mode.assert_awaited_once_with(
+        sn, f"{after.upper()}_CHARGING", previous_mode="MANUAL_CHARGING"
+    )
 
 
 @pytest.mark.asyncio

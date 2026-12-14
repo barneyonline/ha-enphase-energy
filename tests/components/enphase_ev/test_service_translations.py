@@ -1272,6 +1272,9 @@ def test_charge_mode_attribute_labels_exist_for_all_locales() -> None:
         "entity.sensor.charge_mode.state_attributes.amp_control_applicable.name",
         "entity.sensor.charge_mode.state_attributes.amp_control_managed_by_mode.name",
         "entity.sensor.charge_mode.state_attributes.amp_control_applies_in_modes.name",
+        "entity.sensor.set_amps.name",
+        "entity.sensor.set_amps.state_attributes.amp_control_applicable.name",
+        "entity.sensor.set_amps.state_attributes.amp_control_managed_by_mode.name",
     ]
     for locale in translations_dir.glob("*.json"):
         data = _catalog(locale)

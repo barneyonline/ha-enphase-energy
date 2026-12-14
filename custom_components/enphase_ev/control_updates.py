@@ -159,9 +159,17 @@ class ControlUpdates:
             # Keep confirmed values and the read token after the failure expires.
             self._schedule_transition(key, update, FAILURE_DISPLAY_S, "idle")
         elif acknowledged or (update.observed is not None and self._matches(update)):
-            update.status = "confirmed"
-            self._cancel_timeout(update)
+            self._confirm(key, update)
         self.publish()
+
+    def _confirm(self, key: tuple[str, str | None], update: ControlUpdate) -> None:
+        """Run follow-up work once, regardless of when the readback arrived."""
+        if update.status == "confirmed":
+            return
+        update.status = "confirmed"
+        self._cancel_timeout(update)
+        if key == ("system_profile", None):
+            self.coordinator.evse_runtime.schedule_profile_charge_mode_refresh()
 
     def record_uncertain_delivery(
         self, control: str, serial: str | None = None
@@ -219,8 +227,7 @@ class ControlUpdates:
         feedback = values if request_values is None else request_values
         update.observed = {**(update.observed or {}), **deepcopy(feedback)}
         if not update.submitting and self._matches(update):
-            update.status = "confirmed"
-            self._cancel_timeout(update)
+            self._confirm(key, update)
             self.publish()
 
     def value(

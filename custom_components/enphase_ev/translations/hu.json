@@ -1222,8 +1222,14 @@
         }
       },
       "set_amps": {
-        "name": "Amper beállítása",
+        "name": "Áramerősség",
         "state_attributes": {
+          "amp_control_applicable": {
+            "name": "Áramerősség-szabályzás alkalmazható"
+          },
+          "amp_control_managed_by_mode": {
+            "name": "Az áramerősséget vezérlő mód"
+          },
           "min_amp": {
             "name": "Minimális amper"
           },

@@ -1222,8 +1222,14 @@
         }
       },
       "set_amps": {
-        "name": "Imposta ampere",
+        "name": "Corrente in ampere",
         "state_attributes": {
+          "amp_control_applicable": {
+            "name": "Controllo amperaggio applicabile"
+          },
+          "amp_control_managed_by_mode": {
+            "name": "Modalità che gestisce l'amperaggio"
+          },
           "min_amp": {
             "name": "Ampere minimi"
           },

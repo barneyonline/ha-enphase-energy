@@ -3766,3 +3766,145 @@ async def test_normalized_benign_start_never_changes_current(
     assert result["status"] == status.strip().lower()
     assert coord.last_set_amps["EV1"] == 24
     assert coord.async_start_streaming.called is (status == "ALREADY_CHARGING")
+
+
+@pytest.mark.asyncio
+async def test_profile_charge_mode_refresh_respects_scheduler_backoff(
+    coordinator_factory,
+):
+    coord = coordinator_factory(serials=["first", "second"])
+    coord.client.charge_mode = AsyncMock(side_effect=SchedulerUnavailable("down"))
+    coord.evse_runtime.schedule_profile_charge_mode_refresh()
+    await coord.hass.async_block_till_done()
+    assert coord.scheduler_backoff_active()
+    coord.evse_runtime.schedule_profile_charge_mode_refresh()
+    await coord.hass.async_block_till_done()
+    coord.client.charge_mode.assert_awaited_once()
+
+
+async def test_profile_refresh_supersedes_older_scheduler_read(coordinator_factory):
+    coord = coordinator_factory(serials=["EV1"])
+    runtime = coord.evse_runtime
+    older_started, newer_started = asyncio.Event(), asyncio.Event()
+    release_older, release_newer = asyncio.Event(), asyncio.Event()
+
+    async def read(_sn):
+        if not older_started.is_set():
+            older_started.set()
+            await release_older.wait()
+            return "SCHEDULED_CHARGING"
+        newer_started.set()
+        await release_newer.wait()
+        return "MANUAL_CHARGING"
+
+    coord.client.charge_mode = read
+    older = asyncio.create_task(runtime.async_get_charge_mode("EV1"))
+    try:
+        await asyncio.wait_for(older_started.wait(), timeout=2)
+        runtime.schedule_profile_charge_mode_refresh()
+        await asyncio.wait_for(newer_started.wait(), timeout=2)
+        release_older.set()
+        assert await older is None
+    finally:
+        release_older.set()
+        release_newer.set()
+        await asyncio.gather(older, return_exceptions=True)
+        await coord.hass.async_block_till_done()
+    assert runtime.latest_charge_mode_readback("EV1") == "MANUAL_CHARGING"
+
+
+async def test_profile_refresh_after_readback_during_submission(coordinator_factory):
+    coord = coordinator_factory(serials=["EV1"])
+    coord.client.charge_mode = AsyncMock(return_value="MANUAL_CHARGING")
+    ledger = coord.control_updates
+    key = ("system_profile", None)
+    values = {"profile_key": "self-consumption"}
+    update = ledger.begin(*key, values, {})
+    ledger.observe(*key, values, ledger.read_tokens())
+    coord.client.charge_mode.assert_not_awaited()
+    ledger.finish(key, update)
+    ledger.observe(*key, values, ledger.read_tokens())
+    await coord.hass.async_block_till_done()
+    coord.client.charge_mode.assert_awaited_once_with("EV1")
+
+
+@pytest.mark.parametrize("interrupt_retry", [False, True])
+async def test_profile_refresh_retries_superseded_status_once(
+    coordinator_factory, interrupt_retry
+):
+    coord = coordinator_factory(serials=["EV1"])
+    runtime = coord.evse_runtime
+    sampled = datetime.now(UTC) - timedelta(seconds=10)
+
+    async def fetch(*_args, **_kwargs):
+        nonlocal sampled
+        if interrupt_retry or coord.client._json.await_count == 1:
+            sampled += timedelta(seconds=1)
+            runtime.record_charge_mode_status(
+                "EV1", ("MANUAL_CHARGING",), sampled, sampled_at=sampled
+            )
+        return {"data": {"modes": {"smartCharging": {"enabled": False}}}}
+
+    coord.client._json = AsyncMock(side_effect=fetch)
+    runtime.schedule_profile_charge_mode_refresh()
+    await coord.hass.async_block_till_done()
+    assert coord.client._json.await_count == 2
+    assert coord.client.charge_mode_solar_modes("EV1") == (
+        None if interrupt_retry else ("SMART_CHARGING",)
+    )
+    assert runtime.latest_charge_mode_readback("EV1") == "MANUAL_CHARGING"
+
+
+@pytest.mark.parametrize("supersede", [False, True])
+async def test_profile_refresh_waits_for_failed_mode_write(
+    coordinator_factory, supersede
+):
+    coord = coordinator_factory(serials=["EV1", "EV2"])
+    runtime = coord.evse_runtime
+    idle_read = asyncio.Event()
+
+    async def read(sn):
+        if sn == "EV2":
+            idle_read.set()
+        return "MANUAL_CHARGING"
+
+    async def write(*_args, **_kwargs):
+        runtime.schedule_profile_charge_mode_refresh()
+        await asyncio.wait_for(idle_read.wait(), timeout=2)
+        coord.client.charge_mode.assert_awaited_once_with("EV2")
+        if supersede:
+            runtime.schedule_profile_charge_mode_refresh()
+        raise RuntimeError("failed")
+
+    coord.client.charge_mode = AsyncMock(side_effect=read)
+    coord.client.set_charge_mode = write
+    with pytest.raises(RuntimeError, match="failed"):
+        await runtime.async_set_charge_mode("EV1", "SCHEDULED_CHARGING")
+    await coord.hass.async_block_till_done()
+    assert coord.client.charge_mode.await_args_list == [
+        *([call("EV2")] * (2 if supersede else 1)),
+        call("EV1"),
+    ]
+
+
+@pytest.mark.parametrize("mode", ["GREEN_CHARGING", "SMART_CHARGING"])
+@pytest.mark.usefixtures("loopback_sockets")
+async def test_start_retry_omits_implicit_current_after_managed_mode_readback(
+    ready_enphase_charger, monkeypatch, mode
+):
+    coord = ready_enphase_charger
+    coord.data["EV1"]["charge_mode_pref"] = "MANUAL_CHARGING"
+    coord.last_set_amps["EV1"] = 16
+    requests = []
+
+    async def respond(request):
+        requests.append(await request.json())
+        if len(requests) == 1:
+            coord.evse_runtime.set_charge_mode_cache("EV1", mode)
+            return web.json_response({}, status=405)
+        return web.json_response({"status": "ok"})
+
+    async with _serve_guarded_charger_requests(coord, monkeypatch, respond):
+        await coord.async_start_charging("EV1", connector_id=2)
+    assert requests == [{"chargingLevel": 16, "connectorId": 2}, {"connectorId": 2}]
+    assert coord.last_set_amps["EV1"] == 16
