@@ -115,7 +115,7 @@ class EnphaseDeviceUpdateStatusSensor(EnphaseSiteSensorEntity):
                         else "pending"
                     )
                 else:
-                    status = "failed" if export.request_status == "rejected" else "idle"
+                    status = "failed" if export.rejection_visible else "idle"
                 updates["export_limit"] = {**export.attributes(), "status": status}
             grid = self._coord.grid_profile_runtime
             if grid.pending_profile_id is not None and "grid_profile" not in updates:

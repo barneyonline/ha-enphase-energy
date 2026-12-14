@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from functools import partial, wraps
 from inspect import signature
 import time
-from typing import TYPE_CHECKING, Any, ParamSpec, TypeVar, cast
+from typing import TYPE_CHECKING, Any, Literal, ParamSpec, TypeVar, cast
 
 from homeassistant.core import callback as ha_callback
 from homeassistant.exceptions import ServiceValidationError
@@ -29,6 +29,7 @@ if TYPE_CHECKING:
     from .evse_runtime import EvseRuntime
 
 CONFIRMATION_WINDOW_S = 600.0
+FAILURE_DISPLAY_S = 600.0
 _P = ParamSpec("_P")
 _R = TypeVar("_R")
 _V = TypeVar("_V")
@@ -108,18 +109,27 @@ class ControlUpdates:
         update = ControlUpdate(group_key, deepcopy(requested), time.monotonic())
         self.updates[key] = update
 
+        self._schedule_transition(key, update, CONFIRMATION_WINDOW_S, "unconfirmed")
+        self.publish()
+        return update
+
+    def _schedule_transition(
+        self,
+        key: tuple[str, str | None],
+        update: ControlUpdate,
+        delay: float,
+        next_status: Literal["unconfirmed", "idle"],
+    ) -> None:
+        expected = update.status
+
         @callback
         def expire(_now: object) -> None:
-            if self.updates.get(key) is update and update.status == "pending":
-                update.status = "unconfirmed"
+            if self.updates.get(key) is update and update.status == expected:
+                update.status = next_status
                 update.cancel_timeout = None
                 self.publish()
 
-        update.cancel_timeout = async_call_later(
-            self.coordinator.hass, CONFIRMATION_WINDOW_S, expire
-        )
-        self.publish()
-        return update
+        update.cancel_timeout = async_call_later(self.coordinator.hass, delay, expire)
 
     def is_submitting(self, key: tuple[str, str | None], update: ControlUpdate) -> bool:
         return self.updates.get(key) is update and update.submitting
@@ -145,6 +155,9 @@ class ControlUpdates:
         if failed:
             update.status = "failed"
             self._cancel_timeout(update)
+
+            # Keep confirmed values and the read token after the failure expires.
+            self._schedule_transition(key, update, FAILURE_DISPLAY_S, "idle")
         elif acknowledged or (update.observed is not None and self._matches(update)):
             update.status = "confirmed"
             self._cancel_timeout(update)
@@ -200,7 +213,7 @@ class ControlUpdates:
         if (
             update is None
             or update is not owner
-            or update.status in {"failed", "cancelled"}
+            or update.status in {"failed", "idle", "cancelled"}
         ):
             return
         feedback = values if request_values is None else request_values

@@ -652,6 +652,12 @@ Runtime managers keep endpoint-family behavior out of the main coordinator:
   Unconfirmed, Failed, or Idle
   per owning device, with requested and confirmed values in their `updates`
   attributes. Pending includes submission and its fast confirmation window.
+  For commands tracked by `ControlUpdates`, a failure expires ten minutes
+  after the command fails. The request returns to Idle and retains its
+  requested and confirmed values. Expiry never retries or confirms a command.
+  Gateway Update Status also stops showing Export Limit rejections after
+  ten minutes. The provider result and retry deadline remain unchanged.
+  Other requests, including unconfirmed changes, keep their own status.
   An unconfirmed Grid Profile update still needs exact readback before another
   write. Gateway controls include System Profile, Storm Guard, tariffs,
   Grid Mode, installer Grid Profile, and Export Limit; battery
