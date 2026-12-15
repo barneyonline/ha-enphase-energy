@@ -1,10 +1,10 @@
 # Service Status History
 
-- Current status: **Degraded**
-- Last updated: `2026-12-14 23:07 UTC`
-- Failed checks in latest run: `3`
-- Latest failed checks: session_history, battery_config, battery_runtime
-- Retained hourly samples: `77`
+- Current status: **Fully Operational**
+- Last updated: `2026-12-15 16:55 UTC`
+- Failed checks in latest run: `0`
+- Latest failed checks: None
+- Retained hourly samples: `75`
 - Incident windows in last 30 days: `1`
 
 This page is generated from hourly synthetic checks against Enphase cloud endpoints. It may miss incidents that begin and recover between checks.
@@ -16,8 +16,8 @@ gantt
     title Enphase Service Status Incident Timeline (Last 30 Days)
     dateFormat  YYYY-MM-DDTHH:mm:ss
     axisFormat  %b %d
-    Window start :vert, window-start, 2026-11-14T23:07:45, 0ms
-    Window end :vert, window-end, 2026-12-14T23:07:45, 0ms
+    Window start :vert, window-start, 2026-11-15T16:55:40, 0ms
+    Window end :vert, window-end, 2026-12-15T16:55:40, 0ms
     section Degraded
     Degraded 1 (2026-12-14 2307 UTC) :active, degraded-1, 2026-12-14T23:07:45, 60m
 ```
@@ -26,7 +26,7 @@ gantt
 
 | Status | Started (UTC) | Ended (UTC) | Duration | Failed checks |
 | --- | --- | --- | --- | --- |
-| Degraded | 2026-12-14 23:07 UTC | Ongoing (last seen 2026-12-14 23:07 UTC) | Observed at latest check | battery_config, battery_runtime, session_history |
+| Degraded | 2026-12-14 23:07 UTC | Unknown after last seen 2026-12-14 23:07 UTC | Observed 0m | battery_config, battery_runtime, session_history |
 
 ## Raw Artifacts
 

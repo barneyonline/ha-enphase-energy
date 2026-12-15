@@ -1,5 +1,5 @@
 {
-  "checked_at": "2026-12-14T23:07:45.648919Z",
+  "checked_at": "2026-12-15T16:55:40.903552Z",
   "checks": [
     {
       "affects": true,
@@ -59,7 +59,7 @@
       ],
       "group": "degraded",
       "name": "session_history",
-      "ok": false
+      "ok": true
     },
     {
       "affects": true,
@@ -122,7 +122,7 @@
       ],
       "group": "degraded",
       "name": "battery_config",
-      "ok": false
+      "ok": true
     },
     {
       "affects": false,
@@ -182,7 +182,7 @@
       ],
       "group": "degraded",
       "name": "battery_runtime",
-      "ok": false
+      "ok": true
     },
     {
       "affects": false,
@@ -334,7 +334,7 @@
       "name": "session_history_criteria",
       "ok": true,
       "status": 200,
-      "url": "/service/enho_historical_events_ms/{site_id}/filter_criteria?source=evse&requestId=dfea73e6-632e-4ee3-9b8f-6c7f81df69f9&username=2999024"
+      "url": "/service/enho_historical_events_ms/{site_id}/filter_criteria?source=evse&requestId=048c4d1a-5a96-42d4-8c23-621fe7534866&username=2999024"
     },
     {
       "affects_broad_outage": true,
@@ -342,12 +342,12 @@
       "category": "session_history",
       "check_group": "session_history",
       "check_mode": "all",
-      "error": "Remote end closed connection without response",
+      "error": null,
       "group": "degraded",
       "method": "POST",
       "name": "session_history",
-      "ok": false,
-      "status": null,
+      "ok": true,
+      "status": 404,
       "url": "/service/enho_historical_events_ms/{site_id}/sessions/{serial}/history"
     },
     {
@@ -404,7 +404,7 @@
       "name": "evse_timeseries_daily_energy",
       "ok": true,
       "status": 200,
-      "url": "/service/timeseries/evse/timeseries/daily_energy?site_id={site_id}&source=evse&requestId=dfea73e6-632e-4ee3-9b8f-6c7f81df69f9&start_date=2026-12-14&username=2999024"
+      "url": "/service/timeseries/evse/timeseries/daily_energy?site_id={site_id}&source=evse&requestId=048c4d1a-5a96-42d4-8c23-621fe7534866&start_date=2026-12-15&username=2999024"
     },
     {
       "affects_broad_outage": true,
@@ -418,7 +418,7 @@
       "name": "evse_timeseries_lifetime_energy",
       "ok": true,
       "status": 200,
-      "url": "/service/timeseries/evse/timeseries/lifetime_energy?site_id={site_id}&source=evse&requestId=dfea73e6-632e-4ee3-9b8f-6c7f81df69f9&username=2999024"
+      "url": "/service/timeseries/evse/timeseries/lifetime_energy?site_id={site_id}&source=evse&requestId=048c4d1a-5a96-42d4-8c23-621fe7534866&username=2999024"
     },
     {
       "affects_broad_outage": true,
@@ -524,12 +524,12 @@
       "category": "battery_config",
       "check_group": "battery_config",
       "check_mode": "all",
-      "error": "Remote end closed connection without response",
+      "error": null,
       "group": "degraded",
       "method": "POST",
       "name": "battery_schedule_validation",
-      "ok": false,
-      "status": null,
+      "ok": true,
+      "status": 403,
       "url": "/service/batteryConfig/api/v1/battery/sites/{site_id}/schedules/isValid"
     },
     {
@@ -622,12 +622,12 @@
       "category": "battery_runtime",
       "check_group": "battery_runtime",
       "check_mode": "all",
-      "error": "Remote end closed connection without response",
+      "error": null,
       "group": "degraded",
       "method": "GET",
       "name": "grid_control_check",
-      "ok": false,
-      "status": null,
+      "ok": true,
+      "status": 200,
       "url": "/app-api/{site_id}/grid_control_check.json"
     },
     {
@@ -712,7 +712,7 @@
       "name": "inverter_production",
       "ok": true,
       "status": 200,
-      "url": "/systems/{site_id}/inverter_data_x/energy.json?start_date=2026-12-13&end_date=2026-12-14"
+      "url": "/systems/{site_id}/inverter_data_x/energy.json?start_date=2026-12-14&end_date=2026-12-15"
     },
     {
       "affects_broad_outage": true,
@@ -729,16 +729,16 @@
       "url": "/service/evse_controller/api/v1/{site_id}/ev_chargers/{serial}/ev_charger_config"
     }
   ],
-  "status": "Degraded",
+  "status": "Fully Operational",
   "summary": {
-    "checks_failed": 3,
-    "checks_failed_affecting": 1,
-    "checks_failed_broad_outage": 3,
-    "checks_failed_non_affecting": 2,
-    "checks_ok": 14,
+    "checks_failed": 0,
+    "checks_failed_affecting": 0,
+    "checks_failed_broad_outage": 0,
+    "checks_failed_non_affecting": 0,
+    "checks_ok": 17,
     "checks_total": 17,
-    "endpoints_failed": 3,
-    "endpoints_ok": 34,
+    "endpoints_failed": 0,
+    "endpoints_ok": 37,
     "endpoints_total": 37
   }
 }
