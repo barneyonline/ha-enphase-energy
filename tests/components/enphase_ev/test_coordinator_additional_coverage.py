@@ -3554,11 +3554,13 @@ async def test_async_resolve_auth_settings_uses_cached_fallback(coordinator_fact
     coord._auth_settings_cache["EV3"] = (None, None, False, False, expired)
     coord._auth_settings_cache["EV4"] = (True, True, True, True, expired)
     coord.evse_runtime.async_get_auth_settings = AsyncMock(  # type: ignore[method-assign]
-        side_effect=[RuntimeError("boom"), None, (False, True, True, True)]
+        side_effect=[TimeoutError("boom"), None, (False, True, True, True)]
     )
 
     result = await coord._async_resolve_auth_settings(["EV1", "EV2", "EV3", "EV4", ""])
 
+    assert coord.evse_runtime.auth_display_fallback("EV2").settings["readback_stale"]
+    assert not coord.evse_runtime.app_auth_control_ready("EV2")
     assert result == {
         "EV1": (True, False, True, True),
         "EV2": (False, None, True, False),

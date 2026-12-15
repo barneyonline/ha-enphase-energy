@@ -426,9 +426,10 @@ def cached_evse_dispatch_scope(
     require_capability: Callable[[], None] | None = None,
     *,
     stopping: bool = False,
+    always_check: bool = False,
 ) -> Iterator[None]:
-    """Recheck a cached charger's authority at each scoped cloud dispatch."""
-    if getattr(coord, "cached_reload", False) is not True:
+    """Recheck charger authority on reload or for a time-limited capability."""
+    if not always_check and getattr(coord, "cached_reload", False) is not True:
         yield
         return
 
@@ -503,7 +504,11 @@ def tracked_control(
                     else None
                 )
                 with cached_evse_dispatch_scope(
-                    coord, serial, check_capability, stopping=stopping
+                    coord,
+                    serial,
+                    check_capability,
+                    stopping=stopping,
+                    always_check=control == "app_authentication",
                 ):
                     return await func(*args, **kwargs)
 

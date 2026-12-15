@@ -4,8 +4,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from types import MappingProxyType
-from typing import Mapping
+from typing import Literal, Mapping
 
+type AuthReadFailure = Literal["transient", "invalid"]
 type PayloadMap = dict[str, object]
 type PayloadRecords = list[PayloadMap]
 type PayloadMapByKey = dict[str, PayloadMap]
@@ -26,6 +27,7 @@ class EVSEState:
     _auth_settings_cache: dict[
         str, tuple[bool | None, bool | None, bool, bool, float]
     ] = field(default_factory=dict)
+    _auth_read_failures: dict[str, AuthReadFailure] = field(default_factory=dict)
     _app_auth_pending: dict[str, tuple[bool, float]] = field(default_factory=dict)
     _last_charging: dict[str, bool] = field(default_factory=dict)
     _last_actual_charging: dict[str, bool | None] = field(default_factory=dict)
@@ -47,6 +49,7 @@ class EVSEState:
             self._charger_config_cache,
             self._charger_config_backoff_until,
             self._auth_settings_cache,
+            self._auth_read_failures,
             self._app_auth_pending,
             self._last_charging,
             self._last_actual_charging,
@@ -84,6 +87,7 @@ class EVSEState:
                     for serial, value in self._green_battery_cache.items()
                 }
             ),
+            auth_read_failures=MappingProxyType(dict(self._auth_read_failures)),
             auth_settings=MappingProxyType(
                 {
                     serial: value[:4]
@@ -110,6 +114,9 @@ class EvseControlSnapshot:
         default_factory=lambda: MappingProxyType({})
     )
     green_battery: Mapping[str, tuple[bool | None, bool]] = field(
+        default_factory=lambda: MappingProxyType({})
+    )
+    auth_read_failures: Mapping[str, AuthReadFailure] = field(
         default_factory=lambda: MappingProxyType({})
     )
     auth_settings: Mapping[str, tuple[bool | None, bool | None, bool, bool]] = field(

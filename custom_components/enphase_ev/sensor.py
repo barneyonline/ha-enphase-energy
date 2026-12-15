@@ -64,6 +64,7 @@ from .cloud_errors import cloud_error_code
 from .device_info_helpers import _cloud_device_info
 from .entity import (
     EnphaseBaseEntity,
+    ChargerAuthEntity,
     evse_amp_control_applicable,
     evse_amp_control_attributes,
     evse_resolved_charge_mode,
@@ -2812,7 +2813,7 @@ class EnphaseStormGuardStateSensor(EnphaseBaseEntity, SensorEntity):  # type: ig
         return None
 
 
-class EnphaseChargerAuthenticationSensor(EnphaseBaseEntity, SensorEntity):  # type: ignore[misc]
+class EnphaseChargerAuthenticationSensor(ChargerAuthEntity, SensorEntity):  # type: ignore[misc]
     _attr_has_entity_name = True
     _attr_translation_key = "charger_authentication"
 
@@ -2822,11 +2823,18 @@ class EnphaseChargerAuthenticationSensor(EnphaseBaseEntity, SensorEntity):  # ty
 
     @property
     def available(self) -> bool:
-        return super().available and self._coord.auth_settings_available
+        return super().available and (
+            self._coord.evse_runtime.auth_read_available(self._sn)
+            or self._coord.evse_runtime.auth_display_fallback(self._sn) is not None
+        )
+
+    def _auth_settings(self) -> dict[str, object]:
+        fallback = self._coord.evse_runtime.auth_display_fallback(self._sn)
+        return fallback.settings if fallback else self.data
 
     @property
     def native_value(self) -> Any:
-        required = self.data.get("auth_required")
+        required = self._auth_settings().get("auth_required")
         if required is True:
             return "enabled"
         if required is False:
@@ -2835,18 +2843,20 @@ class EnphaseChargerAuthenticationSensor(EnphaseBaseEntity, SensorEntity):  # ty
 
     @property
     def extra_state_attributes(self) -> Any:
+        settings = self._auth_settings()
         return {
+            "readback_stale": settings.get("readback_stale", False),
             "app_auth_enabled": charger_flag_truthiness(
-                self.data.get("app_auth_enabled")
+                settings.get("app_auth_enabled")
             ),
             "rfid_auth_enabled": charger_flag_truthiness(
-                self.data.get("rfid_auth_enabled")
+                settings.get("rfid_auth_enabled")
             ),
             "app_auth_supported": charger_flag_truthiness(
-                self.data.get("app_auth_supported")
+                settings.get("app_auth_supported")
             ),
             "rfid_auth_supported": charger_flag_truthiness(
-                self.data.get("rfid_auth_supported")
+                settings.get("rfid_auth_supported")
             ),
             "auth_feature_supported": charger_flag_truthiness(
                 self.data.get("auth_feature_supported")

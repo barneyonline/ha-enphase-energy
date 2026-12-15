@@ -958,6 +958,13 @@ class InventoryRuntime:
         ).get(key)
         return dict(record) if isinstance(record, dict) else None
 
+    @property
+    def _inverter_inventory_ready(self) -> bool:
+        """Have we received a dedicated inventory, including an empty one?"""
+        return isinstance(
+            getattr(self.coordinator, "_inverters_inventory_payload", None), dict
+        )
+
     def _current_topology_snapshot(self) -> CoordinatorTopologySnapshot:
         router_records = self.gateway_iq_energy_router_summary_records()
         router_keys = tuple(
@@ -973,9 +980,7 @@ class InventoryRuntime:
             confirmed_battery_serials=battery_discovery.confirmed_serials,
             discoverable_battery_serials=battery_discovery.discoverable_serials,
             inverter_serials=inverter_serials,
-            inverter_inventory_ready=isinstance(
-                getattr(self.coordinator, "_inverters_inventory_payload", None), dict
-            ),
+            inverter_inventory_ready=self._inverter_inventory_ready,
             active_type_keys=tuple(self.iter_type_keys()),
             gateway_iq_router_keys=router_keys,
             devices_inventory_ready=bool(
@@ -2505,6 +2510,14 @@ class InventoryRuntime:
             ):
                 grouped = {**grouped, "envoy": previous_envoys}
                 ordered = [*ordered, "envoy"]
+            # Once observed, the dedicated inventory owns the whole inverter
+            # list, including an authoritative empty response.
+            if self.include_inverters and self._inverter_inventory_ready:
+                grouped.pop("microinverter", None)
+                ordered = [key for key in ordered if key != "microinverter"]
+                if inverters := self._summary_type_bucket_source("microinverter"):
+                    grouped["microinverter"] = inverters
+                    ordered.append("microinverter")
             self._set_type_device_buckets(grouped, ordered)
             redacted_payload = self._redact_battery_payload(payload)
             self._set_shared_state_attr(

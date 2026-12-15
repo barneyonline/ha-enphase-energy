@@ -11,7 +11,7 @@ from datetime import timedelta
 from datetime import timezone as _tz
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from functools import partial
-from typing import TYPE_CHECKING, TypeVar, cast
+from typing import TYPE_CHECKING, NamedTuple, TypeVar, cast
 
 import aiohttp
 
@@ -36,7 +36,7 @@ from .api_client.errors import (
     HttpUnauthorized,
     provider_status_received,
 )
-from .cloud_retry import retry_after_delay
+from .cloud_retry import retry_after_delay, transient_read_error
 from .api_client.evse_surface import (
     STATUS_CHARGE_MODE_PREFERENCE_FIELDS,
     VerifiedChargeModeResult,
@@ -315,6 +315,27 @@ class _AmpRestartIntent:
     owner: object | None = None
 
 
+class AuthSettings(NamedTuple):
+    app_enabled: bool | None
+    rfid_enabled: bool | None
+    app_supported: bool
+    rfid_supported: bool
+
+
+@dataclass(frozen=True, slots=True)
+class RecentAuthSettings:
+    values: AuthSettings
+    remaining: float
+
+
+@dataclass(frozen=True, slots=True)
+class AuthDisplayFallback:
+    """A previous charger settings observation for display only."""
+
+    settings: dict[str, object]
+    remaining: float
+
+
 class EvseRuntime:
     def __init__(self, coordinator: EnphaseCoordinator) -> None:
         self.coordinator = coordinator
@@ -458,7 +479,11 @@ class EvseRuntime:
     ) -> frozenset[tuple[str, str]]:
         """Compare control readiness without using the acquisition clocks."""
         if not self.coordinator.cached_reload:
-            return frozenset()
+            return frozenset(
+                (serial, "app_authentication")
+                for serial in data
+                if self.app_auth_control_ready(serial)
+            )
         settings = (
             ("app_authentication", self.app_auth_control_ready),
             ("charge_mode", self.charge_mode_control_ready),
@@ -2355,31 +2380,41 @@ class EvseRuntime:
         self.state._green_battery_cache[sn] = (enabled, supported, now)
         return enabled, supported
 
+    def _note_auth_failure(
+        self, sn: str, err: BaseException, *, operation: str
+    ) -> None:
+        _LOGGER.debug(
+            "Charger authentication %s failed (%s), HTTP status %s",
+            operation,
+            type(err).__name__,
+            getattr(err, "status", None),
+        )
+        if isinstance(err, AuthSettingsUnavailable):
+            self.coordinator.note_auth_settings_unavailable(err)
+        if isinstance(err, AuthSettingsUnavailable) or transient_read_error(err):
+            # A transport outage cannot reverse an earlier denial.
+            self.state._auth_read_failures.setdefault(sn, "transient")
+        else:
+            self.state._auth_read_failures[sn] = "invalid"
+
     @control_readback("evse:app_authentication")
     async def async_get_auth_settings(
         self, sn: str
     ) -> tuple[bool | None, bool | None, bool, bool] | None:
         coord = self.coordinator
         now = time.monotonic()
-        cached = self.state._auth_settings_cache.get(sn)
-        if (
-            cached
-            and (now - cached[4] < AUTH_SETTINGS_CACHE_TTL)
-            and not self.control_pending("app_authentication", sn)
-        ):
-            return cached[0], cached[1], cached[2], cached[3]
+        cached = self._fresh_auth_settings(sn, now)
+        if cached and not self.control_pending("app_authentication", sn):
+            return cached
         if coord._auth_settings_backoff_active():
             # Unsupported auth endpoints are treated as transient so older
             # installs keep working.
-            if cached:
-                return cached[0], cached[1], cached[2], cached[3]
-            return None
+            recent = self._auth_observation(sn, time.monotonic())
+            return recent.values if recent else None
         try:
             settings = await coord.client.charger_auth_settings(sn)
-        except AuthSettingsUnavailable as err:
-            coord.note_auth_settings_unavailable(err)
-            return None
-        except Exception:
+        except Exception as err:
+            self._note_auth_failure(sn, err, operation="read")
             return None
         app_enabled: bool | None = None
         rfid_enabled: bool | None = None
@@ -2435,7 +2470,9 @@ class EvseRuntime:
                     rfid_supported = True
                     rfid_enabled = _coerce(raw)
         if not app_supported and not rfid_supported:
+            self.state._auth_read_failures[sn] = "invalid"
             return None
+        self.state._auth_read_failures.pop(sn, None)
         coord.mark_auth_settings_available()
         self.state._auth_settings_cache[sn] = (
             app_enabled,
@@ -2767,11 +2804,18 @@ class EvseRuntime:
         self._set_evse_toggle_pending("_green_battery_pending", sn_str, enabled)
         await self.coordinator.async_request_refresh()
 
+    def auth_read_available(self, serial: str) -> bool:
+        """Another charger's successful lookup cannot clear this charger's failure."""
+        return (
+            self.coordinator.auth_settings_available
+            and serial not in self.state._auth_read_failures
+        )
+
     def app_auth_control_ready(self, serial: str) -> bool:
-        if getattr(self.coordinator, "cached_reload", False) is not True:
-            return True
-        auth = self.resolve_cached_auth_settings((serial,)).get(serial)
-        return bool(auth and auth[2] and self.coordinator.auth_settings_available)
+        if not self.auth_read_available(serial):
+            return False
+        auth = self._fresh_auth_settings(serial, time.monotonic())
+        return bool(auth and auth.app_supported and auth.app_enabled is not None)
 
     def _require_app_auth_control(self, serial: str) -> None:
         if not self.app_auth_control_ready(serial):
@@ -2794,7 +2838,7 @@ class EvseRuntime:
                 sn_str, enabled=enabled
             )
         except AuthSettingsUnavailable as err:
-            self.coordinator.note_auth_settings_unavailable(err)
+            self._note_auth_failure(sn_str, err, operation="write")
             raise
         self.coordinator.mark_auth_settings_available()
         self._set_evse_toggle_pending("_app_auth_pending", sn_str, enabled)
@@ -2923,28 +2967,17 @@ class EvseRuntime:
             for sn in self.auth_settings_lookup_candidates(serials)
         }
         if pending:
-            coord = self.coordinator
             for sn, response in (
                 await self._run_lookup_tasks("app_authentication", pending)
             ).items():
                 if isinstance(response, BaseException):
-                    _LOGGER.debug(
-                        "Auth settings lookup failed for %s: %s",
-                        redact_identifier(sn),
-                        redact_text(
-                            response,
-                            site_ids=(coord.site_id,),
-                            identifiers=(sn,),
-                        ),
-                    )
-                    cached = self.state._auth_settings_cache.get(sn)
-                    if cached:
-                        results[sn] = cached[0], cached[1], cached[2], cached[3]
-                    continue
+                    self._note_auth_failure(sn, response, operation="read")
+                    response = None
                 if response is None:
-                    cached = self.state._auth_settings_cache.get(sn)
-                    if cached:
-                        results[sn] = cached[0], cached[1], cached[2], cached[3]
+                    if recent := self._auth_observation(sn, time.monotonic()):
+                        results[sn] = recent.values
+                    else:
+                        results.pop(sn, None)
                     continue
                 results[sn] = response
         return results
@@ -3077,6 +3110,46 @@ class EvseRuntime:
             or sn not in self.resolve_cached_green_battery_settings((sn,), now=now)
         ]
 
+    def _auth_observation(self, serial: str, now: float) -> RecentAuthSettings | None:
+        cached = self.state._auth_settings_cache.get(serial)
+        if cached is None or self.state._auth_read_failures.get(serial) == "invalid":
+            return None
+        app, rfid, app_supported, rfid_supported, observed_at = cached
+        remaining = observed_at + 2 * AUTH_SETTINGS_CACHE_TTL - now
+        if remaining <= 0:
+            return None
+        return RecentAuthSettings(
+            AuthSettings(app, rfid, app_supported, rfid_supported), remaining
+        )
+
+    def _fresh_auth_settings(self, serial: str, now: float) -> AuthSettings | None:
+        observation = self._auth_observation(serial, now)
+        if (
+            observation is None
+            or serial in self.state._auth_read_failures
+            or observation.remaining <= AUTH_SETTINGS_CACHE_TTL
+        ):
+            return None
+        return observation.values
+
+    def auth_control_expiry_delay(self, serial: str) -> float | None:
+        """Cached reloads already schedule expiry for all charger controls."""
+        if self.coordinator.cached_reload or not self.app_auth_control_ready(serial):
+            return None
+        *_, observed_at = self.state._auth_settings_cache[serial]
+        return max(0.0, observed_at + AUTH_SETTINGS_CACHE_TTL - time.monotonic())
+
+    def auth_display_fallback(self, serial: str) -> AuthDisplayFallback | None:
+        """Allow one extra cache interval for display only during endpoint backoff."""
+        cached = self._auth_observation(serial, time.monotonic())
+        if not cached or self.auth_read_available(serial):
+            return None
+        payload: dict[str, object] = {"readback_stale": True}
+        apply_evse_settings_payload(payload, auth=cached.values)
+        if payload["auth_required"] is None:
+            return None
+        return AuthDisplayFallback(payload, cached.remaining)
+
     def resolve_cached_auth_settings(
         self,
         serials: Iterable[str],
@@ -3087,9 +3160,8 @@ class EvseRuntime:
             now = time.monotonic()
         results: dict[str, tuple[bool | None, bool | None, bool, bool]] = {}
         for sn in self._unique_serials(serials):
-            cached = self.state._auth_settings_cache.get(sn)
-            if cached and (now - cached[4] < AUTH_SETTINGS_CACHE_TTL):
-                results[sn] = cached[0], cached[1], cached[2], cached[3]
+            if cached := self._fresh_auth_settings(sn, now):
+                results[sn] = cached
         return results
 
     def auth_settings_lookup_candidates(
