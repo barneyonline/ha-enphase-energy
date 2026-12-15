@@ -1519,6 +1519,24 @@ async def test_closed_day_revision_waits_for_confirmation_then_seeds_power(
             await refresh(600, 450, 1100, partial_charge_adjustment=0.1)
         else:
             await refresh(900, 450, 1100, omit_closed=True)
+            assert power.interval is power.average is None
+            assert manager.site_energy_meta["directional_battery_issue"] == {
+                "reason": "lost_coverage",
+                "day": "2026-09-04",
+            }
+            assert manager.site_energy_meta["directional_battery_confirmation_pending"]
+            await refresh(1200, 450, 1150, omit_closed=True)
+            assert (
+                "directional_battery_confirmation_pending"
+                not in manager.site_energy_meta
+            )
+            assert power.interval is None
+            await refresh(1500, 450, 1200, omit_closed=True)
+            assert power.interval.watts["grid_battery"] == 600
+            assert "battery_energy_from_grid" not in manager.site_energy
+            await refresh(1800, 450, 1250)
+            assert manager.site_energy["battery_energy_from_grid"].value_kwh == 1.7
+            return
         assert power.interval is power.average is None
         return
     for seconds, closed in ((600, 450), (600, 450), (900, 400), (1200, 400)):
@@ -1607,3 +1625,411 @@ def test_late_startup_reference_uses_already_observed_rejection(replay):
     assert replay(600, grid=11050, startup=startup).interval is None
     assert replay(900, grid=1100).interval is None
     assert replay(1200, grid=1150).interval.watts["grid_battery"] == 600
+
+
+async def _replay_duplicate_then_advance(refresh, power):
+    """A repeated cloud cursor must preserve the baseline for the next window."""
+    await refresh(0)
+    await refresh(0)
+    assert power.interval is None
+    await refresh(5)
+
+
+def _battery_report_replay(
+    coordinator_factory, monkeypatch, *, energy_enabled=True, power_enabled=True
+):
+    monkeypatch.setattr(
+        coord_mod, "DEFAULT_DIRECTIONAL_BATTERY_POWER_ENABLED", power_enabled
+    )
+    monkeypatch.setattr(
+        coord_mod, "DEFAULT_DIRECTIONAL_BATTERY_ENERGY_ENABLED", energy_enabled
+    )
+    now = _START
+    monkeypatch.setattr(energy_mod.dt_util, "utcnow", lambda: now)
+    read = AsyncMock()
+    manager = coordinator_factory(client=SimpleNamespace(lifetime_energy=read)).energy
+
+    async def send(minutes, payload):
+        nonlocal now
+        now = _START + timedelta(minutes=minutes)
+        days = len(payload.get("grid_battery", []))
+        read.return_value = {
+            "battery_home": [0] * days,
+            "battery_grid": [0] * days,
+            "discharge": [0] * days,
+            "start_date": "2026-09-03",
+            "last_report_date": now.timestamp(),
+            **payload,
+        }
+        await manager._async_refresh_site_energy(force=True)
+
+    return manager, send
+
+
+@pytest.mark.parametrize(
+    ("bad_field", "bad_value", "reason"),
+    [
+        ("grid_battery", None, "missing_directional_data"),
+        ("grid_battery", False, "missing_directional_data"),
+        ("charge", None, "missing_aggregate"),
+        ("charge", 800, "pair_mismatch"),
+        ("discharge", 1, "lifetime_mismatch"),
+    ],
+)
+async def test_power_recovers_from_bad_closed_day_without_publishing_partial_energy(
+    coordinator_factory, monkeypatch, bad_field, bad_value, reason
+):
+    manager, send = _battery_report_replay(coordinator_factory, monkeypatch)
+    power = manager.directional_battery_power
+
+    async def refresh(minutes, *, repaired=False, mismatch_today=False):
+        grid = 1000 + minutes * 10
+        payload = {
+            "grid_battery": [500, 500, grid],
+            "solar_battery": [100, 100, 100],
+            "charge": [600, 600, grid + (500 if mismatch_today else 100)],
+        }
+        if not repaired:
+            payload.setdefault(bad_field, [0, 0, 0])[1] = bad_value
+        await send(minutes, payload)
+
+    await _replay_duplicate_then_advance(refresh, power)
+    assert power.interval.watts["grid_battery"] == 600
+    assert "battery_energy_from_grid" not in manager.site_energy
+    issue = manager.site_energy_meta["directional_battery_issue"]
+    assert issue["reason"] == reason
+    if reason != "lifetime_mismatch":
+        assert issue["day"] == "2026-09-04"
+
+    await refresh(10, mismatch_today=True)
+    assert power.interval is power.average is None
+    assert manager.site_energy_meta["directional_battery_issue"] == {
+        "reason": "pair_mismatch",
+        "field": "charge",
+        "day": "2026-09-05",
+    }
+    await refresh(15)
+    assert power.interval is None
+    await refresh(20)
+    assert power.interval.watts["grid_battery"] == 600
+    await refresh(25, repaired=True)
+    assert manager.site_energy_meta["directional_battery_issue"] == {
+        "reason": "awaiting_history_confirmation"
+    }
+    assert manager.site_energy["battery_energy_from_grid"].value_kwh == 2.25
+    await refresh(30, repaired=True)
+    assert "directional_battery_issue" not in manager.site_energy_meta
+    await refresh(35, repaired=True)
+    assert power.interval.watts["grid_battery"] == 600
+
+
+@pytest.mark.parametrize("energy_enabled", [False, True])
+async def test_verified_idle_power_and_window_diagnostics_with_damaged_history(
+    coordinator_factory, monkeypatch, energy_enabled
+):
+    manager, send = _battery_report_replay(
+        coordinator_factory, monkeypatch, energy_enabled=energy_enabled
+    )
+    power = manager.directional_battery_power
+
+    async def refresh(minutes, grid=0, charge=0):
+        payload = {
+            "grid_battery": [500, False, grid],
+            "solar_battery": [0, 0, 0],
+            "charge": [500, 200, charge],
+        }
+        await send(minutes, payload)
+
+    await _replay_duplicate_then_advance(refresh, power)
+    assert power.interval.watts == dict.fromkeys(_FIELDS, 0)
+    assert manager.site_energy_meta["directional_battery_issue"] == {
+        "reason": "missing_directional_data",
+        "field": "grid_battery",
+        "day": "2026-09-04",
+    }
+    await refresh(10, 1000, 1000)
+    for _ in range(2):
+        await refresh(15, 1100, 1050)
+        assert power.interval is None
+        assert manager.site_energy_meta["directional_battery_issue"] == {
+            "reason": "window_mismatch",
+            "day": "2026-09-05",
+            "field": "charge",
+        }
+    await refresh(20, None, 1100)
+    assert manager.site_energy_meta["directional_battery_issue"] == {
+        "reason": "missing_directional_data",
+        "field": "grid_battery",
+        "day": "2026-09-05",
+    }
+    await refresh(25, False, 0)
+    assert manager.site_energy_meta["directional_battery_issue"] == {
+        "reason": "boolean_counter",
+        "field": "grid_battery",
+        "day": "2026-09-05",
+    }
+    await refresh(30, 1200, 1200)
+    await refresh(30, 1250, 1250)
+    assert manager.site_energy_meta["directional_battery_issue"] == {
+        "reason": "same_clock_revision"
+    }
+
+    await refresh(35, 1300, 1300)
+    await refresh(35, 1300, 1301)
+    assert manager.site_energy_meta["directional_battery_issue"] == {
+        "reason": "same_clock_revision"
+    }
+    await refresh(40, 100, 100)
+    await refresh(45, 150, 150)
+    assert manager.site_energy_meta["directional_battery_issue"] == {
+        "reason": "awaiting_counter_recovery",
+        "field": "charge",
+        "day": "2026-09-05",
+    }
+    await refresh(50, True, 1)
+    assert "battery_energy_from_grid" not in manager.site_energy
+    assert (
+        manager.site_energy_meta["directional_battery_issue"]["reason"]
+        == "boolean_counter"
+    )
+
+
+async def test_power_recovers_from_overflowing_closed_totals(
+    coordinator_factory, monkeypatch
+):
+    manager, send = _battery_report_replay(coordinator_factory, monkeypatch)
+    payload = {
+        "grid_battery": [1e308, 1e308, 1000],
+        "solar_battery": [0, 0, 0],
+        "charge": [1e308, 1e308, 1000],
+        "consumption": [500, 500, 500],
+    }
+    await _send_charge_window(send, payload)
+    assert manager.directional_battery_power.interval.watts["grid_battery"] == 600
+    assert "battery_energy_from_grid" not in manager.site_energy
+    assert (
+        manager.site_energy_meta["directional_battery_issue"]["reason"]
+        == "nonfinite_totals"
+    )
+
+
+def _aligned_charge_report():
+    return {
+        "grid_battery": [500, 500, 1000],
+        "solar_battery": [0, 0, 0],
+        "charge": [500, 500, 1000],
+    }
+
+
+async def test_directional_report_source_diagnostics(coordinator_factory, monkeypatch):
+    manager, send = _battery_report_replay(coordinator_factory, monkeypatch)
+    payload = _aligned_charge_report()
+    await send(0, {**payload, "last_report_date": "2026-09-05"})
+    assert (
+        manager.site_energy_meta["directional_battery_issue"]["reason"]
+        == "invalid_report_date"
+    )
+    await send(5, payload)
+    payload = {field: values[-2:] for field, values in payload.items()}
+    payload["start_date"] = "2026-09-04"
+    await send(10, payload)
+    assert (
+        manager.site_energy_meta["directional_battery_issue"]["reason"]
+        == "source_changed"
+    )
+
+
+def test_disabled_battery_validation_does_not_report_missing_data():
+    validator = DirectionalBatteryEnergy(float, None, enabled=False)
+    energy, power = validator.observe_report(
+        {}, _START.date(), _START, energy=True, power=True
+    )
+    assert not energy.totals and not power.totals
+    assert energy.issue is power.issue is None
+
+
+async def test_disabled_directional_refresh_ignores_non_daily_metadata(
+    coordinator_factory, monkeypatch
+):
+    manager, send = _battery_report_replay(
+        coordinator_factory, monkeypatch, energy_enabled=False, power_enabled=False
+    )
+    await send(0, {"interval_minutes": 5, "production": [100]})
+    assert "directional_battery_issue" not in manager.site_energy_meta
+    await send(5, {"update_pending": True})
+    assert "directional_battery_issue" not in manager.site_energy_fetch_diagnostics
+
+
+async def test_directional_rejections_keep_last_accepted_metadata(
+    coordinator_factory, monkeypatch
+):
+    manager, send = _battery_report_replay(coordinator_factory, monkeypatch)
+    payload = _aligned_charge_report()
+    await send(0, payload)
+    payload["grid_battery"] = payload["charge"] = [490, 510, 1000]
+    await send(0, payload)
+    assert (
+        manager.site_energy_meta["directional_battery_issue"]["reason"]
+        == "same_clock_revision"
+    )
+    assert manager.site_energy["battery_energy_from_grid"].value_kwh == 2.0
+    accepted = manager.site_energy_meta
+    for rejection, reason in [
+        ({"update_pending": True}, "update_pending"),
+        ({"last_report_date": "bad"}, "invalid_report_date"),
+        (
+            {"last_report_date": (_START - timedelta(minutes=5)).timestamp()},
+            "regressed_report",
+        ),
+        (
+            {"last_report_date": (_START + timedelta(hours=1)).timestamp()},
+            "future_report",
+        ),
+    ]:
+        await send(5, rejection)
+        assert manager.site_energy_meta == accepted
+        assert (
+            manager.site_energy_fetch_diagnostics["directional_battery_issue"]["reason"]
+            == reason
+        )
+    await send(10, payload)
+    assert "directional_battery_issue" not in manager.site_energy_fetch_diagnostics
+
+
+async def test_power_only_repeated_rejection_retains_reason(
+    coordinator_factory, monkeypatch
+):
+    manager, send = _battery_report_replay(
+        coordinator_factory, monkeypatch, energy_enabled=False
+    )
+    payload = _aligned_charge_report()
+    payload["consumption"] = [10, 20, 30]
+    payload["grid_battery"][-1] = None
+    for _ in range(2):
+        await send(0, payload)
+        assert manager.site_energy_meta["directional_battery_issue"] == {
+            "reason": "missing_directional_data",
+            "field": "grid_battery",
+            "day": "2026-09-05",
+        }
+    await send(5, _aligned_charge_report())
+    assert "directional_battery_issue" not in manager.site_energy_meta
+
+
+async def _send_charge_window(send, payload):
+    await send(0, payload)
+    payload["grid_battery"][-1] = payload["charge"][-1] = 1050
+    await send(5, payload)
+
+
+class _BatteryStore:
+    def __init__(self, data):
+        self.data = data
+
+    async def async_load(self):
+        return self.data
+
+    async def async_save(self, data):
+        self.data = data
+
+
+def _stored_battery_replay(
+    coordinator_factory, monkeypatch, history=None, checkpoint=None
+):
+    manager, send = _battery_report_replay(coordinator_factory, monkeypatch)
+    validator = manager._directional_battery
+    energy_store = _BatteryStore(history)
+    power_store = _BatteryStore(checkpoint)
+    validator._store = energy_store
+    validator._loaded = False
+    validator._power_store = power_store
+    validator._power_loaded = False
+    return manager, send, energy_store, power_store
+
+
+@pytest.mark.parametrize(
+    ("store", "minutes", "grid", "scope", "reason"),
+    [
+        ("power", 5, [500, 500, 1050], "2026-09-03", "checkpoint_replay"),
+        ("power", 5, [500, 500, 1100], "2026-09-03", "same_clock_revision"),
+        ("power", 4, [500, 500, 1000], "2026-09-03", "regressed_report"),
+        ("energy", 5, [500, 500, 1050], "2026-09-03", "awaiting_new_report"),
+        ("without_baseline", 5, [500, 500, 1050], "2026-09-03", "awaiting_new_report"),
+        ("energy", 5, [1050], "2026-09-05", "source_changed"),
+        ("power", 5, [1050], "2026-09-05", "source_changed"),
+        ("energy", 5, [500, None, 1050], "2026-09-03", "missing_directional_data"),
+    ],
+)
+async def test_checkpoint_rejection_reason(
+    coordinator_factory, monkeypatch, store, minutes, grid, scope, reason
+):
+    _, send, energy_store, power_store = _stored_battery_replay(
+        coordinator_factory, monkeypatch
+    )
+    await _send_charge_window(send, _aligned_charge_report())
+    history = energy_store.data if store == "energy" else None
+    checkpoint = power_store.data if store != "energy" else None
+    if store == "without_baseline":
+        checkpoint.pop("baseline")
+        checkpoint.pop("readings")
+    manager, send, _, _ = _stored_battery_replay(
+        coordinator_factory, monkeypatch, history, checkpoint
+    )
+    for _ in range(2):
+        await send(
+            6,
+            {
+                "last_report_date": (_START + timedelta(minutes=minutes)).timestamp(),
+                "grid_battery": grid,
+                "solar_battery": [0] * len(grid),
+                "charge": grid,
+                "start_date": scope,
+            },
+        )
+        assert manager.directional_battery_power.interval is None
+        assert manager.site_energy_meta["directional_battery_issue"]["reason"] == reason
+
+
+async def test_idle_power_reloads_after_only_active_day_becomes_inconsistent(
+    coordinator_factory, monkeypatch
+):
+    manager, send, _, power_store = _stored_battery_replay(
+        coordinator_factory, monkeypatch
+    )
+    payload = {
+        "grid_battery": [0, 500, 0],
+        "charge": [0, 500, 0],
+        "solar_battery": [0, 0, 0],
+    }
+    await send(0, payload)
+    await send(5, payload)
+    payload["charge"][1] = 200
+    for minute in (10, 15, 20):
+        await send(minute, payload)
+    assert manager.directional_battery_power.interval.watts == dict.fromkeys(_FIELDS, 0)
+    checkpoint = power_store.data
+    manager, send, _, _ = _stored_battery_replay(
+        coordinator_factory, monkeypatch, checkpoint=checkpoint
+    )
+    await send(20, payload)
+    assert (
+        manager.site_energy_meta["directional_battery_issue"]["reason"]
+        == "checkpoint_replay"
+    )
+    await send(25, payload)
+    await send(30, payload)
+    assert manager.directional_battery_power.interval.watts == dict.fromkeys(_FIELDS, 0)
+    assert "battery_energy_from_grid" not in manager.site_energy
+
+
+async def test_missing_energy_history_does_not_hide_power_or_its_own_diagnostic(
+    coordinator_factory, monkeypatch
+):
+    manager, send, _, _ = _stored_battery_replay(coordinator_factory, monkeypatch)
+    manager._directional_battery._has_previous_entities = lambda: True
+    await _send_charge_window(send, _aligned_charge_report())
+    assert manager.directional_battery_power.interval.watts["grid_battery"] == 600
+    assert "battery_energy_from_grid" not in manager.site_energy
+    assert manager.site_energy_meta["directional_battery_issue"] == {
+        "reason": "energy_history_unavailable"
+    }

@@ -43,6 +43,43 @@ elapsed-time-weighted averaging used by Battery Power. Cloud updates can arrive
 late, and the five-minute refresh cadence adds up to roughly another poll
 interval under normal conditions. The source delay itself remains unmeasured.
 
+## Historical gaps and diagnostics
+
+When a day within required battery coverage is missing or inconsistent,
+the four directional energy totals stay unavailable until the history
+passes validation. Days before battery reporting began can be empty. Power
+can resume from a fresh window on the current local day. Both ends of the
+window must have complete, reconciled counters. A changed historical record
+still needs confirmation before a new window begins.
+
+In a downloaded diagnostic report, first check
+`site_energy.fetch.directional_battery_issue` for a rejected fetch. A rejected
+fetch preserves metadata from the last accepted report. For that report,
+check `site_energy.meta.directional_battery_issue`. For example,
+`pair_mismatch` with `field` set to `charge` means the two charging sources
+did not agree with the direct charge counter on the indicated local `day`.
+A current-day error takes priority over an older gap. A lifetime mismatch
+has no single day. A `window_mismatch` means the changes in the counters
+disagree even though the individual reports passed validation.
+`same_clock_revision` means the counters changed without a new timestamp.
+After restart, `checkpoint_replay` identifies a report matching the saved
+power window. `awaiting_new_report` means the saved timestamp has not
+advanced and the checkpoint lacks a complete power baseline for comparison.
+`awaiting_history_confirmation` means the integration needs another advancing
+report to confirm a change to a closed day. While confirmation is pending,
+`site_energy.meta.directional_battery_confirmation_pending` is true even
+when a more specific historical error is displayed. Repeated polls at the
+rejected power timestamp retain the reason. The issue clears when a
+newer accepted report has no detected data issue or pending confirmation.
+A missing or unreadable saved energy baseline can produce
+`energy_history_unavailable` even while verified power readings continue.
+The issue contains no raw readings or device identifiers.
+`awaiting_counter_recovery` names the charging or discharging pair that
+must recover after a drop. A prior verified power reading for the same
+source can establish battery support after restart when all earlier active
+days fail reconciliation. It never supplies energy or watts for a new
+measurement. A site without verified activity cannot qualify from zeros alone.
+
 ## Evidence available
 
 - [#1029] summarizes two successive sanitized `lifetime_energy` responses from
