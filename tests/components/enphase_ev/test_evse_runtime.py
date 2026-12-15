@@ -33,7 +33,7 @@ from custom_components.enphase_ev.evse_runtime import (
 )
 
 
-from .conftest import confirm_cached_reload_chargers
+from .conftest import confirm_cached_reload_chargers, seed_charger_auth
 from .random_ids import RANDOM_SERIAL
 
 
@@ -3908,3 +3908,89 @@ async def test_start_retry_omits_implicit_current_after_managed_mode_readback(
         await coord.async_start_charging("EV1", connector_id=2)
     assert requests == [{"chargingLevel": 16, "connectorId": 2}, {"connectorId": 2}]
     assert coord.last_set_amps["EV1"] == 16
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        TimeoutError("private"),
+        aiohttp.ClientPayloadError(),
+        ConnectionError(),
+        aiohttp.ClientResponseError(None, (), status=429),
+    ],
+)
+async def test_auth_read_failure_is_scoped_and_bounded(
+    coordinator_factory, failure, caplog
+):
+    coord = coordinator_factory(serials=["EV1", "EV2"])
+    runtime = coord.evse_runtime
+    seed_charger_auth(
+        coord, "EV1", app=True, rfid=False, observed_at=time.monotonic() - 301
+    )
+    healthy = [{"key": AUTH_APP_SETTING, "value": False}]
+    coord.client.charger_auth_settings = AsyncMock(
+        side_effect=[failure, healthy, failure, healthy]
+    )
+    with caplog.at_level("DEBUG", logger="custom_components.enphase_ev.evse_runtime"):
+        assert await runtime.async_resolve_auth_settings(["EV1"]) == {
+            "EV1": (True, False, True, True)
+        }
+    assert "Charger authentication read failed" in caplog.text
+    assert "private" not in caplog.text
+    await runtime.async_get_auth_settings("EV2")
+    assert runtime.auth_display_fallback("EV1").settings["auth_required"] is True
+    assert runtime.app_auth_control_ready("EV2")
+    assert not runtime.app_auth_control_ready("EV1")
+    seed_charger_auth(
+        coord, "EV1", app=True, rfid=False, observed_at=time.monotonic() - 601
+    )
+    assert await runtime.async_resolve_auth_settings(["EV1"]) == {}
+    assert runtime.auth_display_fallback("EV1") is None
+    assert not runtime.app_auth_control_ready("EV1")
+    assert await runtime.async_get_auth_settings("EV1") == (False, None, True, False)
+    assert runtime.app_auth_control_ready("EV1")
+
+
+async def test_auth_denial_invalidates_cached_display(coordinator_factory):
+    coord = coordinator_factory(serials=["EV1"])
+    runtime = coord.evse_runtime
+    seed_charger_auth(
+        coord, "EV1", app=True, rfid=False, observed_at=time.monotonic() - 301
+    )
+    coord.client.charger_auth_settings = AsyncMock(
+        side_effect=aiohttp.ClientResponseError(None, (), status=403)
+    )
+    assert await runtime.async_resolve_auth_settings(["EV1"]) == {}
+    assert runtime.auth_display_fallback("EV1") is None
+    assert not runtime.app_auth_control_ready("EV1")
+    coord.client.charger_auth_settings.side_effect = TimeoutError()
+    assert await runtime.async_resolve_auth_settings(["EV1"]) == {}
+    assert runtime.auth_display_fallback("EV1") is None
+    assert not runtime.app_auth_control_ready("EV1")
+
+
+async def test_auth_write_requires_current_observation_at_dispatch(coordinator_factory):
+    from custom_components.enphase_ev.api_client.common import (
+        check_evse_write_authority,
+    )
+
+    coord = coordinator_factory(serials=["EV1"])
+    runtime = coord.evse_runtime
+    sent = Mock()
+
+    async def dispatch(*args, **kwargs):
+        runtime.state._auth_settings_cache.clear()
+        check_evse_write_authority()
+        sent()
+
+    coord.client.set_app_authentication = AsyncMock(side_effect=dispatch)
+    for age in (None, 301, 1):
+        if age is not None:
+            seed_charger_auth(
+                coord, "EV1", app=False, observed_at=time.monotonic() - age
+            )
+        with pytest.raises(ServiceValidationError):
+            await runtime.async_set_app_authentication("EV1", enabled=True)
+        coord.control_updates.cleanup()
+    coord.client.set_app_authentication.assert_awaited_once()
+    sent.assert_not_called()

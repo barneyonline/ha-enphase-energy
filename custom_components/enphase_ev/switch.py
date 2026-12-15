@@ -30,7 +30,11 @@ from .entity import (
 )
 from .entity import battery_write_access_confirmed as _battery_write_access_confirmed
 from .coordinator import EnphaseCoordinator
-from .entity import EnphaseBaseEntity, battery_schedule_extra_state_attributes
+from .entity import (
+    ChargerAuthEntity,
+    EnphaseBaseEntity,
+    battery_schedule_extra_state_attributes,
+)
 from .entity_cleanup import prune_managed_entities
 from .evse_schedule_editor import (
     EvseScheduleEditorEntity,
@@ -488,10 +492,8 @@ async def async_setup_entry(
                     continue
                 data = data_source.get(sn) or {}
                 app_supported = data.get("app_auth_supported")
-                if app_supported is True or (
-                    app_supported is None
-                    and getattr(coord, "cached_reload", False) is True
-                ):
+                # An unavailable settings endpoint does not withdraw support.
+                if app_supported is not False:
                     retain_app_auth.add(sn)
                 if sn in known_app_auth:
                     continue
@@ -1274,7 +1276,7 @@ class GreenBatterySwitch(EnphaseBaseEntity, SwitchEntity):  # type: ignore[misc]
         _write_state_if_available(self)
 
 
-class AppAuthenticationSwitch(EnphaseBaseEntity, SwitchEntity):  # type: ignore[misc]
+class AppAuthenticationSwitch(ChargerAuthEntity, SwitchEntity):  # type: ignore[misc]
     _requires_fresh_charger_status = True
     _attr_has_entity_name = True
     _attr_translation_key = "app_authentication"

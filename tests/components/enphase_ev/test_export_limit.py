@@ -4910,6 +4910,7 @@ async def test_export_limit_restores_dispatched_retry_deadline(
             None if fail_first_deadline_save else 1600.0
         )
 
+        previous.stop()
         clock += elapsed
         client.async_get_export_limit_settings.return_value = payload(
             free_limit_value=0
@@ -5210,6 +5211,21 @@ async def test_export_entities_subscribe_only_to_relevant_updates(
         assert (
             hass.states.get(battery_status_sensor.entity_id) is previous_battery_status
         )
+        coord.client.devices_details.side_effect = TimeoutError()
+        with pytest.raises(ServiceValidationError):
+            await runtime.async_refresh(background=True)
+        stale = hass.states.get(export_sensor.entity_id)
+        assert stale.state == "limited"
+        assert stale.attributes["readback_stale"] is True
+        assert stale.attributes["last_successful_readback"] == clock
+        assert hass.states.get(export_select.entity_id).state == "enable_limit"
+        runtime._expire_readback()
+        assert hass.states.get(export_sensor.entity_id).state == "unavailable"
+        assert hass.states.get(export_select.entity_id).state == "unavailable"
+        coord.client.devices_details.side_effect = None
+        await runtime.async_refresh()
+        assert hass.states.get(export_sensor.entity_id).state == "limited"
+        assert hass.states.get(export_select.entity_id).state == "enable_limit"
         unrelated.assert_not_called()
     finally:
         remove_unrelated()
@@ -5338,3 +5354,152 @@ async def test_export_limit_form_http_retry_defers_the_next_settings_read(
             client.async_set_export_limit.assert_not_awaited()
         finally:
             release.set()
+
+
+@pytest.mark.parametrize(
+    "stage", ["async_get_export_limit_settings", "devices_details"]
+)
+@pytest.mark.parametrize("error", [TimeoutError, aiohttp.ClientPayloadError])
+async def test_transient_poll_retains_only_verified_readback(
+    runtime, stage, caplog, error
+):
+    client = runtime.coordinator.client
+    await runtime.async_refresh()
+    original = runtime.snapshot
+    stamp = runtime.last_readback
+    read = getattr(client, stage)
+    read.side_effect = error("private response")
+    listener = Mock()
+    runtime.async_add_listener(listener)
+    with caplog.at_level(
+        "DEBUG", logger="custom_components.enphase_ev.export_limit_runtime"
+    ):
+        with pytest.raises(ServiceValidationError):
+            await runtime.async_refresh(background=True)
+    assert "private response" not in caplog.text
+    assert f"read failed ({error.__name__})" in caplog.text
+    listener.assert_called_once()
+    assert runtime.snapshot is original
+    assert runtime.attributes()["readback_stale"] is True
+    assert runtime.attributes()["gateway_identity_verified"] is False
+    assert runtime.diagnostics() == {
+        "gateway_identity_verified": False,
+        "portal_summary": None,
+    }
+    assert runtime.last_readback == stamp
+    timer = runtime._readback_timer
+    assert timer.when() == runtime._readback_deadline
+    runtime._retry_at = 0
+    with pytest.raises(ServiceValidationError):
+        await runtime.async_refresh(background=True)
+    assert runtime._readback_timer is timer
+    with pytest.raises(ServiceValidationError):
+        await runtime.async_apply(0, confirm=True)
+    client.async_set_export_limit.assert_not_awaited()
+    assert runtime.snapshot is None
+    assert timer.cancelled()
+
+
+async def test_export_poll_expires_without_extending_pending_or_retry(runtime):
+    client = runtime.coordinator.client
+    await runtime.async_refresh()
+    runtime.pending = {
+        "gateway": "200",
+        "started": time.time(),
+        "watts": 0,
+        "slew": 6000,
+    }
+    runtime.request_status = "pending"
+    client.devices_details.side_effect = aiohttp.ClientResponseError(
+        None, (), status=503, headers={"Retry-After": "900"}
+    )
+    with pytest.raises(ServiceValidationError):
+        await runtime.async_refresh(background=True)
+    assert runtime._poll_delay() > 590
+    runtime._expire_readback()
+    assert runtime.snapshot is None
+    assert runtime.request_status == "pending"
+    await runtime.async_refresh(background=True)
+    assert client.devices_details.await_count == 2
+    assert runtime._readback_timer is None
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        Unauthorized(),
+        aiohttp.ClientResponseError(None, (), status=403),
+        aiohttp.ClientSSLError(None, OSError()),
+        aiohttp.ServerFingerprintMismatch(b"a", b"b", "example", 443),
+        TimeoutError(),
+    ],
+)
+async def test_export_poll_rejects_denied_or_expired_cache(runtime, failure):
+    await runtime.async_refresh()
+    if isinstance(failure, TimeoutError):
+        runtime._readback_deadline = 0
+    runtime.coordinator.client.devices_details.side_effect = failure
+    with pytest.raises(ServiceValidationError):
+        await runtime.async_refresh(background=True)
+    assert runtime.snapshot is None
+    assert runtime._readback_timer is None
+
+
+async def test_export_poll_recovery_and_stop_cancel_expiry(runtime):
+    client = runtime.coordinator.client
+    await runtime.async_refresh()
+    for stop in (False, True):
+        runtime._retry_at = 0
+        client.devices_details.side_effect = ConnectionError()
+        with pytest.raises(ServiceValidationError):
+            await runtime.async_refresh(background=True)
+        timer = runtime._readback_timer
+        if stop:
+            runtime.stop()
+            assert runtime.snapshot is None
+            assert not runtime.attributes()["gateway_identity_verified"]
+        else:
+            client.devices_details.side_effect = None
+            result = await runtime.async_refresh()
+            assert result["readback_stale"] is False
+            assert result["gateway_identity_verified"] is True
+        assert timer.cancelled()
+
+
+async def test_dispatched_retry_expires_prewrite_readback(runtime):
+    client = runtime.coordinator.client
+    client.async_set_export_limit.side_effect = _export_write_failure(
+        aiohttp.ClientResponseError(
+            None, (), status=503, headers={"Retry-After": "900"}
+        )
+    )
+    result = await runtime.async_apply(0, confirm=True)
+    assert result["readback_stale"] and not result["gateway_identity_verified"]
+    assert result["request_status"] == "unconfirmed"
+    assert runtime._readback_timer.when() == runtime._readback_deadline
+    runtime._expire_readback()
+    await runtime.async_refresh(background=True)
+    assert runtime.snapshot is None
+    client.async_get_export_limit_settings.assert_awaited_once()
+    client.async_set_export_limit.assert_awaited_once()
+
+
+async def test_explicit_success_during_provider_cooldown_is_fresh_but_bounded(runtime):
+    client = runtime.coordinator.client
+    await runtime.async_refresh()
+    client.async_get_export_limit_settings.side_effect = aiohttp.ClientResponseError(
+        None, (), status=503, headers={"Retry-After": "900"}
+    )
+    with pytest.raises(ServiceValidationError):
+        await runtime.async_refresh(background=True)
+    old = runtime._readback_timer
+    client.async_get_export_limit_settings.side_effect = None
+    result = await runtime.async_refresh()
+    assert old.cancelled()
+    assert not result["readback_stale"] and result["gateway_identity_verified"]
+    assert runtime._readback_timer.when() == runtime._readback_deadline
+    assert runtime._poll_delay() > 600
+    runtime._expire_readback()
+    await runtime.async_refresh(background=True)
+    assert runtime.snapshot is None
+    assert client.async_get_export_limit_settings.await_count == 3

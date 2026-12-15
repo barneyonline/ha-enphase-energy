@@ -7,7 +7,7 @@ import json
 import logging
 import sys
 from collections.abc import Callable
-from contextlib import ExitStack
+from contextlib import ExitStack, asynccontextmanager
 from functools import wraps
 from pathlib import Path
 from types import SimpleNamespace
@@ -150,6 +150,64 @@ def _seed_default_type_buckets(coord: Any) -> None:
     if not serials:
         grouped.pop("iqevse")
     setter(grouped, list(grouped))
+
+
+@pytest.fixture
+def charger_auth_entity(hass, config_entry, monkeypatch):
+    """Mount one authentication entity and fire its actual scheduled callback."""
+    from homeassistant.helpers.entity_component import EntityComponent
+    from homeassistant.util import dt as dt_util
+    from custom_components.enphase_ev import entity as entity_module, evse_runtime
+
+    now = 1000.0
+    scheduled = {}
+
+    def schedule(_hass, delay, callback):
+        scheduled[callback] = delay
+        return lambda: scheduled.pop(callback)
+
+    def advance(seconds):
+        nonlocal now
+        (callback,) = scheduled
+        assert scheduled.pop(callback) == seconds
+        now += seconds
+        callback(dt_util.utcnow())
+        return now
+
+    @asynccontextmanager
+    async def mount(domain, entity, *, age=0):
+        nonlocal now
+        now += age
+        component = EntityComponent(logging.getLogger(__name__), domain, hass)
+        component._platforms[domain].config_entry = config_entry
+        await component.async_add_entities([entity])
+        try:
+            yield advance
+        finally:
+            await component.async_remove_entity(entity.entity_id)
+        assert not scheduled
+
+    monkeypatch.setattr(entity_module, "async_call_later", schedule)
+    monkeypatch.setattr(evse_runtime, "time", SimpleNamespace(monotonic=lambda: now))
+    return mount, now
+
+
+def seed_charger_auth(
+    coord,
+    serial: str,
+    *,
+    app: bool | None,
+    observed_at: float,
+    rfid: bool | None = None,
+) -> None:
+    """Seed a confirmed charger authentication response at a monotonic time."""
+    coord.evse_runtime.state._auth_settings_cache[serial] = (
+        app,
+        rfid,
+        True,
+        rfid is not None,
+        observed_at,
+    )
 
 
 def confirm_cached_reload_chargers(coord, *serials: str) -> None:

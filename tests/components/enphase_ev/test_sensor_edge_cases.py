@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from .conftest import seed_charger_auth
 from homeassistant.core import State
 from homeassistant.util import dt as dt_util
 
@@ -909,3 +910,37 @@ def test_site_base_entity_diagnostics(monkeypatch, coordinator_factory):
     coord.backoff_ends_utc = fixed_now + timedelta(seconds=5)
     monkeypatch.setattr("homeassistant.util.dt.utcnow", lambda: fixed_now)
     assert site_sensor._backoff_remaining_seconds() == 5
+
+
+async def test_charger_auth_display_expires_without_enabling_writes(
+    hass, coordinator_factory, charger_auth_entity
+):
+    from homeassistant.exceptions import ServiceValidationError
+
+    mount, now = charger_auth_entity
+    coord = coordinator_factory(data={RANDOM_SERIAL: {"sn": RANDOM_SERIAL}})
+    runtime = coord.evse_runtime
+    coord._auth_settings_available = False
+    seed_charger_auth(coord, RANDOM_SERIAL, app=None, observed_at=now)
+    assert runtime.auth_display_fallback(RANDOM_SERIAL) is None
+    seed_charger_auth(coord, RANDOM_SERIAL, app=True, rfid=False, observed_at=now)
+    sensor = EnphaseChargerAuthenticationSensor(coord, RANDOM_SERIAL)
+    async with mount("sensor", sensor, age=301) as advance:
+        state = hass.states.get(sensor.entity_id)
+        assert state.state == "enabled"
+        assert state.attributes["readback_stale"]
+        assert state.attributes["rfid_auth_enabled"] is False
+        assert not coord.evse_app_auth_control_available(RANDOM_SERIAL)
+        coord.client.set_app_authentication = AsyncMock()
+        with pytest.raises(ServiceValidationError):
+            await runtime.async_set_app_authentication(RANDOM_SERIAL, enabled=False)
+        coord.client.set_app_authentication.assert_not_awaited()
+        coord.async_update_listeners()
+        advance(299)
+        assert hass.states.get(sensor.entity_id).state == "unavailable"
+        coord._auth_settings_available = True
+        coord.data[RANDOM_SERIAL]["auth_required"] = False
+        coord.async_update_listeners()
+        state = hass.states.get(sensor.entity_id)
+        assert state.state == "disabled"
+        assert state.attributes["readback_stale"] is False

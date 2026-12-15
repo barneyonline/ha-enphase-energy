@@ -32,7 +32,11 @@ from .api_client.export_limit_surface import (
     InvalidExportLimitForm,
     form_matches_configuration,
 )
-from .cloud_retry import retry_after_delay, transient_backoff_delay
+from .cloud_retry import (
+    retry_after_delay,
+    transient_backoff_delay,
+    transient_read_error,
+)
 from .const import (
     DOMAIN,
     OPT_EXPORT_LIMIT_CONTROLS_ENABLED,
@@ -55,6 +59,7 @@ OBSERVATION_SECONDS = BATTERY_PROFILE_PENDING_TIMEOUT_S
 _STORAGE_PREFIX = f"{DOMAIN}.export_limit"
 _ENTRY_LOCKS = f"{_STORAGE_PREFIX}.locks"
 _LOGGER = logging.getLogger(__name__)
+_MAX_READBACK_AGE = 600.0
 _READ_FAILURES = (
     aiohttp.ClientError,
     ConfigEntryAuthFailed,
@@ -219,6 +224,9 @@ class ExportLimitRuntime:
         self.coordinator = coordinator
         self.snapshot: ExportLimitSnapshot | None = None
         self.last_readback: float | None = None
+        self._readback_stale = False
+        self._readback_deadline = 0.0
+        self._readback_timer: asyncio.TimerHandle | None = None
         self.pending: dict[str, Any] | None = None
         self.request_status = "idle"
         self._rejection_timer: asyncio.TimerHandle | None = None
@@ -350,6 +358,7 @@ class ExportLimitRuntime:
                 self.write_access_available,
                 self.request_status,
                 self.rejection_visible,
+                self._readback_stale,
                 self.pending and dict(self.pending),
             )
             changed = state != self._published_state
@@ -433,6 +442,10 @@ class ExportLimitRuntime:
             pass
         self._wake.clear()
 
+    @property
+    def _gateway_verified(self) -> bool:
+        return self.snapshot is not None and not self._readback_stale
+
     def attributes(self) -> dict[str, object]:
         snapshot = self.snapshot
         return {
@@ -460,13 +473,14 @@ class ExportLimitRuntime:
             "requested_slew_rate": self.pending.get("slew") if self.pending else None,
             "last_successful_readback": self.last_readback,
             "gateway_identity": snapshot.gateway_identity if snapshot else None,
-            "gateway_identity_verified": snapshot is not None,
+            "readback_stale": self._readback_stale,
+            "gateway_identity_verified": self._gateway_verified,
         }
 
     def diagnostics(self) -> dict[str, object]:
         """Describe the independent reads without exposing the gateway or its settings."""
         return {
-            "gateway_identity_verified": self.snapshot is not None,
+            "gateway_identity_verified": self._gateway_verified,
             "portal_summary": self._portal_summary,
         }
 
@@ -625,25 +639,71 @@ class ExportLimitRuntime:
                 return str(envoy["id"])
         return None
 
-    async def _read(self, *, require_gateway_identity: bool = False) -> None:
+    def _clear_readback_expiry(self) -> None:
+        self._readback_stale = False
+        if self._readback_timer is not None:
+            self._readback_timer.cancel()
+            self._readback_timer = None
+
+    def _expire_readback(self) -> None:
+        self._clear_readback_expiry()
+        self.snapshot = None
+        self._publish()
+
+    def _defer_readback(self) -> None:
+        """Expire the last confirmed reading even if polling is deferred longer."""
+        loop = self.coordinator.hass.loop
+        if (
+            self.snapshot is None
+            or self._stopped
+            or loop.time() >= self._readback_deadline
+        ):
+            self._expire_readback()
+            return
+        self._readback_stale = True
+        self._schedule_readback_expiry()
+        self._publish()
+
+    def _schedule_readback_expiry(self) -> None:
+        if self._readback_timer is None:
+            self._readback_timer = self.coordinator.hass.loop.call_at(
+                self._readback_deadline, self._expire_readback
+            )
+
+    def _handle_read_error(
+        self, stage: str, err: Exception, *, background: bool
+    ) -> None:
+        """Apply one display policy to both independent readback requests."""
+        _LOGGER.debug(
+            "Export Limit %s read failed (%s), HTTP status %s",
+            stage,
+            type(err).__name__,
+            getattr(err, "status", None),
+        )
+        if background and transient_read_error(err):
+            self._defer_readback()
+        else:
+            self._expire_readback()
+
+    async def _read(
+        self, *, require_gateway_identity: bool = False, background: bool = False
+    ) -> None:
         self._require_enabled()
         try:
             with runtime_read_scope(self._is_active):
                 payload = (
                     await self.coordinator.client.async_get_export_limit_settings()
                 )
-        except Exception:
-            self.snapshot = None
-            self._publish()
+        except Exception as err:
+            self._handle_read_error("settings", err, background=background)
             raise
-        # Even a single settings row can belong to a replaced gateway. Polls
-        # and installer preparation can settle requests without a write.
+        # A single settings row can still belong to a replaced gateway.
         try:
             gateway_id = await self._active_gateway_id()
-        except Exception:
-            self.snapshot = None
-            self._publish()
+        except Exception as err:
+            self._handle_read_error("gateway identity", err, background=background)
             raise
+        self._clear_readback_expiry()
         self.snapshot = None
         if gateway_id is not None:
             self.snapshot = parse_settings(
@@ -654,6 +714,12 @@ class ExportLimitRuntime:
             fail("export_limit_unavailable")
         if self.snapshot is not None:
             self.last_readback = time.time()
+            self._readback_deadline = (
+                self.coordinator.hass.loop.time() + _MAX_READBACK_AGE
+            )
+            # An explicit read can succeed while automatic polling is deferred.
+            if time.monotonic() < self._retry_at and not self._stopped:
+                self._schedule_readback_expiry()
         snapshot, pending = self.snapshot, self.pending
         if snapshot is not None and pending is not None:
             matches = (
@@ -705,11 +771,15 @@ class ExportLimitRuntime:
         try:
             if background:
                 with enlighten_optional_read_scope():
-                    await self._read()
+                    await self._read(background=True)
             else:
                 await self._read()
         except _READ_FAILURES as err:
-            self._reject_read(err, background=background, invalidate_snapshot=True)
+            self._reject_read(
+                err,
+                background=background,
+                invalidate_snapshot=not self._readback_stale,
+            )
         if time.monotonic() >= self._retry_at:
             self._read_failures = 0
             self._retry_at = 0.0
@@ -765,6 +835,8 @@ class ExportLimitRuntime:
             delay = max(delay, transient_backoff_delay(self._read_failures))
         if delay > 0:
             self._retry_at = max(self._retry_at, time.monotonic() + delay)
+            if not background and self.snapshot is not None:
+                self._defer_readback()
         return delay
 
     def _reject_read(
@@ -777,8 +849,7 @@ class ExportLimitRuntime:
         self._record_read_failure(error, background=background)
         session_expired = self._session_expired(error)
         if invalidate_snapshot or session_expired:
-            self.snapshot = None
-            self._publish()
+            self._expire_readback()
         if session_expired:
             request_session_reauthentication(
                 self.coordinator, is_active=self._is_active
@@ -1090,8 +1161,7 @@ class ExportLimitRuntime:
                 if session_expired and (
                     not dispatched or form_revision == self._credential_revision()
                 ):
-                    self.snapshot = None
-                    self._publish()
+                    self._expire_readback()
                     request_session_reauthentication(
                         self.coordinator, is_active=self._is_active
                     )
@@ -1191,6 +1261,8 @@ class ExportLimitRuntime:
 
     def stop(self) -> asyncio.Task[None] | None:
         self._stopped = True
+        if self._readback_timer is not None:
+            self._expire_readback()
         self._cancel_rejection_timer()
         self._select_preflight_enabled = None
         self._show_pending_selection = False

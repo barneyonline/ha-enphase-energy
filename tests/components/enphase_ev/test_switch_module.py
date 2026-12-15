@@ -7,6 +7,7 @@ from unittest.mock import ANY, AsyncMock, MagicMock, patch
 import time
 
 import pytest
+from .conftest import seed_charger_auth
 from homeassistant.const import STATE_ON
 from homeassistant.core import State
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
@@ -375,6 +376,13 @@ def coordinator_factory(hass, config_entry, monkeypatch):
         if extra:
             base[RANDOM_SERIAL].update(extra)
         coord.data = base
+        if extra and extra.get("app_auth_supported"):
+            seed_charger_auth(
+                coord,
+                RANDOM_SERIAL,
+                app=extra.get("app_auth_enabled"),
+                observed_at=time.monotonic(),
+            )
         coord.last_set_amps = {}
         coord._ensure_serial_tracked(RANDOM_SERIAL)
         coord._battery_user_is_owner = True  # noqa: SLF001
@@ -1683,10 +1691,11 @@ async def test_green_battery_switch_turn_on_off(coordinator_factory) -> None:
 def test_app_auth_switch_availability(coordinator_factory) -> None:
     coord = coordinator_factory({"app_auth_supported": True, "app_auth_enabled": None})
     sw = AppAuthenticationSwitch(coord, RANDOM_SERIAL)
-    assert sw.available is True
+    assert sw.available is False
     assert sw.is_on is False
 
     coord.data[RANDOM_SERIAL]["app_auth_enabled"] = False
+    coord.set_app_auth_cache(RANDOM_SERIAL, False)
     sw_updated = AppAuthenticationSwitch(coord, RANDOM_SERIAL)
     assert sw_updated.available is True
     assert sw_updated.is_on is False
@@ -1750,7 +1759,7 @@ def test_app_auth_switch_is_on_prefers_short_pending_override(
 @pytest.mark.asyncio
 async def test_app_auth_switch_turn_on_off(coordinator_factory) -> None:
     coord = coordinator_factory({"app_auth_supported": True, "app_auth_enabled": False})
-    coord._auth_settings_cache.clear()
+    observed = coord._auth_settings_cache[RANDOM_SERIAL]
     coord.evse_runtime.async_set_app_authentication = AsyncMock(
         wraps=coord.evse_runtime.async_set_app_authentication
     )
@@ -1763,7 +1772,7 @@ async def test_app_auth_switch_turn_on_off(coordinator_factory) -> None:
     coord.client.set_app_authentication.assert_awaited_once_with(
         RANDOM_SERIAL, enabled=True
     )
-    assert RANDOM_SERIAL not in coord._auth_settings_cache
+    assert coord._auth_settings_cache[RANDOM_SERIAL] == observed
     assert coord._app_auth_pending[RANDOM_SERIAL][0] is True
 
     if getattr(coord, "control_updates", None):
@@ -1777,7 +1786,7 @@ async def test_app_auth_switch_turn_on_off(coordinator_factory) -> None:
     coord.client.set_app_authentication.assert_awaited_with(
         RANDOM_SERIAL, enabled=False
     )
-    assert RANDOM_SERIAL not in coord._auth_settings_cache
+    assert coord._auth_settings_cache[RANDOM_SERIAL] == observed
     assert coord._app_auth_pending[RANDOM_SERIAL][0] is False
     assert coord.async_request_refresh.await_count == 2
 
@@ -2750,3 +2759,41 @@ def test_switch_migration_replaces_named_suffix():
         switch_mod._migrated_switch_entity_id("switch.target_custom", "switch.target")
         == "switch.target"
     )
+
+
+async def test_auth_registry_survives_missing_settings(
+    hass, config_entry, coordinator_factory
+):
+    coord = coordinator_factory()
+    coord._devices_inventory_ready = True
+    config_entry.runtime_data = EnphaseRuntimeData(coordinator=coord)
+    registry = er.async_get(hass)
+    entry = registry.async_get_or_create(
+        "switch",
+        "enphase_ev",
+        f"enphase_ev_{RANDOM_SERIAL}_app_authentication",
+        config_entry=config_entry,
+    )
+    registry.async_update_entity(entry.entity_id, name="Custom auth")
+    await async_setup_entry(hass, config_entry, lambda *_args, **_kwargs: None)
+    assert registry.async_get(entry.entity_id).name == "Custom auth"
+    coord.data[RANDOM_SERIAL]["app_auth_supported"] = False
+    coord.async_update_listeners()
+    assert registry.async_get(entry.entity_id) is None
+
+
+async def test_auth_switch_expires_and_recovers_unchanged(
+    hass, coordinator_factory, charger_auth_entity
+):
+    mount, now = charger_auth_entity
+    coord = coordinator_factory({"app_auth_supported": True, "app_auth_enabled": True})
+    seed_charger_auth(coord, RANDOM_SERIAL, app=True, observed_at=now)
+    switch = AppAuthenticationSwitch(coord, RANDOM_SERIAL)
+    async with mount("switch", switch) as advance:
+        assert hass.states.get(switch.entity_id).state == "on"
+        now = advance(300)
+        assert hass.states.get(switch.entity_id).state == "unavailable"
+        seed_charger_auth(coord, RANDOM_SERIAL, app=True, observed_at=now)
+        coord.publish_enrichment(dict(coord.data), only_when_changed=True)
+        assert hass.states.get(switch.entity_id).state == "on"
+        assert switch._cancel_auth_expiry is not None

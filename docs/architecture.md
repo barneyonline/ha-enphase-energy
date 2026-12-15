@@ -4,6 +4,14 @@ This document is a contributor map for the Enphase Energy integration. It explai
 
 ## Runtime Shape
 
+The device dashboard can omit microinverters. The separate inverter refresh
+owns their inventory and can remove them when it confirms an empty list.
+Charger Authentication tracks failed reads per charger. During a transient
+failure its sensor can display the last settings with `readback_stale` for
+up to ten minutes from acquisition. The App Authentication switch requires
+a known setting from the last five minutes. The integration checks it again
+before dispatch and blocks changes until a failed read recovers.
+
 Home Assistant 2026.12.0 and Python 3.14 are the minimum supported versions.
 Service routing expands Home Assistant targets and exclusions before resolving
 devices, sites, or tariff entities. A site or config-entry ID supplied alongside
@@ -148,6 +156,11 @@ retry deadline from an explicit check or post-write readback also delays the
 next background request. A throttled first Grid Profile probe can retry after
 cooldown.
 Export Limit settings and intent changes notify the associated entities.
+A transient background failure or deferred readback can retain a verified
+reading for up to ten minutes from acquisition. The sensor sets
+`readback_stale` and clears `gateway_identity_verified` during that interval.
+A retained reading cannot confirm a request or replace write preflight.
+Authentication failures and ambiguous gateway identity invalidate the reading.
 The Export Limit sensor also publishes successful readback timestamps for
 freshness consumers. Recorder excludes this timestamp from stored attributes.
 The Export Limit select shows the requested option during preparation and while

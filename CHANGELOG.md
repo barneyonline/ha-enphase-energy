@@ -4,6 +4,11 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+### 🐛 Bug fixes
+
+- Keep recent **Export Limit** and **Charger Authentication** readings visible during brief service interruptions. The sensors flag stale readings and stop showing them ten minutes after the last successful read. **App Authentication** changes require a successful settings read within the last five minutes.
+- Prevent **Microinverter Connectivity Status**, **Reporting Count** and **Last Reported** from briefly becoming unavailable between device and inverter refreshes.
+
 ## v5.8.1 - 2026-12-14
 
 ### ✨ Changes
