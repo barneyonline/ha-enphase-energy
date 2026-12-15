@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+## v5.8.2 - 2026-12-15
+
 ### 🐛 Bug fixes
 
 - Keep recent **Export Limit** and **Charger Authentication** readings visible during brief service interruptions. The sensors flag stale readings and stop showing them ten minutes after the last successful read. **App Authentication** changes require a successful settings read within the last five minutes.
