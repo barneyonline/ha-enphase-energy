@@ -51,6 +51,23 @@ def site_read_delay(error: object, failures: int, delay: float) -> float:
     return delay
 
 
+def transient_read_error(error: BaseException) -> bool:
+    """Permit cached display on transport or server outages, never TLS failures."""
+    if isinstance(error, (aiohttp.ClientSSLError, aiohttp.ServerFingerprintMismatch)):
+        return False
+    if isinstance(error, aiohttp.ClientResponseError):
+        return error.status in (408, 429) or 500 <= error.status < 600
+    return isinstance(
+        error,
+        (
+            aiohttp.ClientConnectionError,
+            aiohttp.ClientPayloadError,
+            ConnectionError,
+            TimeoutError,
+        ),
+    )
+
+
 def transient_backoff_delay(failures: int) -> float:
     """Back off transient reads for one to fifteen minutes with positive jitter."""
     return float(

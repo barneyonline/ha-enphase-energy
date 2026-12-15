@@ -2,11 +2,12 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable
-from datetime import time as dt_time
+from datetime import datetime, time as dt_time
 from typing import Any, TypeVar, cast
 
 from homeassistant.core import callback as ha_callback
 from homeassistant.helpers.device_registry import DeviceInfo
+from homeassistant.helpers.event import async_call_later
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .control_updates import evse_control_status_ready
@@ -251,6 +252,48 @@ class EnphaseBaseEntity(
         if sw_version := d.get("sw_version"):
             info.sw_version = str(sw_version)
         return info
+
+
+class ChargerAuthEntity(EnphaseBaseEntity):
+    """Refresh authentication entities at their display or control deadline."""
+
+    def __init__(self, coordinator: EnphaseCoordinator, serial: str) -> None:
+        super().__init__(coordinator, serial)
+        self._cancel_auth_expiry: Callable[[], None] | None = None
+
+    def _cancel_expiry(self) -> None:
+        if self._cancel_auth_expiry is not None:
+            self._cancel_auth_expiry()
+            self._cancel_auth_expiry = None
+
+    def _schedule_auth_expiry(self) -> None:
+        self._cancel_expiry()
+        runtime = self._coord.evse_runtime
+        if self._requires_fresh_charger_status:
+            delay = runtime.auth_control_expiry_delay(self._sn)
+        else:
+            fallback = runtime.auth_display_fallback(self._sn)
+            delay = fallback.remaining if fallback else None
+        if delay is not None:
+            self._cancel_auth_expiry = async_call_later(
+                self.hass, delay, self._expire_auth
+            )
+
+    @callback
+    def _expire_auth(self, _now: datetime) -> None:
+        self._cancel_auth_expiry = None
+        # Publish expiry even if the next settings response has identical values.
+        self._coord.publish_runtime_state_update("charger_auth_expiry")
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        self.async_on_remove(self._cancel_expiry)
+        self._schedule_auth_expiry()
+
+    @callback
+    def _handle_coordinator_update(self) -> None:
+        self._schedule_auth_expiry()
+        super()._handle_coordinator_update()
 
 
 def evse_safe_limit_active(value: object) -> bool:

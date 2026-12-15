@@ -4467,3 +4467,42 @@ async def test_inverter_poll_catalogue_recovery_runs_off_core_path(
         release.set()
         unsubscribe()
     assert coord._inverter_parameter_telemetry["INV-A"]["temperature"] == 42
+
+
+async def test_dashboard_refresh_preserves_independent_inverter_inventory(
+    coordinator_factory,
+):
+    coord = coordinator_factory(serials=[])
+    coord.include_inverters = True
+    coord._inverters_inventory_payload = {"inverters": [{"serial_number": "INV"}]}
+    runtime = coord.inventory_runtime
+    coord._inverter_data = {
+        "INV": {
+            "serial_number": "INV",
+            "status": "normal",
+            "last_report": "2026-02-15T10:00:00Z",
+        }
+    }
+    coord._inverter_order = ["INV"]
+    runtime._merge_microinverter_type_bucket()
+    previous = coord.inventory_view.type_bucket("microinverter")
+    assert previous and previous["count"] == 1
+    coord.client.devices_inventory = AsyncMock(
+        return_value={
+            "result": [{"type": "envoy", "devices": [{"name": "IQ Gateway"}]}]
+        }
+    )
+    dashboard = coord.client.devices_inventory.return_value["result"]
+    for devices in (None, [], [{"serial_number": "partial"}]):
+        dashboard[1:] = (
+            [] if devices is None else [{"type": "microinverter", "devices": devices}]
+        )
+        await runtime._async_refresh_devices_inventory(force=True)
+        assert coord.inventory_view.type_bucket("microinverter") == previous
+        assert runtime._type_device_order.count("microinverter") == 1
+    coord._inverter_order = []
+    coord._inverter_data = {}
+    runtime._merge_microinverter_type_bucket()
+    coord._inverters_inventory_payload = {"inverters": []}
+    await runtime._async_refresh_devices_inventory(force=True)
+    assert not coord.inventory_view.has_type("microinverter")
