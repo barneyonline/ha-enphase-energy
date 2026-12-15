@@ -1,5 +1,5 @@
 {
-  "generated_at": "2026-12-07T13:34:27.731762Z",
+  "generated_at": "2026-12-15T23:13:32.755545Z",
   "products": {
     "400 A Production Current Transformer": 29681,
     "600 A Consumption Current Transformer": 29683,
@@ -44,6 +44,7 @@
     "IQ Gateway Commercial 2": 5750,
     "IQ Gateway Commercial Pro Cellular Kit": 30569,
     "IQ Gateway Metered 2": 27404,
+    "IQ Gateway software": 5002,
     "IQ Gateway with Installation": 26020,
     "IQ Meter": 36356,
     "IQ System Controller 4": 35201,
@@ -62,7 +63,7 @@
   "targets": {
     "envoy": {
       "label": "IQ Gateway software",
-      "product_media_name_id": null
+      "product_media_name_id": 5002
     }
   }
 }
