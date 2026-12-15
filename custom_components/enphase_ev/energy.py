@@ -31,6 +31,7 @@ from .const import (
 from .directional_battery_energy import (
     SITE_ENERGY_SOURCE_FUTURE_SKEW_S,
     DirectionalBatteryEnergy,
+    DirectionalBatteryIssue,
     DirectionalBatteryObservation,
 )
 from .directional_battery_power import DirectionalBatteryPower
@@ -109,6 +110,26 @@ class SiteEnergyFlow:
     power_sample_error: str | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class _DirectionalValidation:
+    """The most recent power cursor and the issue that took priority."""
+
+    cursor: datetime
+    issue: DirectionalBatteryIssue | None
+
+    def replay_issue(
+        self, cursor: datetime, current: DirectionalBatteryIssue | None
+    ) -> DirectionalBatteryIssue | None:
+        """Keep a current-window rejection ahead of a repeated historical gap."""
+        if (
+            self.cursor == cursor
+            and self.issue is not None
+            and (current is None or current.historical)
+        ):
+            return self.issue
+        return current
+
+
 class EnergyManager:
     def __init__(
         self,
@@ -162,6 +183,7 @@ class EnergyManager:
         self._publish_directional_battery_state = publish_directional_battery_state
         self._directional_energy_active = directional_energy_active or (lambda: True)
         self._directional_energy_waiting = False
+        self._last_directional_validation: _DirectionalValidation | None = None
         self._directional_battery = DirectionalBatteryEnergy(
             self._coerce_lifetime_bucket,
             directional_battery_store,
@@ -220,6 +242,7 @@ class EnergyManager:
         return dict(self._site_energy_fetch_diagnostics)
 
     def _record_site_energy_fetch(self, outcome: str) -> None:
+        self._site_energy_fetch_diagnostics.pop("directional_battery_issue", None)
         self._site_energy_fetch_diagnostics.update(
             last_outcome=outcome,
             last_completed_utc=dt_util.utcnow().isoformat(),
@@ -701,12 +724,11 @@ class EnergyManager:
         energy: bool,
         power: bool,
     ) -> tuple[DirectionalBatteryObservation, DirectionalBatteryObservation]:
-        if (
-            source is None
-            or (start_date := self._directional_battery.daily_report_start(payload))
-            is None
-        ):
+        if source is None or not (energy or power):
             return DirectionalBatteryObservation({}), DirectionalBatteryObservation({})
+        start_date = self._directional_battery.daily_report_start(payload)
+        if isinstance(start_date, DirectionalBatteryIssue):
+            return DirectionalBatteryObservation.reject_report(start_date)
         return self._directional_battery.observe_report(
             payload, start_date, source, energy=energy, power=power
         )
@@ -1511,6 +1533,7 @@ class EnergyManager:
         if self._site_energy_read_superseded(generation):
             return
         directional_totals: dict[str, tuple[float, int]] = {}
+        report_issue = None
         directional_energy_blocked = False
         power_totals: dict[str, tuple[float, int]] = {}
         publish_power = False
@@ -1542,6 +1565,7 @@ class EnergyManager:
                     ),
                 )
             )
+            report_issue = power_observation.issue or energy_observation.issue
             directional_totals = energy_observation.totals
             recovery = None
             if power is not None:
@@ -1550,7 +1574,7 @@ class EnergyManager:
                     bool(power_totals) or power_observation.closed_revision is not None
                 )
                 if power_totals:
-                    power.observe(
+                    window_issue = power.observe(
                         payload,
                         directional_source,
                         dt_util.utcnow(),
@@ -1565,6 +1589,7 @@ class EnergyManager:
                             else None
                         ),
                     )
+                    report_issue = window_issue or report_issue
                 elif self._directional_battery.power_source_context_ready:
                     power.reject_report(
                         directional_source,
@@ -1594,6 +1619,9 @@ class EnergyManager:
                         directional_totals
                         and not await self._directional_battery.async_save()
                     ):
+                        report_issue = DirectionalBatteryIssue(
+                            "energy_checkpoint_save_failed"
+                        )
                         directional_totals = {}
                     if (
                         power is not None
@@ -1626,6 +1654,10 @@ class EnergyManager:
                             failed=not saved,
                             registration_ready=self._directional_battery.power_registration_ready,
                         )
+                        if not saved:
+                            report_issue = DirectionalBatteryIssue(
+                                "power_checkpoint_save_failed"
+                            )
                         publish_power = publish_power and saved
                     if directional_totals and (
                         not self._site_energy_read_is_current(generation)
@@ -1654,6 +1686,16 @@ class EnergyManager:
                 if power is not None:
                     power.invalidate()
                 return
+            # The power cursor skips already rejected timestamps. Keep the
+            # reason for that cursor even if other site channels still update.
+            previous_validation = self._last_directional_validation
+            if power is not None and previous_validation is not None:
+                report_issue = previous_validation.replay_issue(
+                    directional_source, report_issue
+                )
+            self._last_directional_validation = _DirectionalValidation(
+                directional_source, report_issue
+            )
         previous_power_reading = power.interval if power is not None else None
         if power is not None:
             if publish_power:
@@ -1673,11 +1715,27 @@ class EnergyManager:
         # A completed read consumes the polling interval even if none of its
         # flows are usable. Only accepted flows advance the cache's freshness.
         self._site_energy_refresh_ts = time.monotonic()
-        if parsed is None or not parsed[0]:
+        invalid_payload = parsed is None or not parsed[0]
+        self._record_site_energy_fetch(
+            "invalid_payload" if invalid_payload else "success"
+        )
+        if power is not None or self._directional_battery_energy_enabled:
+            if directional_source is None:
+                report_issue = DirectionalBatteryIssue("invalid_report_date")
+            elif progress == "future":
+                report_issue = DirectionalBatteryIssue("future_report")
+            elif progress == "regressed":
+                report_issue = DirectionalBatteryIssue("regressed_report")
+            elif not directional_battery_source_is_fresh(directional_source):
+                report_issue = DirectionalBatteryIssue("stale_report")
+            if invalid_payload or not accept:
+                self._site_energy_fetch_diagnostics["directional_battery_issue"] = (
+                    report_issue or DirectionalBatteryIssue("invalid_payload")
+                ).as_dict()
+        if invalid_payload:
             self._clear_directional_battery_flows()
-            self._record_site_energy_fetch("invalid_payload")
             return
-        self._record_site_energy_fetch("success")
+        assert parsed is not None
         flows, meta = parsed
         self._record_site_energy_source(source, progress)
         self._mark_service_available()
@@ -1694,6 +1752,10 @@ class EnergyManager:
             if accepted_hems_source is not None:
                 self._hems_lifetime_source_timestamp = accepted_hems_source
             self.site_energy = flows
+            if self._directional_battery.power_history_pending:
+                meta["directional_battery_confirmation_pending"] = True
+            if report_issue:
+                meta["directional_battery_issue"] = report_issue.as_dict()
             self._site_energy_meta = meta
             readings = power.snapshot.readings if power is not None else None
             if (

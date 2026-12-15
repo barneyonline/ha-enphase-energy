@@ -1671,6 +1671,12 @@ async def test_config_entry_diagnostics_includes_site_energy(
             ),
         },
         site_energy_meta={
+            "directional_battery_issue": {
+                "reason": "pair_mismatch",
+                "field": "charge",
+                "day": "2024-01-02",
+                "site_id": RANDOM_SITE_ID,
+            },
             "start_date": "2024-01-01",
             "last_report_date": datetime(2024, 1, 3, tzinfo=timezone.utc),
         },
@@ -1702,6 +1708,11 @@ async def test_config_entry_diagnostics_includes_site_energy(
     assert site_energy["flows"]["grid_import"]["interval_minutes"] == 60
     assert site_energy["flows"]["legacy_flow"]["interval_minutes"] == 30
     assert site_energy["meta"]["last_report_date"].startswith("2024-01-03")
+    issue = site_energy["meta"]["directional_battery_issue"]
+    assert issue["reason"] == "pair_mismatch"
+    assert issue["field"] == "charge"
+    assert issue["day"] == "2024-01-02"
+    assert issue["site_id"] != RANDOM_SITE_ID
     assert site_energy["flows"]["consumption"]["continuity"] == {
         "status": "holding",
         "gap_wh": 1234,

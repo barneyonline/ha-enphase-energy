@@ -923,7 +923,13 @@ The group keeps its last verified readings during recovery, with their
 original timestamps and expiry deadline. The next estimate uses only a
 complete, reconciled window after the revision.
 The power baseline is independent of the saved cumulative energy baseline.
-Missing, stale, or inconsistent data break the group's calculation history.
+Missing, stale, or inconsistent current-day counters break the group's
+calculation history. A gap within required battery coverage or an inconsistent closed day
+blocks cumulative energy publication. Unreported days before battery activity
+are allowed when no prior checkpoint requires them. Power can still use verified current-day counters when
+the daily arrays remain aligned. The validator retains the closed days,
+including gaps, when comparing revisions. It excludes partial lifetime
+sums from power plausibility checks after a daily reconciliation failure.
 Corrections to closed history need confirmation at an advancing report
 timestamp before power can seed again. Same-clock revisions break the window.
 Each charge and discharge pair tracks its last independently reconciled,
