@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections import deque
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
-from datetime import datetime
+from datetime import datetime, timedelta
 import math
 from types import MappingProxyType
 
@@ -15,6 +15,7 @@ from .directional_battery_energy import (
     _FIELDS,
     _pairs_reconcile,
     OBSERVED_POWER_REPORT_LIMIT,
+    DirectionalBatteryIssue,
     DirectionalBatteryPairReference,
     DirectionalBatteryPowerReading,
     DirectionalBatteryPowerReadings,
@@ -310,7 +311,7 @@ class DirectionalBatteryPower:
         source_signature: str | None = None,
         startup: DirectionalBatteryRecovery | None = None,
         restart_baseline: DirectionalBatteryPowerReport | None = None,
-    ) -> None:
+    ) -> DirectionalBatteryIssue | None:
         """Use a daily payload accepted for power by the lifetime source validator."""
         wh: dict[str, float] = {}
         directional_buckets = payload[_FIELDS[0]]
@@ -326,9 +327,9 @@ class DirectionalBatteryPower:
                 or (value := coerce_bucket(raw)) is None
             ):
                 self.reject_report(reported_at, startup)
-                return
+                return DirectionalBatteryIssue("invalid_power_counter", field)
             wh[field] = value
-        self._observe(
+        return self._observe(
             DirectionalBatteryPowerReport(
                 source,
                 reported_at,
@@ -349,7 +350,7 @@ class DirectionalBatteryPower:
         startup: DirectionalBatteryRecovery | None,
         source_signature: str | None,
         restart_baseline: DirectionalBatteryPowerReport | None,
-    ) -> None:
+    ) -> DirectionalBatteryIssue | None:
         scope = report.scope
         keep_revision = (
             self._retaining_for_revision
@@ -365,7 +366,8 @@ class DirectionalBatteryPower:
         ):
             if report != self._last_report:
                 self._reset_window()
-            return
+                return DirectionalBatteryIssue("same_clock_revision")
+            return None
         baseline = self._baseline
         previous = self._last_report or baseline
         if (
@@ -399,9 +401,13 @@ class DirectionalBatteryPower:
         self._retaining_for_revision = retain_for_revision
         totals = report.lifetime_wh
         self._track_recovery(report, totals)
-        if any(reference.held for reference in self._recovery_references.values()):
-            self._reset_window(retain_for_revision=retain_for_revision)
-            return
+        day = report.source[0] + timedelta(days=report.bucket_count - 1)
+        for aggregate, reference in self._recovery_references.items():
+            if reference.held:
+                self._reset_window(retain_for_revision=retain_for_revision)
+                return DirectionalBatteryIssue(
+                    "awaiting_counter_recovery", aggregate, day
+                )
         if (
             baseline is None
             or (report.reported_at - baseline.reported_at).total_seconds()
@@ -412,12 +418,12 @@ class DirectionalBatteryPower:
         ):
             self._reset_window(retain_for_revision=retain_for_revision)
             self._baseline = report
-            return
+            return None
 
         seconds = (report.reported_at - baseline.reported_at).total_seconds()
         if seconds < self._minimum_window_seconds:
             self._baseline = baseline
-            return
+            return None
         deltas = {
             field: value - baseline.wh[field] for field, value in report.wh.items()
         }
@@ -426,7 +432,7 @@ class DirectionalBatteryPower:
             pair_watts = _pair_watts(deltas, seconds, aggregate, fields)
             if pair_watts is None:
                 self._reset_window()
-                return
+                return DirectionalBatteryIssue("window_mismatch", aggregate, day)
             watts.update(pair_watts)
         self._baseline = report
         self._retaining_for_revision = False
@@ -437,20 +443,17 @@ class DirectionalBatteryPower:
             )
             for field, validator in self._validators.items()
         }
-        if any(
-            not result.accepted
-            or (
+        for field, result in validation.items():
+            if not result.accepted or (
                 not result.confirmed_extreme
                 and not site_power_sample_is_plausible(
                     watts[field], deltas[field] / 1000.0, (totals[field] / 1000.0,)
                 )
-            )
-            for field, result in validation.items()
-        ):
-            self._next_readings = None
-            for average in self._averages.values():
-                average.clear()
-            return
+            ):
+                self._next_readings = None
+                for average in self._averages.values():
+                    average.clear()
+                return DirectionalBatteryIssue("power_outlier", field, day)
 
         for aggregate, fields in _AGGREGATE_PAIRS.items():
             trusted = self._recovery_references[aggregate]
@@ -470,7 +473,7 @@ class DirectionalBatteryPower:
             for average in self._averages.values():
                 average.clear()
             self._next_readings = DirectionalBatteryPowerReadings(interval, interval)
-            return
+            return None
         averaged_watts: dict[str, int] = {}
         window = seconds
         for field, average in self._averages.items():
@@ -488,6 +491,7 @@ class DirectionalBatteryPower:
             report.reported_at, window, MappingProxyType(averaged_watts)
         )
         self._next_readings = DirectionalBatteryPowerReadings(interval, average_reading)
+        return None
 
     def _restored_previous(
         self,

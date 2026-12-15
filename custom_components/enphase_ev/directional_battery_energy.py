@@ -13,7 +13,7 @@ from fractions import Fraction
 from hashlib import sha256
 from sys import float_info
 from types import MappingProxyType
-from typing import cast
+from typing import Literal, cast
 from weakref import WeakValueDictionary
 
 from homeassistant.const import EVENT_HOMEASSISTANT_FINAL_WRITE
@@ -498,7 +498,61 @@ class _PreviousEnergyBucket:
     previous_days_missing: bool
 
 
-@dataclass(slots=True)
+@dataclass(frozen=True, slots=True)
+class DirectionalBatteryIssue:
+    """A validation failure scoped to one report, without raw telemetry."""
+
+    reason: Literal[
+        "awaiting_history_confirmation",
+        "awaiting_counter_recovery",
+        "awaiting_new_report",
+        "checkpoint_replay",
+        "boolean_counter",
+        "day_count_mismatch",
+        "extra_aggregate_days",
+        "invalid_power_counter",
+        "invalid_payload",
+        "future_report",
+        "regressed_report",
+        "invalid_report_date",
+        "invalid_start_date",
+        "lifetime_mismatch",
+        "lost_coverage",
+        "missing_aggregate",
+        "missing_directional_data",
+        "missing_directional_series",
+        "no_verified_activity",
+        "nonfinite_totals",
+        "pair_mismatch",
+        "power_outlier",
+        "same_clock_revision",
+        "source_changed",
+        "stale_report",
+        "energy_history_unavailable",
+        "energy_checkpoint_save_failed",
+        "power_checkpoint_save_failed",
+        "power_checkpoint_unavailable",
+        "timezone_unavailable",
+        "unconfirmed_power_history",
+        "unsupported_interval",
+        "unverified_legacy_history",
+        "update_pending",
+        "window_mismatch",
+    ]
+    field: str | None = None
+    day: date | None = None
+    historical: bool = False
+
+    def as_dict(self) -> dict[str, str]:
+        result: dict[str, str] = {"reason": self.reason}
+        if self.field:
+            result["field"] = self.field
+        if self.day:
+            result["day"] = self.day.isoformat()
+        return result
+
+
+@dataclass(frozen=True, slots=True)
 class _DailyBatteryReport:
     """Normalized facts shared by the energy and power continuity policies."""
 
@@ -510,9 +564,16 @@ class _DailyBatteryReport:
     latest_wh: dict[str, float]
     first_active: int | None
     last_incomplete: int
-    has_boolean: bool
+    boolean_issue: DirectionalBatteryIssue | None
+    history_issue: DirectionalBatteryIssue | None
     recorder_pairs_wh: dict[str, int] | None
     previous_energy_bucket: _PreviousEnergyBucket | None
+
+    def matches_energy(self, previous: _BatteryHistory) -> bool:
+        """Compare energy sums independently of redistribution across closed days."""
+        return (
+            self.totals == previous.raw_totals and self.closed_totals == previous.closed
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -560,6 +621,14 @@ class DirectionalBatteryObservation:
 
     totals: dict[str, tuple[float, int]]
     closed_revision: DirectionalBatteryPowerReport | None = None
+    issue: DirectionalBatteryIssue | None = None
+
+    @classmethod
+    def reject_report(
+        cls, issue: DirectionalBatteryIssue
+    ) -> tuple[DirectionalBatteryObservation, DirectionalBatteryObservation]:
+        """Reject both energy and power when the shared report is invalid."""
+        return cls({}, issue=issue), cls({}, issue=issue)
 
 
 @dataclass(frozen=True, slots=True)
@@ -1452,31 +1521,37 @@ class DirectionalBatteryEnergy:
         """Scan a report once, then apply each eligible continuity policy."""
         empty = DirectionalBatteryObservation({})
         zone, zone_name = self._zone, self._zone_name
-        if not self._enabled or zone is None:
+        if not self._enabled or not (energy or power):
             return empty, empty
+        if zone is None:
+            return DirectionalBatteryObservation.reject_report(
+                DirectionalBatteryIssue("timezone_unavailable")
+            )
         assert zone_name is not None
         source = start, zone_name
 
         previous_energy = self._history
         previous_power = self._power_source_history
-        energy = (
-            energy
-            and self._loaded
-            and self._history_accepts_report(previous_energy, source, reported_at)
+        energy_issue = (
+            self._history_issue(previous_energy, source, reported_at)
+            if energy
+            else None
         )
-        power = (
-            power
-            and self._power_loaded
-            and self._history_readable
-            and self._history_accepts_report(previous_power, source, reported_at)
-            and (
-                previous_power is not None
-                or self._saved_history is None
-                or reported_at > self._saved_history.reported_at
-            )
+        power_issue = (
+            self._history_issue(previous_power, source, reported_at) if power else None
         )
+        if energy and not self._loaded:
+            energy_issue = DirectionalBatteryIssue("energy_history_unavailable")
+        if power and not self._history_readable:
+            power_issue = DirectionalBatteryIssue("energy_history_unavailable")
+        elif power and not self._power_loaded:
+            power_issue = DirectionalBatteryIssue("power_checkpoint_unavailable")
+        energy = energy and energy_issue is None
+        power = power and power_issue is None
         if not energy and not power:
-            return empty, empty
+            return DirectionalBatteryObservation(
+                {}, issue=energy_issue
+            ), DirectionalBatteryObservation({}, issue=power_issue)
         report = self._parse_daily_report(
             payload,
             start,
@@ -1485,30 +1560,74 @@ class DirectionalBatteryEnergy:
             power=power,
             previous_energy=previous_energy if energy else None,
         )
-        if report is None:
-            return empty, empty
+        if isinstance(report, DirectionalBatteryIssue):
+            return DirectionalBatteryObservation.reject_report(report)
 
-        energy_observation = empty
-        if energy:
+        energy_observation = DirectionalBatteryObservation(
+            {}, issue=energy_issue or report.history_issue
+        )
+        if energy and report.history_issue is None:
             energy_observation = self._apply_report(
                 report, source, reported_at, previous_energy, for_power=False
             )
-        power_observation = empty
-        if power and not report.has_boolean:
+        if power and previous_power is None:
+            power_issue = self._startup_power_issue(report, source, reported_at)
+        power_observation = DirectionalBatteryObservation(
+            {}, issue=report.boolean_issue or power_issue
+        )
+        if power and power_observation.issue is None:
             power_observation = self._apply_report(
                 report, source, reported_at, previous_power, for_power=True
             )
         return energy_observation, power_observation
 
+    def _startup_power_issue(
+        self,
+        report: _DailyBatteryReport,
+        source: DirectionalBatterySource,
+        reported_at: datetime,
+    ) -> DirectionalBatteryIssue | None:
+        """Describe why the saved cursor cannot seed a new power window."""
+        previous = self._saved_history
+        checkpoint = self._saved_power_checkpoint
+        if previous is not None and reported_at < previous.reported_at:
+            return DirectionalBatteryIssue("regressed_report")
+        if checkpoint is not None:
+            recovery = checkpoint.recovery
+            if reported_at < recovery.reported_at:
+                return DirectionalBatteryIssue("regressed_report")
+            if reported_at == recovery.reported_at:
+                if source != recovery.source:
+                    return DirectionalBatteryIssue("source_changed")
+                if checkpoint.baseline is not None:
+                    return DirectionalBatteryIssue(
+                        "checkpoint_replay"
+                        if self._matches_checkpoint(report, checkpoint)
+                        else "same_clock_revision"
+                    )
+                return DirectionalBatteryIssue("awaiting_new_report")
+        if previous is not None and reported_at == previous.reported_at:
+            if source != previous.source:
+                return DirectionalBatteryIssue("source_changed")
+            if report.history_issue:
+                return report.history_issue
+            if not report.matches_energy(previous):
+                return DirectionalBatteryIssue("same_clock_revision")
+            return DirectionalBatteryIssue("awaiting_new_report")
+        return None
+
     @staticmethod
-    def _history_accepts_report(
+    def _history_issue(
         previous: _BatteryHistory | None,
         source: DirectionalBatterySource,
         reported_at: datetime,
-    ) -> bool:
-        return previous is None or (
-            previous.source == source and reported_at >= previous.reported_at
-        )
+    ) -> DirectionalBatteryIssue | None:
+        if previous is not None:
+            if previous.source != source:
+                return DirectionalBatteryIssue("source_changed")
+            if reported_at < previous.reported_at:
+                return DirectionalBatteryIssue("regressed_report")
+        return None
 
     def _apply_report(
         self,
@@ -1519,18 +1638,23 @@ class DirectionalBatteryEnergy:
         *,
         for_power: bool,
     ) -> DirectionalBatteryObservation:
-        history = self._history_from_report(
+        history, issue = self._history_from_report(
             report, source, reported_at, previous, for_power=for_power
         )
         if history is None:
-            return DirectionalBatteryObservation({})
+            return DirectionalBatteryObservation({}, issue=issue)
         if for_power:
             if not self._accept_power_source_history(history):
-                if history != self._pending_power_source_history:
-                    return DirectionalBatteryObservation({})
+                if issue or history != self._pending_power_source_history:
+                    return DirectionalBatteryObservation(
+                        {},
+                        issue=issue
+                        or DirectionalBatteryIssue("unconfirmed_power_history"),
+                    )
                 assert history.latest_power_wh is not None
                 return DirectionalBatteryObservation(
                     {},
+                    issue=DirectionalBatteryIssue("awaiting_history_confirmation"),
                     closed_revision=DirectionalBatteryPowerReport(
                         history.source,
                         reported_at,
@@ -1558,7 +1682,8 @@ class DirectionalBatteryEnergy:
             {
                 field: (total, report.count)
                 for field, total in history.recorder_totals.items()
-            }
+            },
+            issue=issue,
         )
 
     @property
@@ -1625,12 +1750,8 @@ class DirectionalBatteryEnergy:
                 history.closed_buckets[: len(previous.closed_buckets)]
                 != previous.closed_buckets
             )
-            if changed and history.reported_at == previous.reported_at:
-                return False
         elif (checkpoint := self._saved_power_checkpoint) is not None:
             saved = checkpoint.recovery
-            if history.reported_at <= saved.reported_at:
-                return False
             changed = (
                 saved.source == history.source
                 and checkpoint.closed_signature_size is not None
@@ -1709,10 +1830,17 @@ class DirectionalBatteryEnergy:
         report = self._parse_daily_report(
             payload, start, reported_at, energy=False, power=True, previous_energy=None
         )
+        return not isinstance(
+            report, DirectionalBatteryIssue
+        ) and self._matches_checkpoint(report, checkpoint)
+
+    @staticmethod
+    def _matches_checkpoint(
+        report: _DailyBatteryReport, checkpoint: _PowerCheckpoint
+    ) -> bool:
+        recovery = checkpoint.recovery
         if (
-            report is None
-            or report.has_boolean
-            or not any(report.totals.values())
+            report.boolean_issue
             or report.size != recovery.bucket_count
             or report.size != checkpoint.closed_signature_size
             or _closed_signature(report.closed_buckets, report.size)
@@ -1725,19 +1853,24 @@ class DirectionalBatteryEnergy:
             for field, value in pair.wh.items()
         }
 
-    def daily_report_start(self, payload: dict[str, object]) -> date | None:
+    def daily_report_start(
+        self, payload: dict[str, object]
+    ) -> date | DirectionalBatteryIssue:
         """Identify supported daily reports for both live and replay validation."""
         raw_start = payload.get("start_date")
         interval = payload.get(
             "interval_minutes", payload.get("interval", DAILY_ENERGY_BUCKET_MINUTES)
         )
+        if payload.get("update_pending"):
+            return DirectionalBatteryIssue("update_pending")
+        if self._coerce_bucket(interval) != DAILY_ENERGY_BUCKET_MINUTES:
+            return DirectionalBatteryIssue("unsupported_interval")
         if (
-            payload.get("update_pending")
-            or self._coerce_bucket(interval) != DAILY_ENERGY_BUCKET_MINUTES
-            or not isinstance(raw_start, str)
+            not isinstance(raw_start, str)
+            or (start := dt_util.parse_date(raw_start)) is None
         ):
-            return None
-        return cast(date | None, dt_util.parse_date(raw_start))
+            return DirectionalBatteryIssue("invalid_start_date")
+        return cast(date, start)
 
     def power_startup_for_rejected_report(self) -> DirectionalBatteryRecovery | None:
         """Retain the site clock on the last trusted source checkpoint."""
@@ -1792,30 +1925,24 @@ class DirectionalBatteryEnergy:
         energy: bool,
         power: bool,
         previous_energy: _BatteryHistory | None,
-    ) -> _DailyBatteryReport | None:
+    ) -> _DailyBatteryReport | DirectionalBatteryIssue:
         zone = self._zone
         assert zone is not None
         try:
-            expected_size = (reported_at.astimezone(zone).date() - start).days + 1
+            today = reported_at.astimezone(zone).date()
         except OverflowError:
-            return None
+            return DirectionalBatteryIssue("invalid_report_date")
+        size = (today - start).days + 1
         series: dict[str, list[object]] = {}
-        size = 0
         for field in _FIELDS:
             values = payload.get(field)
-            if (
-                not isinstance(values, list)
-                or not values
-                or (size and len(values) != size)
-                or self._coerce_bucket(values[-1]) is None
-            ):
-                return None
-            size = len(values)
+            if not isinstance(values, list) or not values:
+                return DirectionalBatteryIssue("missing_directional_series", field)
+            if len(values) != size:
+                return DirectionalBatteryIssue("day_count_mismatch", field)
+            if self._coerce_bucket(values[-1]) is None:
+                return DirectionalBatteryIssue("missing_directional_data", field, today)
             series[field] = values
-        # The source start is site-local, and the report cursor is UTC.
-        # A complete daily series includes the site's current partial bucket.
-        if size != expected_size:
-            return None
 
         aggregates: dict[str, list[object]] = {}
         for key in _AGGREGATE_PAIRS:
@@ -1824,16 +1951,34 @@ class DirectionalBatteryEnergy:
                 if any(
                     self._coerce_bucket(value) is not None for value in values[size:]
                 ):
-                    return None
+                    return DirectionalBatteryIssue("extra_aggregate_days", key)
                 aggregates[key] = values
 
-        source_series = (*series.values(), *aggregates.values())
+        def day_values(
+            channels: dict[str, list[object]], index: int
+        ) -> dict[str, float]:
+            return {
+                field: sample
+                for field, values in channels.items()
+                if index < len(values)
+                and (index == size - 1 or not isinstance(values[index], bool))
+                and (sample := self._coerce_bucket(values[index])) is not None
+            }
+
+        # API normalization strips booleans. For direct callers, preserve the
+        # energy-only zero convention but never count a flag as a positive Wh.
+        boolean_issue = None
+        for field, values in (series | aggregates).items():
+            if len(values) >= size and isinstance(values[size - 1], bool):
+                boolean_issue = DirectionalBatteryIssue("boolean_counter", field, today)
+                if values[size - 1] is True:
+                    return boolean_issue
         totals = dict.fromkeys(_FIELDS, 0.0)
         closed = totals.copy()
         closed_buckets: list[_BatteryBucket] = []
         direct_totals = dict.fromkeys(_AGGREGATE_PAIRS, 0.0)
         recorder_pairs = dict.fromkeys(_AGGREGATE_PAIRS, Decimal(0)) if energy else None
-        has_boolean = False
+        history_issue: DirectionalBatteryIssue | None = None
         first_active: int | None = None
         last_incomplete = -1
         has_unreported_days = False
@@ -1841,57 +1986,58 @@ class DirectionalBatteryEnergy:
         previous_index = previous_energy.size - 1 if previous_energy else -1
         previous_bucket: _PreviousEnergyBucket | None = None
         for index in range(size):
-            if power and not has_boolean:
-                has_boolean = any(
-                    isinstance(values[index], bool)
-                    for values in source_series
-                    if index < len(values)
-                )
-                if has_boolean and not energy:
-                    return None
             if index == size - 1:
                 closed = totals.copy()
-            reported = {
-                field: sample
-                for field, values in series.items()
-                if (sample := self._coerce_bucket(values[index])) is not None
-            }
-            direct = {
-                key: total
-                for key, values in aggregates.items()
-                if index < len(values)
-                and (total := self._coerce_bucket(values[index])) is not None
-            }
+            reported = day_values(series, index)
+            direct = day_values(aggregates, index)
             if index < size - 1:
                 closed_buckets.append(
                     tuple(reported.get(field) for field in _FIELDS)
                     + tuple(direct.get(field) for field in _AGGREGATE_PAIRS)
                 )
-            if not reported:
-                if first_active is not None or any(direct.values()):
-                    return None
+            if not reported and first_active is None and not any(direct.values()):
                 has_unreported_days = True
                 last_incomplete = index
                 continue
-            if len(reported) != len(_FIELDS):
-                return None
             if first_active is None and (
                 any(reported.values()) or any(direct.values())
             ):
                 first_active = index
+
+            # Preserve every closed bucket in the revision fingerprint above.
+            # A bad day blocks Recorder totals, but cannot affect deltas
+            # measured entirely within a later, independently verified day.
+            issue = None
+            if len(reported) != len(_FIELDS):
+                missing = next(field for field in _FIELDS if field not in reported)
+                issue = DirectionalBatteryIssue("missing_directional_data", missing)
+            else:
+                for key, (left, right) in _AGGREGATE_PAIRS.items():
+                    total = direct.get(key)
+                    if total is None:
+                        if first_active is not None or index == size - 1:
+                            issue = DirectionalBatteryIssue("missing_aggregate", key)
+                            break
+                        last_incomplete = index
+                    elif (
+                        not total
+                        and (reported[left] or reported[right])
+                        or not _pairs_reconcile(total, reported[left], reported[right])
+                    ):
+                        issue = DirectionalBatteryIssue("pair_mismatch", key)
+                        break
+            if issue:
+                issue = replace(issue, day=start + timedelta(days=index))
+                if index == size - 1:
+                    return issue
+                history_issue = history_issue or issue
+                continue
+
             for key, (left, right) in _AGGREGATE_PAIRS.items():
                 total = direct.get(key)
-                left_wh, right_wh = reported[left], reported[right]
-                if total is None:
-                    if first_active is not None or index == size - 1:
-                        return None
-                    last_incomplete = index
                 if not total:
-                    if left_wh or right_wh:
-                        return None
                     continue
-                if not _pairs_reconcile(total, left_wh, right_wh):
-                    return None
+                left_wh, right_wh = reported[left], reported[right]
                 direct_totals[key] += total
                 if recorder_pairs is not None:
                     # Sum the source buckets in decimal so reattribution
@@ -1911,17 +2057,17 @@ class DirectionalBatteryEnergy:
                 )
             count += 1
         if not all(math.isfinite(total) for total in totals.values()):
-            return None
+            history_issue = history_issue or DirectionalBatteryIssue("nonfinite_totals")
         for key, (left, right) in _AGGREGATE_PAIRS.items():
             left_wh, right_wh = totals[left], totals[right]
             direct_total = direct_totals[key]
-            if left_wh or right_wh:
-                if not _pairs_reconcile(direct_total, left_wh, right_wh):
-                    return None
-            elif direct_total:
-                # An entirely inactive directional pair requires an entirely
-                # inactive direct aggregate, even if each bucket was within 1 Wh.
-                return None
+            # An inactive pair must also have an inactive direct aggregate.
+            if (not (left_wh or right_wh) and direct_total) or not _pairs_reconcile(
+                direct_total, left_wh, right_wh
+            ):
+                history_issue = history_issue or DirectionalBatteryIssue(
+                    "lifetime_mismatch", key
+                )
         return _DailyBatteryReport(
             size=size,
             count=count,
@@ -1931,7 +2077,10 @@ class DirectionalBatteryEnergy:
             latest_wh={**reported, **direct},
             first_active=first_active,
             last_incomplete=last_incomplete,
-            has_boolean=has_boolean,
+            boolean_issue=boolean_issue if power else None,
+            history_issue=(
+                replace(history_issue, historical=True) if history_issue else None
+            ),
             recorder_pairs_wh=(
                 {key: round(total) for key, total in recorder_pairs.items()}
                 if recorder_pairs is not None
@@ -1948,12 +2097,26 @@ class DirectionalBatteryEnergy:
         previous: _BatteryHistory | None,
         *,
         for_power: bool,
-    ) -> _BatteryHistory | None:
+    ) -> tuple[_BatteryHistory | None, DirectionalBatteryIssue | None]:
+        issue = report.history_issue
         start, zone_name = source
         size = report.size
         totals = report.totals
-        if previous is None and not any(totals.values()):
-            return None
+        # An acknowledged reading proves support even when all positive
+        # historical days subsequently fail reconciliation. It supplies no Wh.
+        checkpoint = self._saved_power_checkpoint
+        if (
+            previous is None
+            and not any(totals.values())
+            and not (
+                for_power
+                and checkpoint is not None
+                and checkpoint.readings is not None
+                and checkpoint.recovery.source == source
+            )
+        ):
+            issue = issue or DirectionalBatteryIssue("no_verified_activity")
+            return None, issue
 
         previous_energy = None if for_power else previous
         required_from = previous.first_covered_bucket if previous is not None else None
@@ -1965,7 +2128,13 @@ class DirectionalBatteryEnergy:
         first_covered_bucket = report.first_active
         if required_from is not None:
             if report.last_incomplete >= required_from:
-                return None
+                issue = issue or DirectionalBatteryIssue(
+                    "lost_coverage",
+                    day=start + timedelta(days=report.last_incomplete),
+                    historical=True,
+                )
+                if not for_power:
+                    return None, issue
             first_active = (
                 size if first_covered_bucket is None else first_covered_bucket
             )
@@ -1982,7 +2151,8 @@ class DirectionalBatteryEnergy:
                     and previous_bucket.previous_days_missing
                 ):
                     # Legacy checkpoints retained sums without bucket coverage.
-                    return None
+                    issue = DirectionalBatteryIssue("unverified_legacy_history")
+                    return None, issue
                 untrusted_power_pairs = frozenset(_AGGREGATE_PAIRS)
             # Keep a downward reattribution out of power recovery until
             # power independently validates the direct counter.
@@ -1995,15 +2165,28 @@ class DirectionalBatteryEnergy:
                 )
             )
 
+        # Earlier verified activity qualifies an idle battery, but partial
+        # lifetime sums must never relax the power outlier threshold.
+        closed_totals = report.closed_totals
+        if for_power and issue:
+            totals = {field: report.latest_wh[field] for field in _FIELDS}
+            closed_totals = dict.fromkeys(_FIELDS, 0.0)
         closed_buckets = report.closed_buckets
         closed_signature = (
             None if for_power else _closed_signature(closed_buckets, size)
         )
         if previous is not None and reported_at == previous.reported_at:
-            if totals != previous.raw_totals or (
-                not for_power and report.closed_totals != previous.closed
-            ):
-                return None
+            if (
+                for_power
+                and (
+                    totals != previous.raw_totals
+                    or tuple(closed_buckets) != previous.closed_buckets
+                )
+            ) or (not for_power and not report.matches_energy(previous)):
+                issue = DirectionalBatteryIssue("same_clock_revision")
+                return None, issue
+            # A redistribution with unchanged closed sums preserves Recorder
+            # totals. Power requires the exact daily prefix for its window.
             first_covered_bucket = previous.first_covered_bucket
             closed_signature = previous.closed_signature
         elif not for_power:
@@ -2053,7 +2236,7 @@ class DirectionalBatteryEnergy:
             zone_name,
             reported_at,
             size,
-            report.closed_totals,
+            closed_totals,
             totals,
             tuple(closed_buckets) if for_power else (),
             untrusted_power_pairs=untrusted_power_pairs,
@@ -2064,4 +2247,4 @@ class DirectionalBatteryEnergy:
         if not for_power:
             assert report.recorder_pairs_wh is not None
             history = _recorder_history(history, previous, report.recorder_pairs_wh)
-        return history
+        return history, issue
