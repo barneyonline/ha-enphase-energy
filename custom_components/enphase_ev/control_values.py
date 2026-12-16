@@ -326,10 +326,14 @@ def requested_control_values(
 
 def _requested_slot(slot: dict[str, Any]) -> dict[str, Any]:
     normalized = normalize_slot_payload(slot)
+    # Enphase can recalculate the UTC reminder and clear the slot source on save.
+    # Exclude these fields only from confirmation, preserving the write payload.
+    normalized.pop("reminderTimeUtc", None)
+    normalized.pop("sourceType", None)
     normalized["scheduleType"] = str(normalized["scheduleType"]).strip().upper()
     if not normalized.get("id"):
         normalized.pop("id", None)
-    for field in ("startTime", "endTime", "reminderTimeUtc"):
+    for field in ("startTime", "endTime"):
         value = normalized.get(field)
         if isinstance(value, str):
             normalized[field] = value[:5]

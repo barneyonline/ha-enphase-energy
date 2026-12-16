@@ -2576,6 +2576,81 @@ async def test_schedule_confirmation_accepts_equivalent_wire_values(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("action", "conflict"),
+    [
+        ("update", {"remindTime": 20}),
+        ("create", {"chargingLevelAmp": 12}),
+        ("replace", {"remindFlag": False}),
+    ],
+)
+async def test_schedule_confirmation_tolerates_scheduler_metadata(
+    coordinator_factory, action, conflict
+):
+    coord = coordinator_factory(serials=["EV1"])
+    sync = coord.schedule_sync
+    sync._sync_enabled = Mock(return_value=True)
+    sync._schedule_post_patch_refresh = Mock()
+    slot = {
+        "id": "123",
+        "scheduleType": "CUSTOM",
+        "startTime": "02:45",
+        "endTime": "08:00",
+        "days": list(range(1, 8)),
+        "chargingLevelAmp": 16,
+        "enabled": True,
+        "remindFlag": True,
+        "remindTime": 10,
+        "reminderTimeUtc": "22:50",
+        "sourceType": "SYSTEM",
+    }
+    sync._slot_cache["EV1"] = {"123": dict(slot, startTime="00:00")}
+    control = "evse_schedule_save"
+    if action == "create":
+        slot.update(
+            id="456",
+            startTime="12:00",
+            endTime="13:00",
+            remindFlag=False,
+            reminderTimeUtc=None,
+        )
+        coord.client.create_schedule = AsyncMock(return_value={"data": {"id": "456"}})
+        assert await sync.async_upsert_slot("EV1", dict(slot, id="draft"))
+        sent = coord.client.create_schedule.await_args.args[1]
+        feedback = dict(slot, sourceType=None)
+    elif action == "update":
+        coord.client.patch_schedule = AsyncMock(return_value={})
+        assert await sync.async_upsert_slot("EV1", slot)
+        sent = coord.client.patch_schedule.await_args.args[2]
+        feedback = dict(slot, reminderTimeUtc="01:35")
+    else:
+        control = "evse_schedule_replace"
+        sync._meta_cache["EV1"] = "timestamp"
+        coord.client.patch_schedules = AsyncMock(return_value={})
+        assert await sync.async_replace_slots("EV1", [slot])
+        sent = coord.client.patch_schedules.await_args.kwargs["slots"][0]
+        feedback = dict(slot, reminderTimeUtc="01:35", sourceType=None)
+    assert sent["sourceType"] == "SYSTEM"
+    assert sent["reminderTimeUtc"] == slot["reminderTimeUtc"]
+
+    update = coord.control_updates.updates[(control, "EV1")]
+    coord.client.get_schedules = AsyncMock(
+        return_value={"slots": [{**feedback, **conflict}]}
+    )
+    sync._apply_sync_serial_result("EV1", *await sync._async_fetch_serial_sync("EV1"))
+    assert update.status == "pending"
+    with pytest.raises(ServiceValidationError) as caught:
+        await sync.async_upsert_slot("EV1", slot)
+    assert caught.value.translation_key == "control_change_pending"
+
+    coord.client.get_schedules.return_value = {"slots": [feedback]}
+    sync._apply_sync_serial_result("EV1", *await sync._async_fetch_serial_sync("EV1"))
+    assert update.status == "confirmed"
+    assert sync.get_slot("EV1", slot["id"]) == feedback
+    coord.control_updates.require_write_idle("evse_schedule", "EV1")
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("action", ["reserve", "savings"])
 async def test_profile_follow_up_uses_confirmed_companions_after_timeout(
     coordinator_factory, action
