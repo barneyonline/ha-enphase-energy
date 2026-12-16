@@ -352,6 +352,19 @@ def _observed_slot(slot: object) -> object:
     return {key: value for key, value in normalized.items() if key in slot}
 
 
+def _slot_matches(expected: object, actual: object) -> bool:
+    """Compare slot settings without changing the request shown in Update Status."""
+    if not isinstance(expected, dict):
+        return False
+    # Enphase can recalculate the UTC reminder and clear the source on save.
+    settings = {
+        key: value
+        for key, value in expected.items()
+        if key not in {"reminderTimeUtc", "sourceType"}
+    }
+    return bool(settings) and _subset(settings, actual)
+
+
 def _collection_matches(expected: list[Any], actual: list[Any]) -> bool:
     remaining = list(actual)
     for item in expected:
@@ -359,7 +372,7 @@ def _collection_matches(expected: list[Any], actual: list[Any]) -> bool:
             (
                 index
                 for index, candidate in enumerate(remaining)
-                if _subset(item, candidate)
+                if _slot_matches(item, candidate)
             ),
             None,
         )
@@ -409,7 +422,8 @@ def matches_requested(
         return isinstance(slots, dict) and requested["deleted_slot"] not in slots
     if "slot" in requested:
         return isinstance(slots, dict) and any(
-            _subset(requested["slot"], _observed_slot(slot)) for slot in slots.values()
+            _slot_matches(requested["slot"], _observed_slot(slot))
+            for slot in slots.values()
         )
     if "slots" in requested:
         expected = requested["slots"]

@@ -1209,6 +1209,13 @@ transport failure as a successful action. Lifecycle checks prevent writes that
 finish after shutdown from publishing stale state or restarting refresh timers.
 All schedule mutations use the same authentication-failure handling.
 
+For slot saves and collection replacements, Enphase can recalculate
+`reminderTimeUtc` and clear `sourceType`. The integration preserves both fields
+in writes, cached readbacks and Update Status details but excludes them from
+the comparison used for confirmation. Requested
+reminder settings (`remindFlag` and `remindTime`) still have to match, along
+with the slot ID, schedule type, times, days, current and enabled state.
+
 Schedule startup and shutdown serialize on a lifecycle lock. Legacy helper
 cleanup awaits each storage-collection deletion, which also awaits its entity
 listeners. It must not drain all Home Assistant tasks while holding that lock:
