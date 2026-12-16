@@ -1211,7 +1211,8 @@ All schedule mutations use the same authentication-failure handling.
 
 For slot saves and collection replacements, Enphase can recalculate
 `reminderTimeUtc` and clear `sourceType`. The integration preserves both fields
-in writes and cached readbacks but excludes them from confirmation. Requested
+in writes, cached readbacks and Update Status details but excludes them from
+the comparison used for confirmation. Requested
 reminder settings (`remindFlag` and `remindTime`) still have to match, along
 with the slot ID, schedule type, times, days, current and enabled state.
 
