@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+### 🐛 Bug fixes
+
+- Confirm IQ EV Charger schedule saves when Enphase recalculates the reminder time or clears the schedule source. This lets you make another edit without waiting ten minutes when the saved settings match. (#1080)
+
 ## v5.8.2 - 2026-12-15
 
 ### 🐛 Bug fixes
