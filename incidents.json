@@ -1,6 +1,6 @@
 {
-  "current_status": "Fully Operational",
-  "generated_at": "2026-12-16T07:52:11.623182Z",
+  "current_status": "Down",
+  "generated_at": "2026-12-16T18:39:12.629028Z",
   "incidents": [
     {
       "active": false,
@@ -14,6 +14,27 @@
       "last_seen_at": "2026-12-14T23:07:45.648919Z",
       "started_at": "2026-12-14T23:07:45.648919Z",
       "status": "Degraded"
+    },
+    {
+      "active": true,
+      "duration_minutes": 0,
+      "ended_at": null,
+      "failed_checks": [
+        "battery_config",
+        "battery_runtime",
+        "discovery",
+        "evse_control",
+        "evse_management",
+        "evse_runtime",
+        "evse_scheduler",
+        "microinverters",
+        "session_history",
+        "system_dashboard",
+        "system_dashboard_details"
+      ],
+      "last_seen_at": "2026-12-16T18:39:12.629028Z",
+      "started_at": "2026-12-16T18:39:12.629028Z",
+      "status": "Down"
     }
   ],
   "retention_days": 30
