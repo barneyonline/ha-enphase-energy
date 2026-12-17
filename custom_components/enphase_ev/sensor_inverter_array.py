@@ -2,23 +2,21 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import datetime
 import hashlib
 import math
-import time
-from typing import Any, cast
+from typing import Any
 
 from homeassistant.components.sensor import SensorDeviceClass, SensorStateClass
 from homeassistant.const import UnitOfEnergy, UnitOfPower
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
-from homeassistant.util import dt as dt_util
 
 from .entity import callback
 from .coordinator import EnphaseCoordinator
 from .runtime_data import EnphaseConfigEntry
 from .sensor_base import EnphaseSiteSensorEntity
 from .serial_discovery import active_inverter_serials_for_cleanup
-from .sensor_snapshot_helpers import parse_gateway_timestamp
+from .runtime_helpers import inventory_type_available
 
 
 def array_members(coord: EnphaseCoordinator) -> dict[str, tuple[str, ...]]:
@@ -69,63 +67,38 @@ class EnphaseInverterArraySensor(EnphaseSiteSensorEntity):
     def _freshness_deadline(self) -> datetime | None:
         if not self._power:
             return None
-        now = cast(datetime, dt_util.utcnow())
-        members = self._members()
-        freshness = self._coord._inverter_parameter_success_mono
-        stamps: list[float] = []
-        sample_times: list[datetime] = []
-        mono = time.monotonic()
-        for serial in members:
-            stamp = freshness.get(serial, {}).get("power")
-            if (
-                type(stamp) not in (int, float)
-                or not math.isfinite(stamp)
-                or stamp > mono
-            ):
-                return now
-            stamps.append(float(stamp))
-            telemetry = (self._coord.inverter_data(serial) or {}).get("telemetry")
-            sampled_at = (
-                telemetry.get("sampled_at") if isinstance(telemetry, dict) else None
-            )
-            if isinstance(sampled_at, dict) and "power" in sampled_at:
-                sampled = parse_gateway_timestamp(sampled_at["power"])
-                if sampled is None or sampled > now:
-                    return now
-                sample_times.append(sampled)
-        if not stamps:
-            return now
-        policy = self._coord._endpoint_family_policy("inverter_parameter_telemetry")
-        stale_after = getattr(policy, "stale_after_s", None) or 1800
-        remaining = min(stamp + stale_after - mono for stamp in stamps)
-        deadline = now + timedelta(seconds=remaining)
-        # A successful request can still return an old cloud measurement.
-        return min(
-            [deadline]
-            + [sample + timedelta(seconds=stale_after) for sample in sample_times]
-        )
+        reading = self._coord.inverter_power(self._members())
+        return reading.deadline if reading else None
 
     @property
     def available(self) -> bool:
+        if self._power:
+            return bool(
+                inventory_type_available(self._coord, "microinverter")
+                and (
+                    self._coord.last_update_success
+                    or self._coord.last_success_utc is not None
+                )
+                and self._coord.inverter_power(self._members()) is not None
+            )
         return bool(super().available and self.native_value is not None)
 
     @property
     def native_value(self) -> float | None:
         members = self._members()
+        if self._power:
+            reading = self._coord.inverter_power(members)
+            return (
+                round(reading.watts, 3)
+                if reading and reading.watts is not None
+                else None
+            )
         if not members:
-            return None
-        deadline = self._freshness_deadline()
-        if deadline is not None and dt_util.utcnow() >= deadline:
             return None
         values: list[float] = []
         for serial in members:
             snapshot = self._coord.inverter_data(serial) or {}
-            telemetry = snapshot.get("telemetry")
-            raw = (
-                (telemetry.get("power") if isinstance(telemetry, dict) else None)
-                if self._power
-                else snapshot.get("lifetime_production_wh")
-            )
+            raw = snapshot.get("lifetime_production_wh")
             if isinstance(raw, bool) or not isinstance(raw, (int, float, str)):
                 return None
             try:
@@ -135,7 +108,7 @@ class EnphaseInverterArraySensor(EnphaseSiteSensorEntity):
             if not math.isfinite(value) or value < 0:
                 return None
             values.append(value)
-        return round(math.fsum(values) / (1 if self._power else 1000), 3)
+        return round(math.fsum(values) / 1000, 3)
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:

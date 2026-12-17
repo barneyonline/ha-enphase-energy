@@ -1330,28 +1330,48 @@
       "site_service_status": {
         "name": "Palvelun tila",
         "state": {
+          "degraded": "Heikentynyt",
           "ok": "Kunnossa",
-          "unknown": "Tuntematon",
-          "degraded": "Heikentynyt"
+          "outage": "Katkos",
+          "recovering": "Palautumassa",
+          "unknown": "Tuntematon"
         },
         "state_attributes": {
-          "degraded_services": {
-            "name": "Heikentyneet palvelut"
-          },
           "degraded_endpoint_families": {
             "name": "Heikentyneet päätepisteryhmät"
-          },
-          "degraded_service_count": {
-            "name": "Heikentyneiden palvelujen määrä"
           },
           "degraded_endpoint_family_count": {
             "name": "Heikentyneiden päätepisteryhmien määrä"
           },
-          "metrics_available": {
-            "name": "Mittarit saatavilla"
+          "degraded_service_count": {
+            "name": "Heikentyneiden palvelujen määrä"
+          },
+          "degraded_services": {
+            "name": "Heikentyneet palvelut"
           },
           "endpoint_failure_details": {
             "name": "Päätepistevirheiden tiedot"
+          },
+          "live_power_source": {
+            "name": "Hetkellisen tehon lähde"
+          },
+          "metrics_available": {
+            "name": "Mittarit saatavilla"
+          },
+          "next_retry_utc": {
+            "name": "Seuraava yritys"
+          },
+          "outage_started_utc": {
+            "name": "Katkoksen alku"
+          },
+          "retry_schedule": {
+            "name": "Uusintayritysten aikataulu"
+          },
+          "stale_sources": {
+            "name": "Vanhentuneet lukemat"
+          },
+          "suppressed_services": {
+            "name": "Keskeytetyt palvelut"
           }
         }
       },
@@ -2997,6 +3017,10 @@
     }
   },
   "issues": {
+    "cloud_outage": {
+      "title": "Enphase-pilvipalvelun häiriö",
+      "description": "Osa kohteen {site_id} palveluista ei ole käytettävissä. Yhteyttä yritetään automaattisesti uudelleen."
+    },
     "reauth_required": {
       "title": "Enphase Energy tarvitsee uudelleentodennuksen",
       "description": "Kohde {site_id} vaatii päivitetyt istunnon otsikot. Ole hyvä ja todenna uudelleen."

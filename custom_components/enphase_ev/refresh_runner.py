@@ -174,7 +174,12 @@ class RefreshRunner:
         self._raise_if_retired()
         try:
             with enlighten_optional_read_scope():
-                await callback_factory()
+                if endpoint_family in {"system_events", "system_event_history"}:
+                    # Bound the pair of dashboard calls as a single optional read.
+                    async with asyncio.timeout(8):
+                        await callback_factory()
+                else:
+                    await callback_factory()
         except Exception as err:
             self._raise_if_retired()
             if isinstance(err, EnphaseLoginWallUnauthorized):

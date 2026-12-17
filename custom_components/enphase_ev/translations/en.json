@@ -1333,28 +1333,48 @@
       "site_service_status": {
         "name": "Service Status",
         "state": {
+          "degraded": "Degraded",
           "ok": "OK",
-          "unknown": "Unknown",
-          "degraded": "Degraded"
+          "outage": "Outage",
+          "recovering": "Recovering",
+          "unknown": "Unknown"
         },
         "state_attributes": {
-          "degraded_services": {
-            "name": "Degraded Services"
-          },
           "degraded_endpoint_families": {
             "name": "Degraded Endpoint Families"
-          },
-          "degraded_service_count": {
-            "name": "Degraded Service Count"
           },
           "degraded_endpoint_family_count": {
             "name": "Degraded Endpoint Family Count"
           },
-          "metrics_available": {
-            "name": "Metrics Available"
+          "degraded_service_count": {
+            "name": "Degraded Service Count"
+          },
+          "degraded_services": {
+            "name": "Degraded Services"
           },
           "endpoint_failure_details": {
             "name": "Endpoint Failure Details"
+          },
+          "live_power_source": {
+            "name": "Live power source"
+          },
+          "metrics_available": {
+            "name": "Metrics Available"
+          },
+          "next_retry_utc": {
+            "name": "Next retry"
+          },
+          "outage_started_utc": {
+            "name": "Outage started"
+          },
+          "retry_schedule": {
+            "name": "Retry schedule"
+          },
+          "stale_sources": {
+            "name": "Stale readings"
+          },
+          "suppressed_services": {
+            "name": "Suppressed services"
           }
         }
       },
@@ -2997,6 +3017,10 @@
     }
   },
   "issues": {
+    "cloud_outage": {
+      "title": "Enphase cloud disruption",
+      "description": "Some services are unavailable for site {site_id}. Automatic retries are in progress."
+    },
     "reauth_required": {
       "title": "Enphase Energy needs reauthentication",
       "description": "Site {site_id} requires updated session headers. Please reauthenticate."

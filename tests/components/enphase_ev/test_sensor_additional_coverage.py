@@ -395,6 +395,7 @@ async def test_inverter_power_entity_is_added_after_delayed_telemetry(
         "_inverter_data",
         {"INV-A": {"serial_number": "INV-A", "telemetry": {"power": 234.5}}},
     )
+    coord._inverter_parameter_success_mono = {"INV-A": {"power": time.monotonic()}}
     coord.inventory_runtime._refresh_cached_topology()  # noqa: SLF001
 
     power_entity = next(
@@ -1571,6 +1572,8 @@ def test_inverter_telemetry_sensor(coordinator_factory) -> None:
     )
 
     coord = coordinator_factory()
+    sample = datetime.now(timezone.utc).isoformat()
+    coord._inverter_parameter_success_mono = {"INV-A": {"power": time.monotonic()}}
     coord._inverter_data = {  # noqa: SLF001
         "INV-A": {
             "telemetry": {
@@ -1578,7 +1581,7 @@ def test_inverter_telemetry_sensor(coordinator_factory) -> None:
                 "ac_voltage": 230.1,
                 "ac_frequency": 49.99,
                 "temperature": 42,
-                "sampled_at": {"power": "2026-07-11T01:00:00Z"},
+                "sampled_at": {"power": sample},
                 "parameter_ids": {"power": "power"},
             },
             "fw1": "v1",
@@ -1599,7 +1602,7 @@ def test_inverter_telemetry_sensor(coordinator_factory) -> None:
         "ac_voltage_v": 230.1,
         "ac_frequency_hz": 49.99,
         "temperature_c": 42,
-        "sampled_at": {"power": "2026-07-11T01:00:00Z"},
+        "sampled_at": {"power": sample},
         "parameter_ids": {"power": "power"},
         "firmware_primary": "v1",
         "firmware_secondary": "v2",

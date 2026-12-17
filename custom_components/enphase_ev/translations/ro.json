@@ -1330,28 +1330,48 @@
       "site_service_status": {
         "name": "Starea serviciului",
         "state": {
+          "degraded": "Degradat",
           "ok": "Funcțional",
-          "unknown": "Necunoscut",
-          "degraded": "Degradat"
+          "outage": "Întrerupere",
+          "recovering": "Restabilire",
+          "unknown": "Necunoscut"
         },
         "state_attributes": {
-          "degraded_services": {
-            "name": "Servicii degradate"
-          },
           "degraded_endpoint_families": {
             "name": "Familii de endpointuri degradate"
-          },
-          "degraded_service_count": {
-            "name": "Număr servicii degradate"
           },
           "degraded_endpoint_family_count": {
             "name": "Număr familii de endpointuri degradate"
           },
-          "metrics_available": {
-            "name": "Metrici disponibile"
+          "degraded_service_count": {
+            "name": "Număr servicii degradate"
+          },
+          "degraded_services": {
+            "name": "Servicii degradate"
           },
           "endpoint_failure_details": {
             "name": "Detalii despre erorile punctelor finale"
+          },
+          "live_power_source": {
+            "name": "Sursa puterii în timp real"
+          },
+          "metrics_available": {
+            "name": "Metrici disponibile"
+          },
+          "next_retry_utc": {
+            "name": "Următoarea încercare"
+          },
+          "outage_started_utc": {
+            "name": "Începutul întreruperii"
+          },
+          "retry_schedule": {
+            "name": "Programul reîncercărilor"
+          },
+          "stale_sources": {
+            "name": "Citiri învechite"
+          },
+          "suppressed_services": {
+            "name": "Servicii suspendate"
           }
         }
       },
@@ -2997,6 +3017,10 @@
     }
   },
   "issues": {
+    "cloud_outage": {
+      "title": "Întrerupere în cloudul Enphase",
+      "description": "Unele servicii pentru locația {site_id} sunt indisponibile. Încercările continuă automat."
+    },
     "reauth_required": {
       "title": "Enphase Energy necesită reautentificare",
       "description": "Locația {site_id} necesită antete de sesiune actualizate. Vă rugăm să vă reautentificați."

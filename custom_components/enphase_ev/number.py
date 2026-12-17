@@ -357,6 +357,7 @@ class BatteryReserveNumber(CoordinatorEntity, NumberEntity):  # type: ignore[mis
         return (
             _type_available(self._coord, "encharge")
             and not _battery_write_access_explicitly_denied(self._coord)
+            and not self._coord.battery_settings_read_failed
             and self._coord.battery_reserve_editable
         )
 
@@ -667,6 +668,7 @@ class BatteryShutdownLevelNumber(CoordinatorEntity, NumberEntity):  # type: igno
         return (
             _type_available(self._coord, "encharge")
             and not _battery_write_access_explicitly_denied(self._coord)
+            and not self._coord.battery_settings_read_failed
             and self._coord.battery_shutdown_level_available
         )
 

@@ -1634,6 +1634,12 @@ async def test_schedule_toggle_and_time_updates_validate_and_allow_overnight(
     coord._battery_charge_begin_time = 120  # noqa: SLF001
     coord._battery_charge_end_time = 300  # noqa: SLF001
     coord.client.set_battery_settings = AsyncMock(return_value={"message": "success"})
+    coord.client.battery_settings_details = AsyncMock(
+        side_effect=[
+            {"data": {"chargeFromGrid": True, "chargeFromGridScheduleEnabled": enabled}}
+            for enabled in (True, False)
+        ]
+    )
     coord.async_request_refresh = AsyncMock()
     coord.kick_fast = MagicMock()
 
@@ -2108,7 +2114,8 @@ async def test_refresh_battery_settings_handles_non_dict_payload(
     coord = coordinator_factory()
     coord.client.battery_settings_details = AsyncMock(return_value=["unexpected"])
     await coord.battery_runtime.async_refresh_battery_settings(force=True)
-    assert coord._battery_settings_payload == {"value": ["unexpected"]}  # noqa: SLF001
+    assert coord._battery_settings_payload is None  # noqa: SLF001
+    assert coord.battery_settings_read_failed
 
 
 @pytest.mark.asyncio
@@ -6143,3 +6150,93 @@ async def test_battery_runtime_storm_evse_forbidden_owner_branch_coverage(
         match="not permitted for this account",
     ):
         await runtime.async_set_storm_evse_enabled(True)
+
+
+@pytest.mark.asyncio
+async def test_failed_battery_reads_block_writes_until_recovery(coordinator_factory):
+    coord = coordinator_factory()
+    runtime = coord.battery_runtime
+    settings = {
+        "data": {
+            "profile": "self-consumption",
+            "batteryBackupPercentage": 22,
+            "systemTask": False,
+        }
+    }
+    denied = aiohttp.ClientResponseError(MagicMock(), (), status=403)
+    coord.client.battery_settings_details = AsyncMock(
+        side_effect=[
+            settings,
+            denied,
+            {"success": False, "message": "offline"},
+            {"message": "offline"},
+            {"data": {}},
+            {"data": None},
+            {"error": "offline"},
+            None,
+            settings,
+        ]
+    )
+    coord.client.battery_schedules = AsyncMock(
+        side_effect=[
+            denied,
+            {"error": "offline"},
+            {},
+            {"cfg": {"details": [None]}, "dtg": {"count": 0}},
+            {"cfg": {"details": []}},
+        ]
+    )
+    coord.client.delete_battery_schedule = AsyncMock()
+    coord.client.set_battery_settings = AsyncMock()
+    assert await runtime.async_refresh_battery_settings(force=True)
+    for _ in range(7):
+        assert not await runtime.async_refresh_battery_settings(force=True)
+        assert coord.battery_settings_read_failed
+        assert "battery_settings" in coord.collect_site_metrics()["degraded_services"]
+    assert coord.battery_selected_profile == "self-consumption"
+    with pytest.raises(ServiceValidationError, match="Battery reserve"):
+        await runtime.async_set_battery_reserve(25)
+    with pytest.raises(ServiceValidationError, match="Battery profile"):
+        runtime.assert_battery_profile_write_allowed()
+    with pytest.raises(ServiceValidationError, match="Battery settings"):
+        await runtime.async_apply_battery_settings({"veryLowSoc": 10})
+    with pytest.raises(ServiceValidationError, match="Battery settings"):
+        await runtime.async_delete_battery_schedule("1")
+    coord.client.set_battery_settings.assert_not_awaited()
+    assert await runtime.async_refresh_battery_settings(force=True)
+    assert not coord.battery_settings_read_failed
+    for _ in range(4):
+        await runtime.async_refresh_battery_schedules(force=True)
+        assert coord.battery_schedule_read_failed
+        assert "battery_schedules" in coord.collect_site_metrics()["degraded_services"]
+    runtime.assert_battery_profile_write_allowed()
+    with pytest.raises(ServiceValidationError, match="Battery settings"):
+        await runtime.async_delete_battery_schedule("1")
+    coord.client.delete_battery_schedule.assert_not_awaited()
+    await runtime.async_refresh_battery_schedules(force=True)
+    assert not coord.battery_schedule_read_failed
+
+
+async def test_invalid_initial_readbacks_block_controls(coordinator_factory):
+    coord = coordinator_factory()
+    coord.client.battery_settings_details = AsyncMock(return_value={"data": None})
+    coord.client.battery_schedules = AsyncMock(return_value={})
+    assert not await coord.battery_runtime.async_refresh_battery_settings(force=True)
+    await coord.battery_runtime.async_refresh_battery_schedules(force=True)
+    assert coord.battery_runtime.settings_read_failed
+    assert coord.battery_runtime.schedules_read_failed
+
+
+@pytest.mark.asyncio
+async def test_late_settings_response_cannot_clear_newer_failure(coordinator_factory):
+    coord = coordinator_factory()
+    runtime = coord.battery_runtime
+
+    async def delayed_settings():
+        coord.client.battery_settings_details = AsyncMock(side_effect=TimeoutError())
+        assert not await runtime.async_refresh_battery_settings(force=True)
+        return {"data": {"systemTask": False}}
+
+    coord.client.battery_settings_details = delayed_settings
+    assert not await runtime.async_refresh_battery_settings(force=True)
+    assert coord.battery_settings_read_failed

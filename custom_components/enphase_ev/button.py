@@ -377,6 +377,7 @@ class BatteryScheduleSaveButton(_BatteryScheduleButton):
         return (
             super().available
             and self._editor is not None
+            and not self._coord.battery_schedule_read_failed
             and _retain_battery_schedule_editor_buttons(self._coord)
             and bool(getattr(self._coord, "battery_write_access_confirmed", False))
             and (
@@ -446,6 +447,7 @@ class BatteryScheduleDeleteButton(_BatteryScheduleButton):
     def available(self) -> bool:
         return super().available and bool(
             self._editor
+            and not self._coord.battery_schedule_read_failed
             and _retain_battery_schedule_editor_buttons(self._coord)
             and bool(getattr(self._coord, "battery_write_access_confirmed", False))
             and not self._editor.is_creating

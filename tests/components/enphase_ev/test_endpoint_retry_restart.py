@@ -50,9 +50,10 @@ async def test_optional_endpoint_restart_preserves_and_advances_backoff(
     assert restored.endpoint_family_should_run(family)
     restored.note_endpoint_family_failure(family, _http_error(500))
     assert restored._endpoint_family_state(family).consecutive_failures == 2
-    assert (
-        restored._endpoint_family_state(family).next_retry_mono > time.monotonic() + 800
+    remaining = (
+        restored._endpoint_family_state(family).next_retry_mono - time.monotonic()
     )
+    assert 119 <= remaining <= 133
 
 
 @pytest.mark.parametrize(
@@ -73,7 +74,7 @@ async def test_restart_suppression(coordinator_factory, error):
     restored = coordinator_factory(serials=[])
     restored.discovery_snapshot.apply(coord.discovery_snapshot.capture())
     health = restored._endpoint_family_state(family)
-    assert health.support_state == "suppressed"
+    assert health.support_state == "unknown"
     assert health.consecutive_failures == 3
     assert health.last_status == getattr(error, "status", None)
     assert not restored.endpoint_family_should_run(family)

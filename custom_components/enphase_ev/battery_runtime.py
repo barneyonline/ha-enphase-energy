@@ -67,6 +67,7 @@ from .api_client.common import (
     evse_write_readback_scope,
     runtime_read_scope,
 )
+from .control_values import schedule_details
 from .control_updates import (
     ControlUpdate,
     control_readback,
@@ -138,6 +139,38 @@ _LOGGER = logging.getLogger(__name__)
 _PROFILE_RECOVERY_RESERVE_RESTORE_DELAY_S = 75.0
 _SYSTEM_PROFILE_MQTT_SETUP_TIMEOUT_S = 4.0
 _SYSTEM_PROFILE_FIRST_READ_TIMEOUT_S = 30.0
+_BATTERY_SETTINGS_FIELDS = frozenset(
+    {
+        "profile",
+        "batteryBackupPercentage",
+        "previousBatteryBackupPercentage",
+        "batteryBackupPercentageMax",
+        "batteryBackupPercentageMin",
+        "systemTask",
+        "batteryGridMode",
+        "chargeBeginTime",
+        "chargeEndTime",
+        "chargeFromGrid",
+        "chargeFromGridScheduleEnabled",
+        "devices",
+        "cfgControl",
+        "dtgControl",
+        "rbdControl",
+        "powerMatchControl",
+        "powerMatchEnabled",
+        "requestedConfig",
+        "requestedConfigMqtt",
+        "envoySupportsVls",
+        "hideChargeFromGrid",
+        "isBatteryChangePending",
+        "operationModeSubType",
+        "stormGuardState",
+        "veryLowSoc",
+        "veryLowSocMax",
+        "veryLowSocMin",
+        "acceptedItcDisclaimer",
+    }
+)
 _INCOMPLETE_BATTERY_PROFILES = {None, "unknown", "unavailable", "n/a"}
 _LIVE_BATTERY_MODE_PROFILE_ALIASES = {
     "self-consumption": "self-consumption",
@@ -298,6 +331,9 @@ class BatteryRuntime:
         self.reserve_companion_profile_at_submission: str | None = None
         self._settings_read_sequence = 0
         self._latest_settings_profile_response = 0
+        # Some denied reads (e.g. HTTP 403) do not trigger endpoint cooldown.
+        self.settings_read_failed = False
+        self.schedules_read_failed = False
         self._settings_refresh_lock = asyncio.Lock()
         self._schedules_refresh_lock = asyncio.Lock()
         self._site_settings_read_sequence = count(1)
@@ -2494,7 +2530,10 @@ class BatteryRuntime:
         *,
         unavailable_key: str = "battery_updates_unavailable",
     ) -> None:
-        if self.coordinator.battery_system_task is True:
+        if (
+            self.coordinator.battery_settings_read_failed
+            or self.coordinator.battery_system_task is True
+        ):
             self._raise_validation(
                 unavailable_key,
                 message=unavailable_message,
@@ -2992,14 +3031,14 @@ class BatteryRuntime:
             schedule_enabled=schedule_enabled,
         )
         await self._async_validate_cfg_schedule_commit()
-        self.assert_ai_managed_settings_writable()
+        self._assert_schedule_writable_for_profile("cfg")
         try:
             await coord.client.set_battery_settings(payload, schedule_type="cfg")
         except aiohttp.ClientResponseError as err:
             if err.status != HTTPStatus.FORBIDDEN:
                 self.raise_schedule_update_validation_error(err)
                 raise
-            self.assert_ai_managed_settings_writable()
+            self._assert_schedule_writable_for_profile("cfg")
             try:
                 await coord.client.set_battery_settings_compat(
                     payload,
@@ -3538,7 +3577,7 @@ class BatteryRuntime:
         if payload is None:
             return
 
-        self.assert_ai_managed_settings_writable()
+        self._assert_schedule_writable_for_profile(normalized_schedule_type)
         try:
             await coord.client.set_battery_settings(
                 payload,
@@ -3548,7 +3587,7 @@ class BatteryRuntime:
             if err.status != HTTPStatus.FORBIDDEN:
                 self.raise_schedule_update_validation_error(err)
                 raise
-            self.assert_ai_managed_settings_writable()
+            self._assert_schedule_writable_for_profile(normalized_schedule_type)
             await coord.client.set_battery_settings_compat(
                 payload,
                 schedule_type=normalized_schedule_type,
@@ -4296,14 +4335,36 @@ class BatteryRuntime:
         self.coordinator.kick_fast(FAST_TOGGLE_POLL_HOLD_S)
 
     def assert_ai_managed_settings_writable(self) -> None:
-        if self.ai_optimisation_blocks_writes:
+        if (
+            self.coordinator.battery_settings_read_failed
+            or self.ai_optimisation_blocks_writes
+        ):
             raise ServiceValidationError(
                 "Battery settings updates are unavailable.",
                 translation_domain=DOMAIN,
                 translation_key="battery_settings_updates_unavailable",
             )
 
+    def _assert_schedule_readback(self) -> None:
+        if self.coordinator.battery_schedule_read_failed:
+            self._raise_validation(
+                "battery_settings_updates_unavailable",
+                message="Battery settings updates are unavailable.",
+            )
+
+    def _assert_schedule_feature_writable(self, label: str | None = None) -> None:
+        self._assert_schedule_readback()
+        self._assert_battery_settings_feature_writable(
+            f"{label or 'Charge from grid'} schedule is unavailable.",
+            unavailable_key=(
+                "schedule_unavailable"
+                if label
+                else "charge_from_grid_schedule_unavailable"
+            ),
+        )
+
     def _assert_schedule_writable_for_profile(self, schedule_type: str) -> None:
+        self._assert_schedule_readback()
         if schedule_type in {"cfg", "dtg", "rbd"}:
             self.assert_ai_managed_settings_writable()
 
@@ -5518,6 +5579,12 @@ class BatteryRuntime:
             state._battery_site_status_severity = _as_text(site_status.get("severity"))
 
     @staticmethod
+    def _readback_error(payload: object) -> bool:
+        return isinstance(payload, dict) and (
+            bool(payload.get("error")) or payload.get("success") is False
+        )
+
+    @staticmethod
     def battery_settings_data(payload: object) -> dict[str, object] | None:
         if not isinstance(payload, dict):
             return None
@@ -6276,6 +6343,16 @@ class BatteryRuntime:
         self._settings_reads_in_flight += 1
         try:
             payload = await fetcher()
+            data = payload.get("data", payload) if isinstance(payload, dict) else None
+            if (
+                self._readback_error(payload)
+                or self._readback_error(data)
+                or not isinstance(data, dict)
+                or not any(
+                    data.get(field) is not None for field in _BATTERY_SETTINGS_FIELDS
+                )
+            ):
+                raise ValueError("Invalid battery settings readback")
         except Exception as err:  # noqa: BLE001
             if (
                 not coord.runtime_active
@@ -6287,6 +6364,10 @@ class BatteryRuntime:
                 and ev_generation % 2 == 0
             ):
                 self.ev_preferences.value = None
+            self.settings_read_failed = True
+            # An older in-flight GET cannot clear a newer failed read.
+            self._latest_settings_profile_response = request_sequence
+            state._battery_settings_cache_until = None
             self.health.note_endpoint_family_failure(family, err)
             return False
         finally:
@@ -6304,14 +6385,14 @@ class BatteryRuntime:
             request_sequence > self._latest_settings_profile_response
         )
         if not settings_read_is_latest:
-            return not self.ai_reserve_schedule_locked()
+            return (
+                not self.settings_read_failed and not self.ai_reserve_schedule_locked()
+            )
         if ev_generation == self.ev_preferences.generation and ev_generation % 2 == 0:
             self.ev_preferences.observe(payload)
-        redacted_payload = coord.redact_battery_payload(payload)
-        if isinstance(redacted_payload, dict):
-            state._battery_settings_payload = redacted_payload
-        else:
-            state._battery_settings_payload = {"value": redacted_payload}
+        state._battery_settings_payload = cast(
+            dict[str, object], coord.redact_battery_payload(payload)
+        )
         self._latest_settings_profile_response = request_sequence
         self._reserve_settings_read_mono = (
             now
@@ -6329,6 +6410,7 @@ class BatteryRuntime:
         success_ttl = self._battery_control_refresh_success_ttl_seconds(
             BATTERY_SETTINGS_CACHE_TTL
         )
+        self.settings_read_failed = False
         state._battery_settings_cache_until = now + success_ttl
         self.health.note_endpoint_family_success(family, success_ttl_s=success_ttl)
         return True
@@ -6352,11 +6434,25 @@ class BatteryRuntime:
             with runtime_read_scope(lambda: coord.runtime_active):
                 payload = await fetcher()
         except Exception as err:  # noqa: BLE001
+            self.schedules_read_failed = True
             self.health.note_endpoint_family_failure(family, err)
             return
-        if not isinstance(payload, dict):
+        families = [
+            payload[key]
+            for key in ("cfg", "dtg", "rbd")
+            if isinstance(payload, dict) and key in payload
+        ]
+        if (
+            not families
+            or self._readback_error(payload)
+            or any(
+                not isinstance(family, dict) or schedule_details(family) is None
+                for family in families
+            )
+        ):
+            self.schedules_read_failed = True
             self.health.note_endpoint_family_failure(
-                family, ValueError("Battery schedules payload was not a dictionary")
+                family, ValueError("Invalid battery schedules readback")
             )
             return
         redacted = coord.redact_battery_payload(payload)
@@ -6365,6 +6461,7 @@ class BatteryRuntime:
         else:
             state._battery_schedules_payload = {"value": redacted}
         self.parse_battery_schedules_payload(payload)
+        self.schedules_read_failed = False
         self.health.note_endpoint_family_success(
             family,
             success_ttl_s=self._battery_control_refresh_success_ttl_seconds(
@@ -6911,7 +7008,7 @@ class BatteryRuntime:
 
     def settings_allow_idle_profile(self, started: float) -> bool:
         """Check whether Settings supplied a newer conflicting task flag."""
-        return (
+        return not self.settings_read_failed and (
             started >= self._settings_system_task_started
             or self._settings_system_task is False
         )
@@ -7376,10 +7473,7 @@ class BatteryRuntime:
     @tracked_control("cfg_schedule", arguments=("enabled",), group="battery_settings")
     async def async_set_charge_from_grid_schedule_enabled(self, enabled: bool) -> None:
         coord = self.coordinator
-        self._assert_battery_settings_feature_writable(
-            "Charge from grid schedule is unavailable.",
-            unavailable_key="charge_from_grid_schedule_unavailable",
-        )
+        self._assert_schedule_feature_writable()
         if (
             self.ai_optimisation_blocks_writes
             or not coord.charge_from_grid_force_schedule_supported
@@ -7465,10 +7559,7 @@ class BatteryRuntime:
     ) -> None:
         coord = self.coordinator
         state = self.battery_state
-        self._assert_battery_settings_feature_writable(
-            "Charge from grid schedule is unavailable.",
-            unavailable_key="charge_from_grid_schedule_unavailable",
-        )
+        self._assert_schedule_feature_writable()
         self.assert_ai_managed_settings_writable()
         if not coord.charge_from_grid_schedule_supported:
             self._raise_validation(
@@ -7597,10 +7688,7 @@ class BatteryRuntime:
     async def async_set_cfg_schedule_limit(self, limit: int) -> None:
         coord = self.coordinator
         state = self.battery_state
-        self._assert_battery_settings_feature_writable(
-            "Charge from grid schedule is unavailable.",
-            unavailable_key="charge_from_grid_schedule_unavailable",
-        )
+        self._assert_schedule_feature_writable()
         if coord.battery_cfg_control_force_schedule_supported is False:
             self._raise_validation(
                 "charge_from_grid_schedule_unavailable",
@@ -8055,10 +8143,7 @@ class BatteryRuntime:
         state = self.battery_state
         label = self._battery_schedule_label(schedule_type)
         normalized_schedule_type = str(schedule_type).lower()
-        self._assert_battery_settings_feature_writable(
-            f"{label} schedule is unavailable.",
-            unavailable_key="schedule_unavailable",
-        )
+        self._assert_schedule_feature_writable(label)
         if self.ai_optimisation_blocks_writes or not getattr(
             coord, self._schedule_supported_property_name(schedule_type)
         ):
@@ -8189,10 +8274,7 @@ class BatteryRuntime:
         coord = self.coordinator
         state = self.battery_state
         label = self._battery_schedule_label(schedule_type)
-        self._assert_battery_settings_feature_writable(
-            f"{label} schedule is unavailable.",
-            unavailable_key="schedule_unavailable",
-        )
+        self._assert_schedule_feature_writable(label)
         if not getattr(coord, self._schedule_supported_property_name(schedule_type)):
             self._raise_validation(
                 "schedule_unavailable",
@@ -8265,10 +8347,7 @@ class BatteryRuntime:
         coord = self.coordinator
         state = self.battery_state
         label = self._battery_schedule_label(schedule_type)
-        self._assert_battery_settings_feature_writable(
-            f"{label} schedule is unavailable.",
-            unavailable_key="schedule_unavailable",
-        )
+        self._assert_schedule_feature_writable(label)
         if not getattr(coord, self._schedule_supported_property_name(schedule_type)):
             self._raise_validation(
                 "schedule_unavailable",
@@ -8384,10 +8463,7 @@ class BatteryRuntime:
     ) -> None:
         coord = self.coordinator
         state = self.battery_state
-        self._assert_battery_settings_feature_writable(
-            "Charge from grid schedule is unavailable.",
-            unavailable_key="charge_from_grid_schedule_unavailable",
-        )
+        self._assert_schedule_feature_writable()
         if not hasattr(coord.client, "update_battery_schedule"):
             self._raise_validation(
                 "schedule_api_unavailable",

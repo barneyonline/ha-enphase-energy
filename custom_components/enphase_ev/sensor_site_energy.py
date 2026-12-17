@@ -25,6 +25,7 @@ from homeassistant.util.unit_conversion import PowerConverter
 from homeassistant.helpers.restore_state import ExtraStoredData
 from homeassistant.util import dt as dt_util
 
+from .cloud_incident import measurement_stale
 from .const import (
     CLOUD_TELEMETRY_STALE_AFTER_S,
     DOMAIN,
@@ -34,7 +35,10 @@ from .const import (
 from .coordinator import EnphaseCoordinator
 from .current_power_runtime import is_idle_power_sample
 from .device_info_helpers import _cloud_device_info
-from .directional_battery_energy import DirectionalBatteryPowerReading
+from .directional_battery_energy import (
+    DirectionalBatteryPowerReading,
+    directional_total_status,
+)
 from .directional_battery_power import DIRECTIONAL_BATTERY_POWER_FIELDS
 from .energy import (
     EnergyManager,
@@ -42,7 +46,6 @@ from .energy import (
     LIFETIME_RESET_FLOOR_KWH,
     LIFETIME_RESET_RATIO,
     SiteEnergyFlow,
-    directional_battery_source_is_fresh,
 )
 from .power_validation import (
     EXTREME_SITE_POWER_W,
@@ -705,6 +708,15 @@ class EnphaseSiteEnergySensor(_SiteBaseEntity, RestoreSensor):  # type: ignore[m
                 parsed_sample_ts, tz=timezone.utc
             ).isoformat()
 
+        if (
+            self._flow_key != "heat_pump"
+            and parsed_sample_ts is not None
+            and measurement_stale(
+                dt_util.utcnow(),
+                datetime.fromtimestamp(parsed_sample_ts, tz=timezone.utc),
+            )
+        ):
+            attrs["using_stale"] = True
         reset_at = data.get("last_reset_at") or self._restored_reset_at
         if reset_at:
             attrs["last_reset_at"] = reset_at
@@ -772,14 +784,27 @@ class EnphaseDirectionalBatteryEnergySensor(EnphaseSiteEnergySensor):
 
     @property
     def available(self) -> bool:
-        source = self._flow_data().get("last_report_date")
         return (
             site_battery_device_available(self._coord)
-            and isinstance(source, datetime)
-            and directional_battery_source_is_fresh(source)
-            and self._current_value() is not None
+            and self._total_status() != "missing"
             and super().available
         )
+
+    def _total_status(self) -> str:
+        return directional_total_status(
+            self._flow_data().get("last_report_date"),
+            getattr(self._coord.energy, "source_timestamp", None),
+            has_value=self._current_value() is not None,
+            has_previous=self._restored_value is not None,
+            read_failed=not self._coord.energy.service_available,
+        )
+
+    @property
+    def extra_state_attributes(self) -> Any:
+        attrs = super().extra_state_attributes
+        if self._total_status() == "held":
+            attrs["using_stale"] = True
+        return attrs
 
     def _freshness_deadline(self) -> datetime | None:
         source = self._flow_data().get("last_report_date")

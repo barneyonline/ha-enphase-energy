@@ -788,22 +788,23 @@ async def test_locked_ai_reserve_requires_settings_after_shutdown_write(ai_reser
 
 
 @pytest.mark.parametrize(
-    "empty_settings",
+    ("empty_settings", "read_accepted"),
     [
-        {"type": "battery-details", "data": {}},
-        {"type": "battery-details", "data": None},
-        {"message": "success"},
-        {"data": {"batteryBackupPercentage": None}},
-        {"data": {"batteryBackupPercentageMax": 101}},
+        ({"type": "battery-details", "data": {}}, False),
+        ({"type": "battery-details", "data": None}, False),
+        ({"message": "success"}, False),
+        ({"data": {"batteryBackupPercentage": None}}, False),
+        ({"data": {"batteryBackupPercentageMax": 101}}, True),
     ],
 )
 async def test_empty_settings_read_does_not_certify_old_reserve_context(
-    ai_reserve, empty_settings
+    ai_reserve, empty_settings, read_accepted
 ):
     coord, number, profile, read, write = ai_reserve
     runtime = coord.battery_runtime
     read.return_value = empty_settings
-    assert await runtime.async_refresh_battery_settings(force=True)
+    assert await runtime.async_refresh_battery_settings(force=True) is read_accepted
+    assert coord.battery_settings_read_failed is not read_accepted
     read.return_value = {"data": profile}
     assert await runtime.async_refresh_storm_guard_profile(force=True)
 

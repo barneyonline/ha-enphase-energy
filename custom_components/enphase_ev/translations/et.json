@@ -1330,28 +1330,48 @@
       "site_service_status": {
         "name": "Teenuse olek",
         "state": {
+          "degraded": "Halvenenud",
           "ok": "Korras",
-          "unknown": "Teadmata",
-          "degraded": "Halvenenud"
+          "outage": "Katkestus",
+          "recovering": "Taastumine",
+          "unknown": "Teadmata"
         },
         "state_attributes": {
-          "degraded_services": {
-            "name": "Halvenenud teenused"
-          },
           "degraded_endpoint_families": {
             "name": "Halvenenud lõpp-punktide rühmad"
-          },
-          "degraded_service_count": {
-            "name": "Halvenenud teenuste arv"
           },
           "degraded_endpoint_family_count": {
             "name": "Halvenenud lõpp-punktide rühmade arv"
           },
-          "metrics_available": {
-            "name": "Mõõdikud saadaval"
+          "degraded_service_count": {
+            "name": "Halvenenud teenuste arv"
+          },
+          "degraded_services": {
+            "name": "Halvenenud teenused"
           },
           "endpoint_failure_details": {
             "name": "Lõpp-punkti tõrke üksikasjad"
+          },
+          "live_power_source": {
+            "name": "Hetkevõimsuse allikas"
+          },
+          "metrics_available": {
+            "name": "Mõõdikud saadaval"
+          },
+          "next_retry_utc": {
+            "name": "Järgmine katse"
+          },
+          "outage_started_utc": {
+            "name": "Katkestuse algus"
+          },
+          "retry_schedule": {
+            "name": "Korduskatsete ajakava"
+          },
+          "stale_sources": {
+            "name": "Aegunud näidud"
+          },
+          "suppressed_services": {
+            "name": "Peatatud teenused"
           }
         }
       },
@@ -2997,6 +3017,10 @@
     }
   },
   "issues": {
+    "cloud_outage": {
+      "title": "Enphase’i pilveteenuse katkestus",
+      "description": "Mõned teenused pole objektil {site_id} saadaval. Uued katsed toimuvad automaatselt."
+    },
     "reauth_required": {
       "title": "Enphase Energy vajab taasautentimist",
       "description": "Koht {site_id} nõuab uuendatud seansi päiseid. Palun taasautentige."

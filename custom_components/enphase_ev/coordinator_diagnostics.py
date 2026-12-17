@@ -58,6 +58,7 @@ _NON_DEGRADING_RATE_LIMITED_ENDPOINT_FAMILIES = frozenset(
     {"inverter_parameter_telemetry"}
 )
 _ENTRY_REPAIR_ISSUE_IDS = _DEGRADED_SERVICE_REPAIR_ISSUE_IDS | {
+    "cloud_outage",
     ISSUE_BATTERY_PROFILE_PENDING,
     ISSUE_CLOUD_ERRORS,
     ISSUE_DNS_RESOLUTION,
@@ -67,6 +68,17 @@ _ENTRY_REPAIR_ISSUE_IDS = _DEGRADED_SERVICE_REPAIR_ISSUE_IDS | {
     ISSUE_AUTH_BLOCKED,
     ISSUE_TOO_MANY_ACTIVE_SESSIONS,
 }
+
+
+def affects_service_status(
+    coord: EnphaseCoordinator, family: str, status: object
+) -> bool:
+    """Ignore optional reads and the idle cloud fallback while MQTT is live."""
+    return not (
+        family in _NON_DEGRADING_OPTIONAL_ENDPOINT_FAMILIES
+        or (family in _NON_DEGRADING_RATE_LIMITED_ENDPOINT_FAMILIES and status == 429)
+        or (family == "current_power" and coord.mqtt_power_readings_available)
+    )
 
 
 def is_visible_endpoint_failure(family: str, error: object) -> bool:
@@ -83,6 +95,7 @@ class CoordinatorDiagnostics:
 
     def __init__(self, coordinator: EnphaseCoordinator) -> None:
         self.coordinator = coordinator
+        self._outage_reported = False
         if self._entry_issue_suffix() is not None:
             self.clear_legacy_degraded_service_repair_issues()
             self._delete_registry_issue(ISSUE_BATTERY_PROFILE_PENDING)
@@ -271,6 +284,8 @@ class CoordinatorDiagnostics:
         """Clear optional degraded-service repair issues regardless of local flags."""
 
         coord = self.coordinator
+        self._delete_reported_issue("cloud_outage")
+        self._outage_reported = False
         for flag_attr, issue_id in _DEGRADED_SERVICE_REPAIR_ISSUES:
             self._delete_reported_issue(issue_id)
             setattr(coord, flag_attr, False)
@@ -303,6 +318,25 @@ class CoordinatorDiagnostics:
             placeholders=placeholders,
         )
         setattr(coord, flag_attr, True)
+
+    def reconcile_outage(self, now: datetime) -> None:
+        """Reconcile one entry-scoped warning on coordinator polls."""
+        incident = self.coordinator.cloud_incident
+        if not self.degraded_service_repair_issues_enabled:
+            return
+        if incident.started is None:
+            if self._outage_reported or self._reported_issue_is_active("cloud_outage"):
+                self._delete_reported_issue("cloud_outage", preserve_ignored=True)
+                self._outage_reported = False
+        elif (
+            not self._outage_reported
+            and incident.phase == "outage"
+            and (now - incident.started).total_seconds() >= 900
+        ):
+            self._create_site_metrics_issue(
+                "cloud_outage", severity=ir.IssueSeverity.WARNING
+            )
+            self._outage_reported = True
 
     def collect_site_metrics(self) -> dict[str, object]:
         """Return a snapshot of site-level metrics for diagnostics."""
@@ -1144,13 +1178,7 @@ class CoordinatorDiagnostics:
         def _endpoint_family_degraded(family: str, state: object) -> bool:
             if not isinstance(state, dict):
                 return False
-            # This is optional, high-volume telemetry. A 429 confirms that the
-            # cloud is reachable and is handled by the endpoint cooldown, so it
-            # must not degrade the overall Enphase Cloud service.
-            if (
-                family in _NON_DEGRADING_RATE_LIMITED_ENDPOINT_FAMILIES
-                and state.get("last_status") == 429
-            ):
+            if not affects_service_status(coord, family, state.get("last_status")):
                 return False
             degraded = state.get("degraded")
             if isinstance(degraded, bool):
@@ -1168,8 +1196,7 @@ class CoordinatorDiagnostics:
         degraded_endpoint_families = [
             family
             for family, state in endpoint_family_health.items()
-            if family not in _NON_DEGRADING_OPTIONAL_ENDPOINT_FAMILIES
-            and _endpoint_family_degraded(family, state)
+            if _endpoint_family_degraded(family, state)
         ]
         metrics["degraded_endpoint_families"] = degraded_endpoint_families
         metrics["endpoint_failure_details"] = {
@@ -1229,7 +1256,56 @@ class CoordinatorDiagnostics:
                     "catalog_source_age_seconds"
                 )
 
+        if hasattr(coord, "cloud_incident"):
+            metrics.update(self.incident_metrics(degraded_services))
         return metrics
+
+    def incident_metrics(self, services: list[str]) -> dict[str, object]:
+        """Publish the same identifier-free incident details for Repairs and Service Status."""
+        coord = self.coordinator
+        now = dt_util.now()
+        incident = coord.cloud_incident
+        stale = dict(incident.stale)
+        schedule, suppressed = coord.endpoint_retry_summary(now)
+        for service, deadline in (
+            ("cloud", coord.backoff_ends_utc),
+            ("charger_status", coord.evse_status_health.observation.next_retry_utc),
+            ("site_energy", getattr(coord.energy, "service_backoff_ends_utc", None)),
+            (
+                "session_history",
+                getattr(coord.session_history, "service_backoff_ends_utc", None),
+            ),
+            (
+                "evse_timeseries",
+                getattr(coord.evse_timeseries, "service_backoff_ends_utc", None),
+            ),
+        ):
+            if (
+                isinstance(deadline, datetime)
+                and deadline.tzinfo is not None
+                and deadline > now
+            ):
+                schedule[service] = dt_util.as_utc(deadline).isoformat()
+        live = coord.live_status_runtime
+        degraded = set(services).union(stale)
+        if coord.battery_runtime.settings_read_failed:
+            degraded.add("battery_settings")
+        if coord.battery_runtime.schedules_read_failed:
+            degraded.add("battery_schedules")
+        if not coord.last_update_success:
+            degraded.add("cloud")
+        return {
+            "degraded_services": list(dict.fromkeys([*services, *sorted(degraded)])),
+            "incident_phase": incident.phase,
+            "outage_started_utc": (
+                incident.started.isoformat() if incident.started else None
+            ),
+            "stale_sources": stale,
+            "live_power_source": live.source if live else "polling",
+            "retry_schedule": schedule,
+            "next_retry_utc": min(schedule.values(), default=None),
+            "suppressed_services": suppressed,
+        }
 
     def issue_translation_placeholders(
         self, metrics: dict[str, object]

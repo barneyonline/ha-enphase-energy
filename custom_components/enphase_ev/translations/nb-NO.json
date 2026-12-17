@@ -1330,28 +1330,48 @@
       "site_service_status": {
         "name": "Tjenestestatus",
         "state": {
+          "degraded": "Degradert",
           "ok": "I orden",
-          "unknown": "Ukjent",
-          "degraded": "Degradert"
+          "outage": "Driftsstans",
+          "recovering": "Gjenoppretter",
+          "unknown": "Ukjent"
         },
         "state_attributes": {
-          "degraded_services": {
-            "name": "Degraderte tjenester"
-          },
           "degraded_endpoint_families": {
             "name": "Degraderte endepunktfamilier"
-          },
-          "degraded_service_count": {
-            "name": "Antall degraderte tjenester"
           },
           "degraded_endpoint_family_count": {
             "name": "Antall degraderte endepunktfamilier"
           },
-          "metrics_available": {
-            "name": "Målinger tilgjengelige"
+          "degraded_service_count": {
+            "name": "Antall degraderte tjenester"
+          },
+          "degraded_services": {
+            "name": "Degraderte tjenester"
           },
           "endpoint_failure_details": {
             "name": "Detaljer om endepunktfeil"
+          },
+          "live_power_source": {
+            "name": "Kilde til sanntidseffekt"
+          },
+          "metrics_available": {
+            "name": "Målinger tilgjengelige"
+          },
+          "next_retry_utc": {
+            "name": "Neste forsøk"
+          },
+          "outage_started_utc": {
+            "name": "Start på driftsstans"
+          },
+          "retry_schedule": {
+            "name": "Plan for nye forsøk"
+          },
+          "stale_sources": {
+            "name": "Utdaterte målinger"
+          },
+          "suppressed_services": {
+            "name": "Midlertidig stansede tjenester"
           }
         }
       },
@@ -2997,6 +3017,10 @@
     }
   },
   "issues": {
+    "cloud_outage": {
+      "title": "Driftsstans i Enphase-skyen",
+      "description": "Noen tjenester er utilgjengelige for anlegg {site_id}. Nye forsøk utføres automatisk."
+    },
     "reauth_required": {
       "title": "Enphase Energy trenger reautentisering",
       "description": "Anlegg {site_id} krever oppdaterte økt-headere. Vennligst reautentiser."
