@@ -2,7 +2,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field, fields
 from datetime import datetime
+import time
 from typing import Any, Literal
+
+from homeassistant.util import dt as dt_util
 
 from .const import BATTERY_PROFILE_DEFAULT_RESERVE
 from .auth_refresh_state import AuthRefreshState
@@ -111,6 +114,31 @@ class EndpointFamilyHealth:
     total_items: int | None = None
     using_cached_data: bool = False
     cache_stale: bool = False
+    transport_failure: bool = False
+
+    def restore_retry(
+        self,
+        deadline: datetime,
+        *,
+        status: int | None,
+        failures: int,
+        support_state: str,
+        last_error: str | None = None,
+    ) -> None:
+        """Apply a validated HTTP or transport retry without shortening a wait."""
+        remaining = (deadline - dt_util.utcnow()).total_seconds()
+        if remaining <= 0 or (
+            self.next_retry_utc is not None and self.next_retry_utc >= deadline
+        ):
+            return
+        self.next_retry_mono = time.monotonic() + remaining
+        self.next_retry_utc = deadline
+        self.cooldown_active = True
+        self.last_status = status
+        self.transport_failure = status is None
+        self.support_state = support_state
+        self.consecutive_failures = failures
+        self.last_error = last_error
 
 
 @dataclass(slots=True)

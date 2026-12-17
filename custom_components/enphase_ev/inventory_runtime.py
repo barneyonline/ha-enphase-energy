@@ -31,6 +31,7 @@ from .log_redaction import redact_site_id, redact_text
 from .inventory_payload_helpers import hems_devices_groups
 from .inverter_inventory import async_fetch_inverter_pages
 from .inverter_telemetry_cooldown import (
+    async_clear_inverter_telemetry_cooldown,
     async_restore_inverter_telemetry_cooldown,
     async_save_inverter_telemetry_cooldown,
 )
@@ -2590,8 +2591,7 @@ class InventoryRuntime:
                 previous_payload=previous_payload,
             )
             return
-        health = coord._endpoint_family_state(family)
-        if health.cooldown_active and coord._endpoint_family_wait_active(family):
+        if not self.health.endpoint_family_should_run(family):
             if previous_payload is not None and coord._endpoint_family_can_use_stale(
                 family
             ):
@@ -2826,10 +2826,7 @@ class InventoryRuntime:
         if not coord._heatpump_hems_polling_enabled():
             return False
         now = time.monotonic()
-        health = coord._endpoint_family_state(HEMS_INVENTORY_ENDPOINT_FAMILY)
-        if health.cooldown_active and coord._endpoint_family_wait_active(
-            HEMS_INVENTORY_ENDPOINT_FAMILY
-        ):
+        if not self.health.endpoint_family_should_run(HEMS_INVENTORY_ENDPOINT_FAMILY):
             return False
         if coord._hems_auth_circuit_active():
             return False
@@ -3702,11 +3699,12 @@ class InventoryRuntime:
                 telemetry_health.using_cached_data = bool(cached_by_serial)
         if not serials:
             return cached_by_serial
-        if (
+        rate_limited = (
             telemetry_health.last_status == 429
             and telemetry_health.cooldown_active
             and coord._endpoint_family_wait_active(telemetry_family)
-        ):
+        )
+        if rate_limited and not coord.endpoint_manual_bypass_active():
             return cached_by_serial
 
         master_fetcher = getattr(self.client, "system_dashboard_master_data", None)
@@ -3849,6 +3847,9 @@ class InventoryRuntime:
                 and coord._endpoint_family_status_from_error(error) == 429
             ):
                 throttled_error = error
+        if rate_limited and throttled_error is None:
+            # A manual retry supersedes the separate legacy 429 deadline.
+            await async_clear_inverter_telemetry_cooldown(coord)
         successful_parameter_count = 0
         updated_parameter_count = 0
         first_error: Exception | None = None

@@ -68,6 +68,17 @@ def transient_read_error(error: BaseException) -> bool:
     )
 
 
+def is_transport_failure(error: BaseException | None) -> bool:
+    """Recognize retryable transport errors without treating HTTP status as transport."""
+    # Some clients expose only a generic ClientError. For subclasses use the
+    # same transport criteria as cached reads, excluding TLS and invalid URLs.
+    return type(error) is aiohttp.ClientError or (
+        error is not None
+        and not isinstance(error, aiohttp.ClientResponseError)
+        and transient_read_error(error)
+    )
+
+
 def transient_backoff_delay(failures: int) -> float:
     """Back off transient reads for one to fifteen minutes with positive jitter."""
     return float(

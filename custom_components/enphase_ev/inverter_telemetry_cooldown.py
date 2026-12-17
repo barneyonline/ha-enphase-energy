@@ -48,20 +48,14 @@ async def async_restore_inverter_telemetry_cooldown(coord: Any) -> None:
         deadline = dt_util.parse_datetime(value)
         if deadline is None or deadline.tzinfo is None:
             return
-        remaining = (deadline - dt_util.utcnow()).total_seconds()
-        if remaining <= 0:
-            return
         health = coord._endpoint_family_state(FAMILY)
-        if (
-            isinstance(health.next_retry_utc, datetime)
-            and health.next_retry_utc >= deadline
-        ):
-            return
-        health.next_retry_utc = deadline
-        health.next_retry_mono = time.monotonic() + remaining
-        health.cooldown_active = True
-        health.last_status = 429
-        health.last_error = "Enphase rate limit (HTTP 429)"
+        health.restore_retry(
+            deadline,
+            status=429,
+            failures=max(1, health.consecutive_failures),
+            support_state=health.support_state,
+            last_error="Enphase rate limit (HTTP 429)",
+        )
 
 
 async def async_save_inverter_telemetry_cooldown(coord: Any) -> None:
@@ -78,6 +72,14 @@ async def async_save_inverter_telemetry_cooldown(coord: Any) -> None:
         await _store(coord).async_save({"next_retry_utc": deadline.isoformat()})
     except Exception:
         _LOGGER.warning("Unable to save microinverter telemetry retry deadline")
+
+
+async def async_clear_inverter_telemetry_cooldown(coord: Any) -> None:
+    """Retire the dedicated rate limit after an early retry."""
+    try:
+        await _store(coord).async_remove()
+    except Exception:
+        _LOGGER.warning("Unable to clear microinverter telemetry retry deadline")
 
 
 def _power_available(coord: Any) -> bool:

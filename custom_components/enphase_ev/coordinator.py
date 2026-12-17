@@ -52,7 +52,12 @@ from homeassistant.helpers.update_coordinator import (
 )
 from homeassistant.util import dt as dt_util
 
-from .cloud_retry import ReadCooldown, retry_after_delay, site_read_delay
+from .cloud_retry import (
+    ReadCooldown,
+    is_transport_failure,
+    retry_after_delay,
+    site_read_delay,
+)
 from .evse_status_health import EvseStatusHealth, EvseStatusObservation
 
 from .api import (
@@ -333,11 +338,6 @@ if TYPE_CHECKING:
     from .runtime_data import EnphaseConfigEntry
 
 _LOGGER = logging.getLogger(__name__)
-_GRID_PROFILE_RETRY_FAMILIES = (
-    ACTIVATION_GRID_PROFILE_FAMILY,
-    ACTIVATION_GRID_PROFILE_RECORD_FAMILY,
-    ACTIVATION_GRID_PROFILE_CATALOG_FAMILY,
-)
 _CallbackT = TypeVar("_CallbackT", bound=Callable[..., object])
 _HEATPUMP_HEMS_AUTH_ENDPOINTS = frozenset(
     {
@@ -2152,7 +2152,7 @@ class EnphaseCoordinator(
         return float(next_retry)
 
     @staticmethod
-    def _endpoint_family_status_from_error(err: Exception) -> int | None:
+    def _endpoint_family_status_from_error(err: BaseException | None) -> int | None:
         if isinstance(err, aiohttp.ClientResponseError):
             return int(err.status)
         if isinstance(err, InvalidPayloadError):
@@ -2209,8 +2209,6 @@ class EnphaseCoordinator(
         status: int | None = None,
         delay_s: float | None = None,
     ) -> None:
-        if family in _GRID_PROFILE_RETRY_FAMILIES:
-            self.discovery_snapshot.schedule_save(reuse_inventory=True)
         site = redact_site_id(self.site_id)
         if (
             previous_support_state != "suppressed"
@@ -2261,8 +2259,10 @@ class EnphaseCoordinator(
         ttl = policy.success_ttl_s if success_ttl_s is None else success_ttl_s
         health.request_count += 1
         health.last_request_utc = now_utc
+        had_retry = self._has_persistent_failure(health)
         health.consecutive_failures = 0
         health.last_status = None
+        health.transport_failure = False
         health.last_error = None
         health.last_success_mono = now_mono
         health.last_success_utc = now_utc
@@ -2278,6 +2278,8 @@ class EnphaseCoordinator(
         else:
             health.next_retry_mono = None
             health.next_retry_utc = None
+        if had_retry:
+            self.discovery_snapshot.schedule_save(reuse_inventory=True)
         self._record_endpoint_family_transition(
             family,
             previous_wait_active=previous_wait_active,
@@ -2296,19 +2298,20 @@ class EnphaseCoordinator(
         previous_support_state = health.support_state
         now_utc = dt_util.utcnow()
         now_mono = time.monotonic()
-        status = self._endpoint_family_status_from_error(err)
+        # Uncached tariff reads wrap client failures. Access-denied subclasses
+        # must retain their own meaning even when chained from a client error.
+        cause = err.__cause__ if type(err) is OptionalEndpointUnavailable else err
+        status = self._endpoint_family_status_from_error(cause)
         health.request_count += 1
         health.last_request_utc = now_utc
         health.consecutive_failures += 1
         health.last_failure_utc = now_utc
+        had_retry = self._has_persistent_failure(health)
         health.last_status = status
+        health.transport_failure = is_transport_failure(cause)
         health.last_error = redact_text(err, site_ids=(self.site_id,))
         delay = self._endpoint_family_backoff_delay(family, health.consecutive_failures)
         if policy.retry_first_disconnect_early:
-            # Tariff reads without cached data wrap the transport error.
-            cause = (
-                err.__cause__ if isinstance(err, OptionalEndpointUnavailable) else err
-            )
             delay = site_read_delay(cause, health.consecutive_failures, delay)
         retry_after_delay = self._retry_after_delay(err)
         if retry_after_delay is not None:
@@ -2345,6 +2348,8 @@ class EnphaseCoordinator(
             }
         )
         del self._endpoint_failure_history[:-ENDPOINT_FAILURE_HISTORY_LIMIT]
+        if had_retry or self._has_persistent_failure(health):
+            self.discovery_snapshot.schedule_save(reuse_inventory=True)
         self._record_endpoint_family_transition(
             family,
             previous_wait_active=previous_wait_active,
@@ -2763,57 +2768,81 @@ class EnphaseCoordinator(
                     len(pending),
                 )
                 return False
-        if self.discovery_snapshot.grid_retry_save_pending:
+        if self.discovery_snapshot.endpoint_retry_save_pending:
             await self.discovery_snapshot.async_save()
         return True
 
     @staticmethod
-    def _persistent_grid_profile_status(status: object) -> TypeGuard[int]:
+    def _persistent_endpoint_status(status: object) -> TypeGuard[int]:
         return type(status) is int and (status == 429 or 500 <= status < 600)
 
-    def grid_profile_retry_snapshot(self) -> dict[str, object]:
+    def _has_persistent_failure(self, health: EndpointFamilyHealth) -> bool:
+        return health.transport_failure or self._persistent_endpoint_status(
+            health.last_status
+        )
+
+    def _retry_families(self) -> list[str]:
+        return [
+            family
+            for family, policy in self._endpoint_family_policies.items()
+            if policy.failure_backoff_schedule_s
+        ]
+
+    def endpoint_retry_snapshot(self) -> dict[str, object]:
         """Export only independent provider deadlines for this entry."""
         return {
             family: retry
-            for family in _GRID_PROFILE_RETRY_FAMILIES
-            if (retry := self._grid_profile_retry(family)) is not None
+            for family in self._retry_families()
+            if (retry := self._endpoint_retry(family)) is not None
         }
 
-    def _grid_profile_retry(self, family: str) -> dict[str, object] | None:
+    def _endpoint_retry(self, family: str) -> dict[str, object] | None:
         health = self._endpoint_family_health.get(family)
         if (
             health is None
             or not health.cooldown_active
             or health.next_retry_utc is None
+            or not self._has_persistent_failure(health)
         ):
             return None
-        status = health.last_status
-        if not self._persistent_grid_profile_status(status):
-            return None
         return {
-            "status": status,
+            "status": "transport" if health.transport_failure else health.last_status,
+            "support_state": health.support_state,
             "failures": health.consecutive_failures,
             "until": health.next_retry_utc.isoformat(),
         }
 
-    def restore_grid_profile_retry(self, saved: object) -> None:
+    def restore_endpoint_retry(
+        self, saved: object, *, legacy_grid_profile: bool = False
+    ) -> None:
         """Restore only transient provider failures, never credentials or access."""
         if isinstance(saved, dict):
-            for family in _GRID_PROFILE_RETRY_FAMILIES:
+            families = (
+                (
+                    ACTIVATION_GRID_PROFILE_FAMILY,
+                    ACTIVATION_GRID_PROFILE_RECORD_FAMILY,
+                    ACTIVATION_GRID_PROFILE_CATALOG_FAMILY,
+                )
+                if legacy_grid_profile
+                else self._retry_families()
+            )
+            for family in families:
                 retry = saved.get(family)
                 if isinstance(retry, dict):
-                    self._restore_grid_profile_family(family, retry)
+                    if legacy_grid_profile:
+                        retry = {"support_state": "unknown", **retry}
+                    self._restore_endpoint_family(family, retry)
 
-    def _restore_grid_profile_family(
-        self, family: str, saved: dict[str, object]
-    ) -> None:
+    def _restore_endpoint_family(self, family: str, saved: dict[str, object]) -> None:
         status, failures, until = (
             saved.get("status"),
             saved.get("failures"),
             saved.get("until"),
         )
+        support = saved.get("support_state")
         if (
-            not self._persistent_grid_profile_status(status)
+            (status != "transport" and not self._persistent_endpoint_status(status))
+            or support not in ("unknown", "supported", "suppressed")
             or type(failures) is not int
             or failures < 1
             or not isinstance(until, str)
@@ -2825,17 +2854,12 @@ class EnphaseCoordinator(
             return
         if deadline.tzinfo is None:
             return
-        remaining = (deadline - dt_util.utcnow()).total_seconds()
-        if remaining <= 0:
-            return
-        health = self._endpoint_family_state(family)
-        if health.next_retry_utc is not None and health.next_retry_utc >= deadline:
-            return
-        health.next_retry_mono = time.monotonic() + remaining
-        health.next_retry_utc = deadline
-        health.cooldown_active = True
-        health.last_status = status
-        health.consecutive_failures = failures
+        self._endpoint_family_state(family).restore_retry(
+            deadline,
+            status=status if isinstance(status, int) else None,
+            failures=failures,
+            support_state=str(support),
+        )
 
     def capture_reload_cooldowns(self) -> ReloadCooldowns:
         """Preserve active read admission across coordinator replacement."""

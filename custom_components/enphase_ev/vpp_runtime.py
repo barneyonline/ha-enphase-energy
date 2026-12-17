@@ -22,6 +22,7 @@ from .api import (
 )
 from .api_client.vpp_surface import valid_object_id
 from .api_client.errors import HttpUnauthorized
+from .cloud_retry import is_transport_failure
 from .const import DEFAULT_VPP_EVENTS_ENABLED, OPT_VPP_EVENTS_ENABLED
 from .vpp_session import VppSessionRenewal
 
@@ -339,7 +340,7 @@ class VppRuntime:
 
     @staticmethod
     def _safe_failure(summary: str, err: Exception) -> Exception:
-        """Preserve HTTP backoff metadata without retaining private request data."""
+        """Preserve retry classification without retaining private request data."""
 
         if isinstance(err, HttpUnauthorized):
             return VppHttpUnavailable(summary, err.status, err.retry_after)
@@ -349,6 +350,8 @@ class VppRuntime:
                 err.status,
                 err.headers.get("Retry-After") if err.headers else None,
             )
+        if is_transport_failure(err):
+            return cast(Exception, aiohttp.ClientError(summary))
         return OptionalEndpointUnavailable(summary)
 
     async def _async_refresh_enrollment(self) -> None:

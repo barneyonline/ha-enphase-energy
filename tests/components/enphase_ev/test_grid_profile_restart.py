@@ -49,8 +49,8 @@ async def test_grid_profile_restart_respects_provider_deadline(
     store = original.discovery_snapshot._store
     assert await original.async_cleanup_runtime_state()
     snapshot = await store.async_load()
-    saved = snapshot["grid_profile_retry"][family]
-    assert set(saved) == {"status", "failures", "until"}
+    saved = snapshot["endpoint_retry"][family]
+    assert set(saved) == {"status", "failures", "until", "support_state"}
     client = _FakeGridProfileClient()
     client.settings_grid_profiles = [("122532006376", "Matching profile")]
     client.async_get_activation_device_list = AsyncMock(return_value={})
@@ -92,7 +92,7 @@ async def test_grid_profile_restart_respects_provider_deadline(
     await restored.async_refresh_grid_profile_metadata()
     client.async_get_activation_device_list.assert_awaited_once()
     assert await restored.async_cleanup_runtime_state()
-    assert "grid_profile_retry" not in await store.async_load()
+    assert "endpoint_retry" not in await store.async_load()
 
 
 async def test_grid_profile_restart_rejects_invalid_retry(
@@ -103,19 +103,24 @@ async def test_grid_profile_restart_rejects_invalid_retry(
     family = ACTIVATION_GRID_PROFILE_FAMILY
     health = coord._endpoint_family_state(family)
     health.cooldown_active = True
-    assert "grid_profile_retry" not in snapshot.capture()
+    assert "endpoint_retry" not in snapshot.capture()
     for until in (None, "invalid", "2026-01-01", "2000-01-01T00:00:00+00:00"):
         snapshot.apply(
             {
-                "grid_profile_retry": {
-                    family: {"until": until, "status": 503, "failures": 1}
+                "endpoint_retry": {
+                    family: {
+                        "until": until,
+                        "status": 503,
+                        "failures": 1,
+                        "support_state": "unknown",
+                    }
                 }
             }
         )
     assert health.next_retry_mono is None
     error = _activation_error(403)
     coord.note_endpoint_family_failure(family, error)
-    assert "grid_profile_retry" not in snapshot.capture()
+    assert "endpoint_retry" not in snapshot.capture()
     until = health.next_retry_utc.isoformat()
     snapshot.apply(
         {"grid_profile_retry": {family: {"until": until, "status": 503, "failures": 2}}}
@@ -148,9 +153,7 @@ async def test_restart_record_outage_keeps_device_status_live(
     assert client.activation_record_requests == 0
     assert client.activation_device_requests == 1
     assert not client.profile_requests
-    assert (
-        restored.grid_profile_retry_snapshot() == original.grid_profile_retry_snapshot()
-    )
+    assert restored.endpoint_retry_snapshot() == original.endpoint_retry_snapshot()
 
 
 @pytest.mark.parametrize("status", [403, 503, None])
@@ -162,7 +165,7 @@ async def test_settings_failure_preserves_restored_activation_wait(
         ACTIVATION_GRID_PROFILE_FAMILY,
         _activation_error(503),
     )
-    expected = coord.grid_profile_retry_snapshot()
+    expected = coord.endpoint_retry_snapshot()
     coord.client.async_prepare_activation_auth = AsyncMock(
         side_effect=(
             ActivationSessionExpired("expired")
@@ -172,15 +175,15 @@ async def test_settings_failure_preserves_restored_activation_wait(
     )
     await coord.async_refresh_grid_profile_metadata(force=True, startup=True)
     coord.client.async_prepare_activation_auth.assert_awaited_once()
-    assert coord.grid_profile_retry_snapshot() == expected
+    assert coord.endpoint_retry_snapshot() == expected
     if status is None:
         assert coord.grid_profile_runtime.support_state == "session_expired"
     restored = grid_profile_coordinator_factory(serials=[])
     restored.discovery_snapshot.apply(coord.discovery_snapshot.capture())
-    assert restored.grid_profile_retry_snapshot() == expected
+    assert restored.endpoint_retry_snapshot() == expected
 
 
-async def test_recovery_during_interrupted_grid_retry_save(
+async def test_recovery_during_interrupted_endpoint_retry_save(
     grid_profile_coordinator_factory, monkeypatch
 ):
     coord = grid_profile_coordinator_factory(serials=[])
@@ -191,7 +194,7 @@ async def test_recovery_during_interrupted_grid_retry_save(
 
     async def interrupted_save(snapshot):
         await save(snapshot)
-        if "grid_profile_retry" in snapshot:
+        if "endpoint_retry" in snapshot:
             written.set()
             await asyncio.Event().wait()
 
@@ -205,4 +208,4 @@ async def test_recovery_during_interrupted_grid_retry_save(
         await written.wait()
         coord.note_endpoint_family_success(family)
         assert await coord.async_cleanup_runtime_state()
-    assert "grid_profile_retry" not in await store.async_load()
+    assert "endpoint_retry" not in await store.async_load()
