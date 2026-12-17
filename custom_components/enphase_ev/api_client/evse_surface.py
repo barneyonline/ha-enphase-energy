@@ -17,6 +17,7 @@ from ..const import (
     AUTH_RFID_SETTING,
     BASE_URL,
     DEFAULT_CHARGE_LEVEL_SETTING,
+    PHASE_SWITCH_CONFIG_SETTING,
     GREEN_BATTERY_SETTING,
 )
 from ..schedule import accepted_slot_map
@@ -865,6 +866,41 @@ async def set_app_authentication(
         raise
 
 
+PHASE_SWITCH_APPLIED = 1
+PHASE_SWITCH_ACCEPTED = 2
+PHASE_AUTOMATIC = "auto"
+PHASE_THREE = "3"
+
+
+def phase_switch_value(enabled: bool) -> str:
+    """Return the string used by the Enlighten phase switch."""
+    return PHASE_AUTOMATIC if enabled else PHASE_THREE
+
+
+def phase_switch_accepted(response: JsonDict, enabled: bool) -> bool:
+    """Require the single echoed setting observed in successful portal writes."""
+    rows = response.get("data")
+    return (
+        not response.get("error")
+        and isinstance(rows, list)
+        and len(rows) == 1
+        and isinstance(rows[0], dict)
+        and rows[0].get("key") == PHASE_SWITCH_CONFIG_SETTING
+        and rows[0].get("value") == phase_switch_value(enabled)
+        and rows[0].get("status") == PHASE_SWITCH_ACCEPTED
+        and rows[0].get("reqValue") is None
+    )
+
+
+async def set_automatic_phase_switching(
+    self: EnphaseEVClient, sn: str, *, enabled: bool
+) -> JsonDict:
+    """Match the Enlighten automatic phase switching toggle."""
+    return await _put_charger_setting(
+        self, sn, PHASE_SWITCH_CONFIG_SETTING, phase_switch_value(enabled)
+    )
+
+
 async def set_default_charge_level(
     self: EnphaseEVClient, sn: str, amps: int
 ) -> JsonDict:
@@ -873,12 +909,18 @@ async def set_default_charge_level(
     PUT /service/evse_controller/api/v1/<site>/<sn>/ev_charger_config
     Body: [{ "key": "DefaultChargeLevel", "value": <amps> }]
     """
+    return await _put_charger_setting(self, sn, DEFAULT_CHARGE_LEVEL_SETTING, int(amps))
+
+
+async def _put_charger_setting(
+    self: EnphaseEVClient, sn: str, key: str, value: int | str
+) -> JsonDict:
     url = (
         f"{BASE_URL}/service/evse_controller/api/v1/{self._site}/ev_chargers/"
         f"{sn}/ev_charger_config"
     )
     headers = partial(self._control_request_headers, self._today_json_headers)
-    payload = [{"key": DEFAULT_CHARGE_LEVEL_SETTING, "value": int(amps)}]
+    payload = [{"key": key, "value": value}]
     try:
         response = await self._json("PUT", url, json=payload, headers=headers)
     except aiohttp.ClientResponseError as err:

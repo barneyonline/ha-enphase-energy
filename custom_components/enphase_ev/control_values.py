@@ -123,6 +123,8 @@ def confirmed_control_values(
                 or data.get("charge_mode")
             )
         }
+    if control == "automatic_phase_switching":
+        return {"enabled": coord.evse_runtime.automatic_phase_switching(serial)}
     if control in EVSE_CACHES:
         state = getattr(coord, "evse_state", None)
         cache = getattr(state, EVSE_CACHES[control], {}).get(serial)

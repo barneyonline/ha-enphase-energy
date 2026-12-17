@@ -171,6 +171,20 @@ class ControlUpdates:
         if key == ("system_profile", None):
             self.coordinator.evse_runtime.schedule_profile_charge_mode_refresh()
 
+    def capture_acknowledgement(self, control: str, serial: str) -> Callable[[], bool]:
+        """Bind an acknowledgement to this submission, pending a later read."""
+        key = (control, serial)
+        update = self.updates[key]
+
+        def accept() -> bool:
+            if not self.is_submitting(key, update):
+                return False
+            self.invalidate_observations(control, serial)
+            self.finish(key, update)
+            return True
+
+        return accept
+
     def record_uncertain_delivery(
         self, control: str, serial: str | None = None
     ) -> None:
@@ -197,6 +211,19 @@ class ControlUpdates:
             for key, update in {**self.updates, **self.held_by}.items()
         }
 
+    def read_is_current(
+        self,
+        key: tuple[str, str | None],
+        tokens: Mapping[tuple[str, str | None], object],
+        *,
+        require_submission_complete: bool = False,
+    ) -> bool:
+        """Reject reads predating the current request or its acknowledgement."""
+        owner = self.held_by.get(key) or self.updates.get(key)
+        if require_submission_complete and owner and owner.submitting:
+            return False
+        return (owner.read_token if owner else None) is tokens.get(key)
+
     def record_confirmed_values(
         self, key: tuple[str, str | None], values: dict[str, object]
     ) -> None:
@@ -215,7 +242,7 @@ class ControlUpdates:
         key = (control, serial)
         update = self.updates.get(key)
         owner = self.held_by.get(key) or update
-        if (owner.read_token if owner else None) is not tokens.get(key):
+        if not self.read_is_current(key, tokens):
             return
         self.record_confirmed_values(key, values)
         if (
@@ -508,7 +535,8 @@ def tracked_control(
                     serial,
                     check_capability,
                     stopping=stopping,
-                    always_check=control == "app_authentication",
+                    always_check=control
+                    in ("app_authentication", "automatic_phase_switching"),
                 ):
                     return await func(*args, **kwargs)
 
