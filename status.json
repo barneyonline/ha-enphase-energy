@@ -1,5 +1,5 @@
 {
-  "checked_at": "2026-12-17T06:52:40.049220Z",
+  "checked_at": "2026-12-17T13:58:20.753441Z",
   "checks": [
     {
       "affects": true,
@@ -41,11 +41,12 @@
       "affects_broad_outage": true,
       "category": "session_history",
       "endpoints": [
-        "session_history_criteria"
+        "session_history_criteria",
+        "session_history"
       ],
       "group": "degraded",
       "name": "session_history",
-      "ok": true
+      "ok": false
     },
     {
       "affects": true,
@@ -167,7 +168,7 @@
       ],
       "group": "degraded",
       "name": "battery_runtime",
-      "ok": true
+      "ok": false
     },
     {
       "affects": false,
@@ -180,7 +181,7 @@
       ],
       "group": "degraded",
       "name": "microinverters",
-      "ok": true
+      "ok": false
     },
     {
       "affects": false,
@@ -228,7 +229,7 @@
       ],
       "group": "other",
       "name": "tariff",
-      "ok": true
+      "ok": false
     },
     {
       "affects": false,
@@ -239,7 +240,7 @@
       ],
       "group": "other",
       "name": "bootstrap",
-      "ok": true
+      "ok": false
     },
     {
       "affects": false,
@@ -272,7 +273,7 @@
       ],
       "group": "other",
       "name": "grid_outage",
-      "ok": true
+      "ok": false
     },
     {
       "affects": false,
@@ -445,13 +446,12 @@
       "category": "session_history",
       "check_group": "session_history",
       "check_mode": "all",
-      "error": "unsupported or missing",
+      "error": "HTTP 502",
       "group": "degraded",
       "method": "POST",
       "name": "session_history",
-      "ok": null,
-      "outcome": "unsupported or missing",
-      "status": 404,
+      "ok": false,
+      "status": 502,
       "url": "/service/enho_historical_events_ms/{site_id}/sessions/{serial}/history"
     },
     {
@@ -771,12 +771,12 @@
       "category": "battery_runtime",
       "check_group": "battery_runtime",
       "check_mode": "all",
-      "error": null,
+      "error": "HTTP 406",
       "group": "degraded",
       "method": "GET",
       "name": "dry_contacts",
-      "ok": true,
-      "status": 200,
+      "ok": false,
+      "status": 406,
       "url": "/pv/settings/{site_id}/dry_contacts"
     },
     {
@@ -813,12 +813,12 @@
       "category": "microinverters",
       "check_group": "microinverters",
       "check_mode": "all",
-      "error": null,
+      "error": "HTTP 406",
       "group": "degraded",
       "method": "GET",
       "name": "inverter_production",
-      "ok": true,
-      "status": 200,
+      "ok": false,
+      "status": 406,
       "url": "/systems/{site_id}/inverter_data_x/energy.json"
     },
     {
@@ -842,12 +842,12 @@
       "category": "arrays",
       "check_group": "arrays",
       "check_mode": "all",
-      "error": null,
+      "error": "HTTP 406",
       "group": "other",
       "method": "GET",
       "name": "panel_ratings",
-      "ok": true,
-      "status": 200,
+      "ok": false,
+      "status": 406,
       "url": "/panel_ratings"
     },
     {
@@ -898,12 +898,12 @@
       "category": "tariff",
       "check_group": "tariff",
       "check_mode": "all",
-      "error": null,
+      "error": "HTTP 406",
       "group": "other",
       "method": "GET",
       "name": "tariff_billing",
-      "ok": true,
-      "status": 200,
+      "ok": false,
+      "status": 406,
       "url": "/tariff_billing"
     },
     {
@@ -912,12 +912,12 @@
       "category": "tariff",
       "check_group": "tariff",
       "check_mode": "all",
-      "error": null,
+      "error": "HTTP 406",
       "group": "other",
       "method": "GET",
       "name": "tariff_current",
-      "ok": true,
-      "status": 200,
+      "ok": false,
+      "status": 406,
       "url": "/tariff_current"
     },
     {
@@ -940,12 +940,12 @@
       "category": "bootstrap",
       "check_group": "bootstrap",
       "check_mode": "all",
-      "error": null,
+      "error": "HTTP 406",
       "group": "other",
       "method": "GET",
       "name": "site_bootstrap",
-      "ok": true,
-      "status": 200,
+      "ok": false,
+      "status": 406,
       "url": "/site_bootstrap"
     },
     {
@@ -954,12 +954,12 @@
       "category": "events",
       "check_group": "events",
       "check_mode": "all",
-      "error": "request unavailable",
+      "error": "HTTP 500",
       "group": "other",
       "method": "GET",
       "name": "dashboard_events",
       "ok": false,
-      "status": null,
+      "status": 500,
       "url": "/dashboard_events"
     },
     {
@@ -982,12 +982,12 @@
       "category": "grid_outage",
       "check_group": "grid_outage",
       "check_mode": "all",
-      "error": null,
+      "error": "HTTP 406",
       "group": "other",
       "method": "GET",
       "name": "grid_outage",
-      "ok": true,
-      "status": 200,
+      "ok": false,
+      "status": 406,
       "url": "/grid_outage"
     },
     {
@@ -1011,12 +1011,12 @@
       "category": "arrays",
       "check_group": "arrays",
       "check_mode": "all",
-      "error": "HTTP 406",
+      "error": null,
       "group": "other",
       "method": "GET",
       "name": "array_inventory",
-      "ok": false,
-      "status": 406,
+      "ok": true,
+      "status": 200,
       "url": "/array_inventory"
     },
     {
@@ -1107,18 +1107,18 @@
       "url": "/vpp_events"
     }
   ],
-  "status": "Fully Operational",
+  "status": "Degraded",
   "summary": {
-    "checks_failed": 6,
-    "checks_failed_affecting": 0,
-    "checks_failed_broad_outage": 0,
-    "checks_failed_non_affecting": 6,
-    "checks_ok": 20,
+    "checks_failed": 12,
+    "checks_failed_affecting": 1,
+    "checks_failed_broad_outage": 3,
+    "checks_failed_non_affecting": 11,
+    "checks_ok": 14,
     "checks_total": 26,
-    "endpoints_failed": 8,
-    "endpoints_ok": 38,
+    "endpoints_failed": 15,
+    "endpoints_ok": 32,
     "endpoints_total": 56,
-    "endpoints_unmeasured": 10,
+    "endpoints_unmeasured": 9,
     "rate_limited": 0
   }
 }

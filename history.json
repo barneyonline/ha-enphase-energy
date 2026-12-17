@@ -1,15 +1,9 @@
 {
   "cooldowns": {},
-  "current_status": "Fully Operational",
-  "generated_at": "2026-12-17T06:52:40.049220Z",
+  "current_status": "Degraded",
+  "generated_at": "2026-12-17T13:58:20.753441Z",
   "retention_days": 30,
   "samples": [
-    {
-      "checked_at": "2026-11-17T12:16:20.752797Z",
-      "checks_failed": 0,
-      "failed_check_names": [],
-      "status": "Fully Operational"
-    },
     {
       "checked_at": "2026-11-17T21:11:35.583440Z",
       "checks_failed": 0,
@@ -593,6 +587,53 @@
         "weather": false
       },
       "status": "Fully Operational"
+    },
+    {
+      "checked_at": "2026-12-17T13:58:20.753441Z",
+      "checks_failed": 12,
+      "failed_check_names": [
+        "activation",
+        "alarms",
+        "arrays",
+        "battery_runtime",
+        "bootstrap",
+        "events",
+        "grid_outage",
+        "microinverters",
+        "session_history",
+        "tariff",
+        "vpp",
+        "weather"
+      ],
+      "services": {
+        "activation": false,
+        "alarms": false,
+        "arrays": false,
+        "auth": true,
+        "battery_config": true,
+        "battery_runtime": false,
+        "bootstrap": false,
+        "discovery": true,
+        "events": false,
+        "evse_management": true,
+        "evse_runtime": true,
+        "evse_timeseries": true,
+        "export_limit": true,
+        "grid_outage": false,
+        "inventory": true,
+        "microinverters": false,
+        "session_history": false,
+        "site_energy": true,
+        "site_live": true,
+        "system_dashboard": true,
+        "system_dashboard_details": true,
+        "system_dashboard_tree": true,
+        "tariff": false,
+        "topology": true,
+        "vpp": false,
+        "weather": false
+      },
+      "status": "Degraded"
     }
   ]
 }

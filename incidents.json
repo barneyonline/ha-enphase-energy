@@ -1,6 +1,6 @@
 {
-  "current_status": "Fully Operational",
-  "generated_at": "2026-12-17T06:52:40.049220Z",
+  "current_status": "Degraded",
+  "generated_at": "2026-12-17T13:58:20.753441Z",
   "incidents": [
     {
       "active": false,
@@ -58,6 +58,28 @@
       ],
       "last_seen_at": "2026-12-17T02:14:18.240932Z",
       "started_at": "2026-12-17T02:12:35.130690Z",
+      "status": "Degraded"
+    },
+    {
+      "active": true,
+      "duration_minutes": 0,
+      "ended_at": null,
+      "failed_checks": [
+        "activation",
+        "alarms",
+        "arrays",
+        "battery_runtime",
+        "bootstrap",
+        "events",
+        "grid_outage",
+        "microinverters",
+        "session_history",
+        "tariff",
+        "vpp",
+        "weather"
+      ],
+      "last_seen_at": "2026-12-17T13:58:20.753441Z",
+      "started_at": "2026-12-17T13:58:20.753441Z",
       "status": "Degraded"
     }
   ],
