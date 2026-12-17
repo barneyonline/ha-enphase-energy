@@ -8,16 +8,20 @@ import re
 import time
 from collections.abc import Callable, Mapping
 from datetime import datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from homeassistant.util import dt as dt_util
 
 from .log_redaction import redact_text
 from .parsing_helpers import coerce_optional_text as _text
+from .sensor_snapshot_helpers import parse_gateway_timestamp
 from .runtime_helpers import (
     iso_or_none as _iso_or_none,
     monotonic_deadline_to_utc_iso as _mono_to_utc_iso,
 )
+
+if TYPE_CHECKING:
+    from .coordinator import EnphaseCoordinator
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -29,6 +33,25 @@ GATEWAY_UPDATE_MAX_COMPONENTS = 32
 GATEWAY_UPDATE_MAX_DEVICE_STATUSES = 32
 GATEWAY_UPDATE_MAX_STATUS_TEXT = 160
 
+_CURRENT_RELEASE_STATUSES = frozenset(
+    {"up-to-date", "up to date", "software is up to date"}
+)
+# Confirmation is stricter than progress detection. Unrecognized messages
+# cannot corroborate a site confirmation. Enphase includes firmware_images
+# labels alongside completed component records (6 = Finished Hash Match).
+_CONFIRMATION_COMPATIBLE_STATUSES = _CURRENT_RELEASE_STATUSES | {
+    "idle",
+    "complete",
+    "completed",
+    "done",
+    "success",
+    "finished",
+    "firmware_images",
+    "finished hash match",
+    "0",
+    "6",
+}
+
 _ACTIVE_STATUS_WORDS = (
     "download",
     "install",
@@ -38,19 +61,8 @@ _ACTIVE_STATUS_WORDS = (
     "upgrade",
     "in progress",
 )
-_TERMINAL_STATUS_WORDS = (
-    "up to date",
-    "complete",
-    "completed",
-    "done",
-    "fail",
-    "error",
-    "cancel",
-    "idle",
-    "success",
-)
 _NON_PROGRESS_TERMINAL_STATUS_WORDS = (
-    "up to date",
+    *_CURRENT_RELEASE_STATUSES,
     "done",
     "fail",
     "error",
@@ -67,11 +79,21 @@ _DURATION_PART_RE = re.compile(
 class GatewaySoftwareUpdateManager:
     """Cache sanitized gateway update progress with stale-on-error behavior."""
 
+    @classmethod
+    def for_coordinator(cls, coord: EnphaseCoordinator) -> GatewaySoftwareUpdateManager:
+        """Bind all three gateway inputs to the same live inventory."""
+        return cls(
+            lambda: coord.client,
+            lambda: coord.inventory_view.type_device_serial_number("envoy"),
+            version_getter=lambda: coord.inventory_view.type_device_sw_version("envoy"),
+        )
+
     def __init__(
         self,
         client_getter: Callable[[], Any],
         serial_getter: Callable[[], str | None],
         *,
+        version_getter: Callable[[], str | None] = lambda: None,
         idle_ttl_seconds: int = GATEWAY_UPDATE_IDLE_TTL_SECONDS,
         active_ttl_seconds: int = GATEWAY_UPDATE_ACTIVE_TTL_SECONDS,
         retry_backoff_seconds: int = GATEWAY_UPDATE_RETRY_BACKOFF_SECONDS,
@@ -79,12 +101,15 @@ class GatewaySoftwareUpdateManager:
     ) -> None:
         self._client_getter = client_getter
         self._serial_getter = serial_getter
+        self._version_getter = version_getter
         self._idle_ttl_seconds = max(60, int(idle_ttl_seconds))
         self._active_ttl_seconds = max(15, int(active_ttl_seconds))
         self._retry_backoff_seconds = max(60, int(retry_backoff_seconds))
         self._fetch_timeout_seconds = max(5, int(fetch_timeout_seconds))
 
         self._status: dict[str, Any] | None = None
+        self._status_serial: str | None = None
+        self._status_version: str | None = None
         self._expires_mono = 0.0
         self._last_fetch_utc: datetime | None = None
         self._last_success_utc: datetime | None = None
@@ -99,8 +124,10 @@ class GatewaySoftwareUpdateManager:
 
     @property
     def next_refresh_seconds(self) -> float:
-        """Return the bounded delay until another network refresh is useful."""
-        return max(1.0, self._expires_mono - time.monotonic())
+        """Wake for report expiry without bypassing the network cache."""
+        delay = max(1.0, self._expires_mono - time.monotonic())
+        remaining = self._confirmation_remaining()
+        return min(delay, remaining) if remaining > 0 else delay
 
     async def async_get_status(
         self, *, force_refresh: bool = False
@@ -124,6 +151,7 @@ class GatewaySoftwareUpdateManager:
                     raise RuntimeError("client unavailable")
                 if serial is None:
                     raise RuntimeError("gateway serial unavailable")
+                version = _text(self._version_getter())
                 payload = await asyncio.wait_for(
                     client.site_livestream_payload(
                         serial,
@@ -152,6 +180,8 @@ class GatewaySoftwareUpdateManager:
                 return self._status
 
             self._status = status
+            self._status_serial = serial
+            self._status_version = version
             self._last_success_utc = dt_util.utcnow()
             self._last_error = None
             self._using_stale = False
@@ -162,6 +192,34 @@ class GatewaySoftwareUpdateManager:
             )
             self._expires_mono = time.monotonic() + ttl
             return self._status
+
+    @property
+    def confirms_current_release(self) -> bool:
+        """Only a fresh, explicit gateway confirmation can replace a missing release."""
+        return self._confirmation_remaining() > 0
+
+    def _confirmation_remaining(self) -> float:
+        status = self._status
+        remaining = self._expires_mono - time.monotonic()
+        if (
+            not status
+            or self._using_stale
+            or remaining <= 0
+            or self._status_serial != _text(self._serial_getter())
+            or self._status_version is None
+            or self._status_version != _text(self._version_getter())
+            or status["in_progress"] is not False
+            or not _explicitly_current(status["current_status_text"])
+        ):
+            return 0.0
+        stamp = status["last_reported_at"]
+        if stamp is None:
+            return remaining
+        reported = parse_gateway_timestamp(stamp)
+        if reported is None:
+            return 0.0
+        age = (dt_util.utcnow() - reported).total_seconds()
+        return min(remaining, self._idle_ttl_seconds - age) if age >= -60 else 0.0
 
     def status_snapshot(self) -> dict[str, Any]:
         """Return diagnostics-safe cache metadata."""
@@ -183,10 +241,12 @@ def normalize_gateway_software_update(
     if not isinstance(payload, Mapping):
         return None
 
-    site = _first_mapping(payload.get("site"))
-    if site is None:
+    sites = _mapping_list(payload.get("site"))
+    if not sites:
         return None
-    update_info = _first_mapping(site.get("site_update_info"))
+    site = sites[0]
+    reports = _mapping_list(site.get("site_update_info"))
+    update_info = reports[0] if reports else None
     components, device_statuses, e3_progress = _normalize_device_updates(
         payload.get("devices"), identifiers=identifiers
     )
@@ -224,14 +284,30 @@ def normalize_gateway_software_update(
         identifiers=identifiers,
         max_length=80,
     )
-    percentage = _overall_percentage(components, e3_progress)
+    # Confirmation requires an unambiguous site report and complete device lists.
+    incomplete_status = (
+        len(sites) > 1
+        or len(reports) > 1
+        or len(components) > GATEWAY_UPDATE_MAX_COMPONENTS
+        or len(device_statuses) > GATEWAY_UPDATE_MAX_DEVICE_STATUSES
+    )
+    progress = _gateway_progress(components, e3_progress)
     in_progress = _update_in_progress(
         current_status=current_status,
         current_status_text=current_status_text,
         device_statuses=device_statuses,
         components=components,
-        percentage=percentage,
+        progress=progress,
     )
+    if (
+        incomplete_status
+        and _explicitly_current(current_status_text)
+        and not in_progress
+    ):
+        # The omitted items could still be installing.
+        in_progress = None
+    components = components[:GATEWAY_UPDATE_MAX_COMPONENTS]
+    device_statuses = device_statuses[:GATEWAY_UPDATE_MAX_DEVICE_STATUSES]
 
     return {
         "current_status": current_status,
@@ -251,7 +327,7 @@ def normalize_gateway_software_update(
         "e3_progress": e3_progress,
         "transfer_speed_bps": _transfer_speed(components),
         "in_progress": in_progress,
-        "update_percentage": percentage if in_progress is True else None,
+        "update_percentage": progress.percentage if in_progress is True else None,
     }
 
 
@@ -287,14 +363,6 @@ def duration_seconds(value: Any) -> int | None:
         else:
             seconds += amount
     return round(seconds)
-
-
-def _first_mapping(value: Any) -> Mapping[str, Any] | None:
-    if isinstance(value, Mapping):
-        return value
-    if isinstance(value, list):
-        return next((item for item in value if isinstance(item, Mapping)), None)
-    return None
 
 
 def _mapping_list(value: Any) -> list[Mapping[str, Any]]:
@@ -336,55 +404,45 @@ def _normalize_device_updates(
 ) -> tuple[list[dict[str, Any]], list[str], float | None]:
     components: list[dict[str, Any]] = []
     statuses: list[str] = []
-    e3_values: list[float] = []
+    e3_progress: float | None = None
     for device in _mapping_list(devices_value):
         update_info = device.get("update_info")
         parts = update_info if isinstance(update_info, list) else [update_info]
         for part in parts:
-            if isinstance(part, str):
-                status = _safe_text(part, identifiers=identifiers)
-                if status and len(statuses) < GATEWAY_UPDATE_MAX_DEVICE_STATUSES:
-                    statuses.append(status)
-                continue
-            if isinstance(part, list):
-                components.extend(_normalize_components(part, identifiers=identifiers))
-                components = components[:GATEWAY_UPDATE_MAX_COMPONENTS]
-                continue
-            if not isinstance(part, Mapping):
-                continue
-            progress = _percentage(part.get("e3_progress"))
-            if progress is not None:
-                e3_values.append(progress)
-            if any(key in part for key in ("name", "type", "status_str", "progress")):
-                components.extend(
-                    _normalize_components([part], identifiers=identifiers)
-                )
-                components = components[:GATEWAY_UPDATE_MAX_COMPONENTS]
-    return components, statuses, max(e3_values) if e3_values else None
+            for item in part if isinstance(part, list) else [part]:
+                if isinstance(item, str):
+                    status = _safe_text(item, identifiers=identifiers)
+                    if status and len(statuses) <= GATEWAY_UPDATE_MAX_DEVICE_STATUSES:
+                        statuses.append(status)
+                elif isinstance(item, Mapping):
+                    progress = _percentage(item.get("e3_progress"))
+                    if progress is not None and (
+                        e3_progress is None
+                        or (_partial_progress(progress), progress)
+                        > (_partial_progress(e3_progress), e3_progress)
+                    ):
+                        e3_progress = progress
+                    if len(components) <= GATEWAY_UPDATE_MAX_COMPONENTS:
+                        component = _normalize_component(item, identifiers=identifiers)
+                        if component is not None:
+                            components.append(component)
+    return components, statuses, e3_progress
 
 
-def _normalize_components(
-    values: list[Any],
+def _normalize_component(
+    value: Mapping[str, Any],
     *,
     identifiers: tuple[object, ...] = (),
-) -> list[dict[str, Any]]:
-    components: list[dict[str, Any]] = []
-    for value in values:
-        if not isinstance(value, Mapping):
-            continue
-        component = {
-            "name": _safe_text(value.get("name"), identifiers=identifiers),
-            "type": _safe_text(value.get("type"), identifiers=identifiers),
-            "status": _number_or_text(value.get("status"), identifiers=identifiers),
-            "status_text": _safe_text(value.get("status_str"), identifiers=identifiers),
-            "progress": _percentage(value.get("progress")),
-            "latest_speed_bps": _non_negative_number(value.get("latest_speed_bps")),
-        }
-        if any(item is not None for item in component.values()):
-            components.append(component)
-            if len(components) >= GATEWAY_UPDATE_MAX_COMPONENTS:
-                break
-    return components
+) -> dict[str, Any] | None:
+    component = {
+        "name": _safe_text(value.get("name"), identifiers=identifiers),
+        "type": _safe_text(value.get("type"), identifiers=identifiers),
+        "status": _number_or_text(value.get("status"), identifiers=identifiers),
+        "status_text": _safe_text(value.get("status_str"), identifiers=identifiers),
+        "progress": _percentage(value.get("progress")),
+        "latest_speed_bps": _non_negative_number(value.get("latest_speed_bps")),
+    }
+    return component if any(item is not None for item in component.values()) else None
 
 
 def _non_negative_number(value: Any) -> int | float | None:
@@ -408,19 +466,35 @@ def _percentage(value: Any) -> float | None:
     return float(min(100, number))
 
 
-def _overall_percentage(
+def _partial_progress(value: float | None) -> bool:
+    return value is not None and 0 < value < 100
+
+
+class _GatewayProgress(NamedTuple):
+    """Keep activity independent of rounded display percentages."""
+
+    percentage: float | None
+    active: bool
+
+
+def _gateway_progress(
     components: list[dict[str, Any]], e3_progress: float | None
-) -> float | None:
-    if e3_progress is not None:
-        return e3_progress
+) -> _GatewayProgress:
+    if _partial_progress(e3_progress):
+        return _GatewayProgress(e3_progress, True)
     values: list[float] = [
         float(progress)
         for component in components
         if isinstance((progress := component.get("progress")), (int, float))
     ]
+    active = any(_partial_progress(value) for value in values)
+    if e3_progress is not None and not active:
+        return _GatewayProgress(e3_progress, False)
     if not values:
-        return None
-    return round(sum(values) / len(values), 1)
+        return _GatewayProgress(None, False)
+    average = round(sum(values) / len(values), 1)
+    # Rounding must not turn an active component into an idle or finished one.
+    return _GatewayProgress(min(99.9, max(0.1, average)) if active else average, active)
 
 
 def _transfer_speed(components: list[dict[str, Any]]) -> int | float | None:
@@ -432,27 +506,43 @@ def _transfer_speed(components: list[dict[str, Any]]) -> int | float | None:
     return sum(values) if values else None
 
 
+def _explicitly_current(text: str | None) -> bool:
+    return text is not None and text.casefold() in _CURRENT_RELEASE_STATUSES
+
+
+def _terminal_status(value: str | None) -> bool:
+    text = value.casefold() if value else ""
+    return any(word in text for word in _NON_PROGRESS_TERMINAL_STATUS_WORDS)
+
+
 def _update_in_progress(
     *,
     current_status: int | float | str | None,
     current_status_text: str | None,
     device_statuses: list[str],
     components: list[dict[str, Any]],
-    percentage: float | None,
+    progress: _GatewayProgress,
 ) -> bool | None:
-    if percentage is not None and 0 < percentage < 100:
-        status_text = current_status_text.lower() if current_status_text else ""
-        if any(word in status_text for word in _NON_PROGRESS_TERMINAL_STATUS_WORDS):
-            return False
-        return True
-    current_state = _classify_status_text(current_status_text)
+    current = _explicitly_current(current_status_text)
+    # An average of idle (0) and finished (100) components is not activity.
+    if progress.active:
+        return current or not _terminal_status(current_status_text)
+    # A site-level confirmation cannot override active component work.
+    current_state = None if current else _classify_status_text(current_status_text)
     if current_state is not None:
         return current_state
     other_texts = [*device_statuses]
+    if isinstance(current_status, str):
+        # Site codes and component codes have different meanings.
+        if current_status.isdecimal():
+            current_status = int(current_status)
+        else:
+            other_texts.append(current_status)
     other_texts.extend(
         text
         for component in components
-        if (text := _text(component.get("status_text"))) is not None
+        for key in ("status_text", "status")
+        if (text := _text(component.get(key))) is not None
     )
     other_states = [
         state
@@ -461,17 +551,37 @@ def _update_in_progress(
     ]
     if any(other_states):
         return True
+    if (
+        current
+        and isinstance(current_status, int | float)
+        and current_status not in (0, 9)
+    ):
+        return None
+    if current and any(
+        text.casefold() not in _CONFIRMATION_COMPATIBLE_STATUSES for text in other_texts
+    ):
+        # A stopped or failed update does not confirm the installed release.
+        return None
     if other_states:
         return False
-    if current_status == 0 or percentage == 100:
+    if current or current_status == 0 or progress.percentage == 100:
         return False
     return None
 
 
 def _classify_status_text(value: str | None) -> bool | None:
-    text = value.lower() if value else ""
-    if any(word in text for word in _TERMINAL_STATUS_WORDS):
+    if _terminal_status(value):
         return False
-    if any(word in text for word in _ACTIVE_STATUS_WORDS):
+    text = value.casefold() if value else ""
+    if any(
+        _partial_progress(float(number))
+        for number in re.findall(r"(\d+(?:\.\d+)?)\s*%", text)
+    ):
+        return True
+    if re.search(r"\b(?:incomplete|not complete)\b", text):
+        return None
+    if re.search(r"\bcomplete(?:d)?\b", text):
+        return False
+    if text == "running" or any(word in text for word in _ACTIVE_STATUS_WORDS):
         return True
     return None

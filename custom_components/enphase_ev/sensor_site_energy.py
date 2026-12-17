@@ -37,6 +37,7 @@ from .current_power_runtime import is_idle_power_sample
 from .device_info_helpers import _cloud_device_info
 from .directional_battery_energy import (
     DirectionalBatteryPowerReading,
+    DirectionalTotalStatus,
     directional_total_status,
 )
 from .directional_battery_power import DIRECTIONAL_BATTERY_POWER_FIELDS
@@ -73,7 +74,7 @@ from .sensor_common import (
     _restore_optional_float_attribute,
     _restore_optional_int_value,
 )
-from .sensor_snapshot_helpers import restore_power_w
+from .sensor_snapshot_helpers import parse_gateway_timestamp, restore_power_w
 from .site_energy_continuity import (
     DAILY_FLOWS,
     SITE_ENERGY_PRECISION,
@@ -346,6 +347,7 @@ class EnphaseSiteEnergySensor(_SiteBaseEntity, RestoreSensor):  # type: ignore[m
         self._flow_key = flow_key
         self._attr_translation_key = translation_key
         self._attr_unique_id = site_sensor_unique_id(coord.site_id, flow_key)
+        self._verified_at: str | None = None
         self._restored_value: float | None = None
         self._restored_reset_at: str | None = None
         self._last_source_value: float | None = None
@@ -376,6 +378,9 @@ class EnphaseSiteEnergySensor(_SiteBaseEntity, RestoreSensor):  # type: ignore[m
             last_state = None
         if last_state is not None:
             attributes = last_state.attributes or {}
+            self._verified_at = attributes.get("last_verified_utc") or attributes.get(
+                "sampled_at_utc"
+            )
             reset_attr = attributes.get("last_reset_at")
             if isinstance(reset_attr, str):
                 self._restored_reset_at = reset_attr
@@ -776,7 +781,7 @@ class EnphaseDirectionalBatteryEnergySensor(EnphaseSiteEnergySensor):
     _value_precision = 3
     _infer_reset_on_restore = False
     _unrecorded_attributes = EnphaseSiteEnergySensor._unrecorded_attributes | frozenset(
-        {"sampled_at_utc"}
+        {"sampled_at_utc", "last_verified_utc"}
     )
 
     def __init__(self, coord: EnphaseCoordinator, flow_key: str) -> None:
@@ -787,23 +792,57 @@ class EnphaseDirectionalBatteryEnergySensor(EnphaseSiteEnergySensor):
         return (
             site_battery_device_available(self._coord)
             and self._total_status() != "missing"
-            and super().available
         )
 
-    def _total_status(self) -> str:
+    def _current_value(self) -> float | None:
+        current = super()._current_value()
+        if current is None:
+            self._restore_checkpoint()
+        return current
+
+    def _restore_checkpoint(self) -> None:
+        saved = self._coord.energy.restored_battery_total(self._flow_key)
+        if saved is None:
+            return
+        if saved.value_kwh == self._restored_value:
+            if self._verified_at == saved.reported_at.isoformat():
+                return
+            verified = parse_gateway_timestamp(self._verified_at)
+            if verified is not None and verified >= saved.reported_at:
+                return
+        if self._restored_value is None or saved.value_kwh >= self._restored_value:
+            self._restored_value = saved.value_kwh
+            self._verified_at = saved.reported_at.isoformat()
+
+    def _total_status(self) -> DirectionalTotalStatus:
+        current = self._current_value()
+        if (
+            current is not None
+            and self._restored_value is not None
+            and round(current, self._value_precision) < self._restored_value
+        ):
+            # A fresh report below the restored floor cannot verify that floor.
+            return "held"
         return directional_total_status(
             self._flow_data().get("last_report_date"),
-            getattr(self._coord.energy, "source_timestamp", None),
-            has_value=self._current_value() is not None,
+            has_value=current is not None,
             has_previous=self._restored_value is not None,
-            read_failed=not self._coord.energy.service_available,
         )
 
     @property
     def extra_state_attributes(self) -> Any:
         attrs = super().extra_state_attributes
-        if self._total_status() == "held":
-            attrs["using_stale"] = True
+        status = self._total_status()
+        if status == "current":
+            self._verified_at = attrs["sampled_at_utc"]
+        else:
+            if status == "held":
+                attrs["using_stale"] = True
+            issue = self._coord.energy.directional_battery_energy_issue
+            if issue:
+                attrs["directional_battery_issue"] = issue
+        if self._verified_at is not None:
+            attrs["last_verified_utc"] = self._verified_at
         return attrs
 
     def _freshness_deadline(self) -> datetime | None:

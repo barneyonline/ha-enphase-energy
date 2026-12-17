@@ -45,9 +45,15 @@ interval under normal conditions. The source delay itself remains unmeasured.
 
 ## Historical gaps and diagnostics
 
-When a day within required battery coverage is missing or inconsistent,
-the four directional energy totals stay unavailable until the history
-passes validation. Days before battery reporting began can be empty. Power
+A missing or inconsistent closed day lets energy continue from verified
+daily counters. The saved baseline excludes later repairs to older days.
+Without a baseline, tracking begins with today's readings.
+When the current day is missing or inconsistent,
+the four directional energy sensors hold their last verified totals with
+`using_stale: true` or show Unknown if no verified total exists. Check
+`last_verified_utc` for the original report time and `directional_battery_issue`
+for the reason, affected field and day when available. New totals are
+published only after validation. Days before battery reporting began can be empty. Power
 can resume from a fresh window on the current local day. Both ends of the
 window must have complete, reconciled counters. A changed historical record
 still needs confirmation before a new window begins.

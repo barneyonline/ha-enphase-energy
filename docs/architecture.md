@@ -965,8 +965,18 @@ Advancing, consistent Enphase reports can revise previously counted energy.
 Each direction holds its published total until the corrected raw totals catch
 up. Recorder counts energy above the last published charge or discharge pair
 total, using Enphase's directional sums at whole-Wh precision. Reattributing
-energy within a pair adds no new energy. The group stays unavailable for
-inconsistent reports or loss of the baseline for existing entities.
+energy within a pair adds no new energy. When a closed day is missing or fails reconciliation, energy switches
+to daily tracking. It adds today's verified counters to the saved closed
+baseline, or starts with today on first use. At rollover it uses the final
+reading for the previous day when available and otherwise carries forward
+the last accepted totals. The checkpoint retains this mode across restarts
+so historical repairs cannot create a spike. Incomplete current readings
+do not advance any of the four totals. The entities hold the last verified kWh
+values with `using_stale` and retain `last_verified_utc` when known. On startup
+the validated site checkpoint can supply totals even if Home Assistant has
+no restored value. A first-use marker distinguishes new sensors waiting in
+Unknown from existing sensors with a missing baseline. The first verified
+report replaces this marker before publishing totals.
 After an upgrade from a checkpoint that lacks bucket coverage, a report that
 omits old days and changes their recorded totals requires a complete report
 before the integration can verify the change.
@@ -985,8 +995,7 @@ original timestamps and expiry deadline. The next estimate uses only a
 complete, reconciled window after the revision.
 The power baseline is independent of the saved cumulative energy baseline.
 Missing, stale, or inconsistent current-day counters break the group's
-calculation history. A gap within required battery coverage or an inconsistent closed day
-blocks cumulative energy publication. Unreported days before battery activity
+calculation history. Unreported days before battery activity
 are allowed when no prior checkpoint requires them. Power can still use verified current-day counters when
 the daily arrays remain aligned. The validator retains the closed days,
 including gaps, when comparing revisions. It excludes partial lifetime

@@ -33,6 +33,7 @@ from .directional_battery_energy import (
     DirectionalBatteryEnergy,
     DirectionalBatteryIssue,
     DirectionalBatteryObservation,
+    VerifiedBatteryTotal,
 )
 from .directional_battery_power import DirectionalBatteryPower
 from .log_redaction import redact_site_id, redact_text
@@ -174,6 +175,7 @@ class EnergyManager:
         self._directional_battery_report_date: datetime | None = None
         self._site_energy_fetch_diagnostics: dict[str, object] = {}
         self._site_energy_meta: dict[str, object] = {}
+        self._directional_energy_issue: DirectionalBatteryIssue | None = None
         self._site_energy_cache_ts: float | None = None
         self._site_energy_refresh_ts: float | None = None
         self._site_energy_cache_ttl: float = SITE_ENERGY_CACHE_TTL
@@ -1381,6 +1383,40 @@ class EnergyManager:
         self._mark_hems_lifetime_available()
         return payload
 
+    @property
+    def directional_battery_energy_issue(self) -> Mapping[str, object] | None:
+        """Report the energy rejection even when power has a separate failure."""
+        outcome = self._site_energy_fetch_diagnostics.get("last_outcome")
+        if outcome in ("request_error", "service_unavailable"):
+            return {"reason": outcome}
+        if self._service_backoff_active():
+            return {"reason": "service_backoff"}
+        rejected = self._site_energy_fetch_diagnostics.get("directional_battery_issue")
+        if isinstance(rejected, Mapping):
+            return dict(rejected)
+        return (
+            self._directional_energy_issue.as_dict()
+            if self._directional_energy_issue
+            else None
+        )
+
+    def restored_battery_total(self, flow: str) -> VerifiedBatteryTotal | None:
+        """Return the verified startup checkpoint separately from current flows."""
+        return self._directional_battery.restored_totals.get(
+            DIRECTIONAL_BATTERY_ENERGY_FIELDS.get(flow, "")
+        )
+
+    @property
+    def battery_energy_registration_ready(self) -> bool:
+        """Allow pending sensors only after safeguarding their first registration."""
+        return self._directional_battery.energy_registration_ready
+
+    async def async_prepare_battery_energy_registration(self) -> None:
+        """Restore totals even if the first cloud read fails or is delayed."""
+        await self._async_load_directional_battery_history(
+            self._site_energy_cache_generation
+        )
+
     async def async_prepare_directional_battery_power_registration(self) -> None:
         """Record first-use checkpoint state before creating the power entities."""
         await self._async_load_directional_battery_history(
@@ -1391,7 +1427,12 @@ class EnergyManager:
         self, generation: int, *, prepare_power_registration: bool = False
     ) -> bool:
         loaded = await self._directional_battery.async_load(
-            prepare_power_registration=prepare_power_registration
+            prepare_energy_registration=(
+                self._directional_battery_energy_enabled
+                and self._publish_directional_battery_state is not None
+                and self._directional_energy_active()
+            ),
+            prepare_power_registration=prepare_power_registration,
         )
         if self._site_energy_read_superseded(generation):
             return False
@@ -1441,17 +1482,10 @@ class EnergyManager:
         # needs to consume the new site context even if the response is malformed.
         power = self.directional_battery_power
         if (
-            power is not None
-            and not await self._async_load_directional_battery_history(generation)
-        ):
+            power is not None or self._directional_battery_energy_enabled
+        ) and not await self._async_load_directional_battery_history(generation):
             return
         if not cloud_due or self._service_backoff_active():
-            return
-        if (
-            power is None
-            and context_retry
-            and not await self._async_load_directional_battery_history(generation)
-        ):
             return
         self._site_energy_force_refresh = False
         if resume_directional:
@@ -1539,6 +1573,7 @@ class EnergyManager:
             return
         directional_totals: dict[str, tuple[float, int]] = {}
         report_issue = None
+        energy_issue = None
         directional_energy_blocked = False
         power_totals: dict[str, tuple[float, int]] = {}
         publish_power = False
@@ -1549,7 +1584,7 @@ class EnergyManager:
             and directional_battery_source_is_fresh(directional_source)
         ):
             if (
-                power is None or self._directional_battery.site_context_refresh_due()
+                self._directional_battery.site_context_refresh_due()
             ) and not await self._async_load_directional_battery_history(generation):
                 return
             energy_checkpoint = self._directional_battery.energy_save_checkpoint()
@@ -1570,7 +1605,8 @@ class EnergyManager:
                     ),
                 )
             )
-            report_issue = power_observation.issue or energy_observation.issue
+            energy_issue = energy_observation.issue
+            report_issue = power_observation.issue or energy_issue
             directional_totals = energy_observation.totals
             recovery = None
             if power is not None:
@@ -1624,7 +1660,7 @@ class EnergyManager:
                         directional_totals
                         and not await self._directional_battery.async_save()
                     ):
-                        report_issue = DirectionalBatteryIssue(
+                        report_issue = energy_issue = DirectionalBatteryIssue(
                             "energy_checkpoint_save_failed"
                         )
                         directional_totals = {}
@@ -1725,17 +1761,22 @@ class EnergyManager:
             "invalid_payload" if invalid_payload else "success"
         )
         if power is not None or self._directional_battery_energy_enabled:
+            clock_issue = None
             if directional_source is None:
-                report_issue = DirectionalBatteryIssue("invalid_report_date")
+                clock_issue = DirectionalBatteryIssue("invalid_report_date")
             elif progress == "future":
-                report_issue = DirectionalBatteryIssue("future_report")
+                clock_issue = DirectionalBatteryIssue("future_report")
             elif progress == "regressed":
-                report_issue = DirectionalBatteryIssue("regressed_report")
+                clock_issue = DirectionalBatteryIssue("regressed_report")
             elif not directional_battery_source_is_fresh(directional_source):
-                report_issue = DirectionalBatteryIssue("stale_report")
+                clock_issue = DirectionalBatteryIssue("stale_report")
+            if clock_issue is not None:
+                report_issue = energy_issue = clock_issue
             if invalid_payload or not accept:
                 self._site_energy_fetch_diagnostics["directional_battery_issue"] = (
-                    report_issue or DirectionalBatteryIssue("invalid_payload")
+                    energy_issue
+                    or report_issue
+                    or DirectionalBatteryIssue("invalid_payload")
                 ).as_dict()
         if invalid_payload:
             self._clear_directional_battery_flows()
@@ -1761,6 +1802,7 @@ class EnergyManager:
                 meta["directional_battery_confirmation_pending"] = True
             if report_issue:
                 meta["directional_battery_issue"] = report_issue.as_dict()
+            self._directional_energy_issue = energy_issue
             self._site_energy_meta = meta
             readings = power.snapshot.readings if power is not None else None
             if (

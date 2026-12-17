@@ -534,10 +534,7 @@ async def _async_setup_entry_impl(
             sessions.pop_all()
         firmware_catalog = get_firmware_catalog_manager(hass)
         evse_firmware_details = EvseFirmwareDetailsManager(lambda: coord.client)
-        gateway_software_update = GatewaySoftwareUpdateManager(
-            lambda: coord.client,
-            lambda: coord.inventory_view.type_device_serial_number("envoy"),
-        )
+        gateway_software_update = GatewaySoftwareUpdateManager.for_coordinator(coord)
         battery_schedule_editor = BatteryScheduleEditorManager(coord)
         evse_schedule_editor = EvseScheduleEditorManager(coord)
         setattr(coord, "firmware_catalog_manager", firmware_catalog)
