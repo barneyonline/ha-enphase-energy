@@ -276,37 +276,6 @@ Users migrating from the core Enphase Envoy integration can preserve compatible 
 
 </details>
 
-## Enphase cloud status
-
-Open **Service Status** in Home Assistant to check your site. **Cloud Reachable**
-can stay on while Enphase returns old readings or individual services fail.
-
-| Service Status | What it means |
-| --- | --- |
-| OK | No monitored service is reporting a problem. |
-| Degraded | A service is failing or a measurement is overdue. |
-| Outage | Multiple service groups are failing at the same time. |
-| Recovering | Some services have responded again. The integration is checking the others. |
-
-Check the stale readings attribute for the last measurement times and the retry
-schedule for the earliest times affected endpoints can be polled. Normal polling
-resumes automatically. Live power can continue over MQTT while cloud history
-is delayed. A stale energy total is the last verified reading. Missing power
-does not count as zero. Individual microinverters and arrays show **Unknown**
-once a power reading expires. If battery settings cannot be refreshed, the
-last reserve remains visible and affected controls stay unavailable until
-a successful read. A schedule read failure blocks schedule changes only.
-
-If **Enable Degraded Service Repairs** is already on, a sustained outage raises
-a warning after 15 minutes. It clears on recovery. Check **Update Status** for
-unconfirmed changes before retrying a control. Recovery checks never resubmit
-an export limit.
-
-[Service Status History](https://github.com/barneyonline/ha-enphase-energy/wiki/Service-Status-History)
-shows the last 30 days of checks from one monitoring account. A green badge can
-coexist with a failure in an optional service. Check the endpoint table for the
-affected feature and see [how the monitor works](docs/service-status.md).
-
 [![Tests](https://img.shields.io/github/actions/workflow/status/barneyonline/ha-enphase-energy/tests.yml?branch=main&label=tests)](https://github.com/barneyonline/ha-enphase-energy/actions/workflows/tests.yml)
 [![codecov](https://codecov.io/gh/barneyonline/ha-enphase-energy/graph/badge.svg?token=ichJ6LKzFK)](https://codecov.io/gh/barneyonline/ha-enphase-energy)
 [![Hassfest](https://img.shields.io/github/actions/workflow/status/barneyonline/ha-enphase-energy/hassfest.yml?branch=main&label=hassfest)](https://github.com/barneyonline/ha-enphase-energy/actions/workflows/hassfest.yml)
