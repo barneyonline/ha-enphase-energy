@@ -304,6 +304,7 @@ async def test_async_setup_entry_keeps_site_numbers_while_permission_unknown(
     coord.async_add_listener = MagicMock(side_effect=_capture_listener)
     coord._devices_inventory_ready = True  # noqa: SLF001
     coord.last_update_success = True
+    coord.battery_settings_read_failed = False
     coord.battery_reserve_editable = True
     coord.battery_shutdown_level_available = True
 

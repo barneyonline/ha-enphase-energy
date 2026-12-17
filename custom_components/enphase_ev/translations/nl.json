@@ -1330,28 +1330,48 @@
       "site_service_status": {
         "name": "Servicestatus",
         "state": {
+          "degraded": "Verminderd",
           "ok": "In orde",
-          "unknown": "Onbekend",
-          "degraded": "Verminderd"
+          "outage": "Storing",
+          "recovering": "Herstellend",
+          "unknown": "Onbekend"
         },
         "state_attributes": {
-          "degraded_services": {
-            "name": "Verminderde services"
-          },
           "degraded_endpoint_families": {
             "name": "Verminderde endpointfamilies"
-          },
-          "degraded_service_count": {
-            "name": "Aantal verminderde services"
           },
           "degraded_endpoint_family_count": {
             "name": "Aantal verminderde endpointfamilies"
           },
-          "metrics_available": {
-            "name": "Metrieken beschikbaar"
+          "degraded_service_count": {
+            "name": "Aantal verminderde services"
+          },
+          "degraded_services": {
+            "name": "Verminderde services"
           },
           "endpoint_failure_details": {
             "name": "Details van eindpuntfouten"
+          },
+          "live_power_source": {
+            "name": "Bron van actueel vermogen"
+          },
+          "metrics_available": {
+            "name": "Metrieken beschikbaar"
+          },
+          "next_retry_utc": {
+            "name": "Volgende poging"
+          },
+          "outage_started_utc": {
+            "name": "Begin van de storing"
+          },
+          "retry_schedule": {
+            "name": "Schema voor nieuwe pogingen"
+          },
+          "stale_sources": {
+            "name": "Verouderde metingen"
+          },
+          "suppressed_services": {
+            "name": "Opgeschorte diensten"
           }
         }
       },
@@ -2997,6 +3017,10 @@
     }
   },
   "issues": {
+    "cloud_outage": {
+      "title": "Storing in de Enphase-cloud",
+      "description": "Enkele diensten zijn niet beschikbaar voor locatie {site_id}. Er wordt automatisch opnieuw geprobeerd."
+    },
     "reauth_required": {
       "title": "Enphase Energy vereist herauthenticatie",
       "description": "Site {site_id} vereist bijgewerkte sessieheaders. Authenticeer opnieuw."

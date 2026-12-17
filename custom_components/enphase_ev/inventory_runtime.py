@@ -30,6 +30,7 @@ from .device_types import (
 from .log_redaction import redact_site_id, redact_text
 from .inventory_payload_helpers import hems_devices_groups
 from .inverter_inventory import async_fetch_inverter_pages
+from .inverter_power import InverterPower, inverter_power
 from .inverter_telemetry_cooldown import (
     async_clear_inverter_telemetry_cooldown,
     async_restore_inverter_telemetry_cooldown,
@@ -216,6 +217,7 @@ class InventoryRuntime:
         self._hems_devices_auth_backoff_until: float | None = None
         self._inverter_parameter_last_request_mono: float | None = None
         self._inverter_diagnostic_attempts: dict[str, float] = {}
+        self._expired_inverter_power: dict[str, datetime] = {}
         self._unverified_gateway_serials: frozenset[str] = frozenset()
         self._gateway_inventory_empty = False
         self._gateway_inventory_observed = False
@@ -3677,6 +3679,8 @@ class InventoryRuntime:
                     and now_mono - last_success > parameter_stale_after
                 ):
                     stale_pairs.add((serial, canonical))
+                    if canonical == "power":
+                        self._expired_inverter_power[serial] = dt_util.utcnow()
             for serial, canonical in stale_pairs:
                 self._remove_inverter_parameter(
                     cached_by_serial,
@@ -3889,6 +3893,8 @@ class InventoryRuntime:
             if result.authoritative_serials:
                 updated_parameter_count += 1
             for serial in result.authoritative_serials:
+                if canonical == "power":
+                    self._expired_inverter_power.pop(serial, None)
                 retained_cached_pairs.discard((serial, canonical))
                 freshness_for_serial = freshness_by_serial.get(serial)
                 if freshness_for_serial is not None:
@@ -4012,6 +4018,7 @@ class InventoryRuntime:
         coord = self.coordinator
         now = time.monotonic()
         if not self.include_inverters:
+            self._expired_inverter_power.clear()
             self._update_shared_state(
                 _inverters_inventory_cache_until=None,
                 _inverters_inventory_payload=None,
@@ -4467,6 +4474,11 @@ class InventoryRuntime:
             if not panel_info_out:
                 panel_info_out = None
 
+        self._expired_inverter_power = {
+            serial: expired
+            for serial, expired in self._expired_inverter_power.items()
+            if serial in inverter_data
+        }
         self._update_shared_state(
             _inverters_inventory_payload=inventory_payload,
             _inverter_status_payload=status_payload,
@@ -4583,6 +4595,10 @@ class InventoryRuntime:
         serials = [str(sn) for sn in order_values if sn in data]
         serials.extend(str(sn) for sn in data.keys())
         return [sn for sn in dict.fromkeys(serials) if sn]
+
+    def inverter_power(self, members: tuple[str, ...]) -> InverterPower | None:
+        """Share expiry evidence between individual and array sensors."""
+        return inverter_power(self.coordinator, members, self._expired_inverter_power)
 
     def inverter_data(self, serial: str) -> dict[str, object] | None:
         """Return normalized inverter snapshot for a serial."""

@@ -274,7 +274,13 @@ CLOUD_ERROR_CODE_STATES: tuple[str, ...] = (
     "dns_error",
     "network_error",
 )
-SITE_SERVICE_STATUS_STATES: tuple[str, ...] = ("ok", "degraded", "unknown")
+SITE_SERVICE_STATUS_STATES: tuple[str, ...] = (
+    "ok",
+    "degraded",
+    "outage",
+    "recovering",
+    "unknown",
+)
 
 
 def _grid_profile_sensor_discovery(coord: EnphaseCoordinator) -> bool | None:
@@ -3426,6 +3432,9 @@ class EnphaseSiteServiceStatusSensor(_SiteBaseEntity):
             "degraded_services",
             "degraded_endpoint_families",
             "endpoint_failure_details",
+            "stale_sources",
+            "suppressed_services",
+            "retry_schedule",
         }
     )
 
@@ -3438,6 +3447,11 @@ class EnphaseSiteServiceStatusSensor(_SiteBaseEntity):
         )
         self._metrics_snapshot: dict[str, object] | None = self._read_metrics()
 
+    @property
+    def available(self) -> bool:
+        """Keep the diagnostic visible even when a core refresh fails."""
+        return True
+
     def _read_metrics(self) -> dict[str, object] | None:
         collect_site_metrics = getattr(self._coord, "collect_site_metrics", None)
         if not callable(collect_site_metrics):
@@ -3446,7 +3460,9 @@ class EnphaseSiteServiceStatusSensor(_SiteBaseEntity):
             metrics = collect_site_metrics()
         except Exception:  # noqa: BLE001
             return None
-        return metrics if isinstance(metrics, dict) else None
+        if not isinstance(metrics, dict):
+            return None
+        return metrics
 
     @callback
     def _handle_coordinator_update(self) -> None:
@@ -3470,17 +3486,20 @@ class EnphaseSiteServiceStatusSensor(_SiteBaseEntity):
         degraded_endpoint_families = self._string_list(
             metrics.get("degraded_endpoint_families")
         )
+        if metrics.get("incident_phase") in ("outage", "recovering"):
+            return metrics["incident_phase"]
         if degraded_services or degraded_endpoint_families:
             return "degraded"
         return "ok"
 
     @property
     def icon(self) -> Any:
-        if self.native_value == "degraded":
-            return "mdi:cloud-alert"
-        if self.native_value == "unknown":
-            return "mdi:cloud-question"
-        return "mdi:cloud-check"
+        return {
+            "outage": "mdi:cloud-off-outline",
+            "recovering": "mdi:cloud-sync",
+            "degraded": "mdi:cloud-alert",
+            "unknown": "mdi:cloud-question",
+        }.get(self.native_value, "mdi:cloud-check")
 
     @property
     def extra_state_attributes(self) -> Any:
@@ -3526,6 +3545,15 @@ class EnphaseSiteServiceStatusSensor(_SiteBaseEntity):
             "metrics_available": metrics_available,
             "endpoint_failure_details": failure_details,
         }
+        for key in (
+            "outage_started_utc",
+            "stale_sources",
+            "live_power_source",
+            "retry_schedule",
+            "next_retry_utc",
+            "suppressed_services",
+        ):
+            attrs[key] = metrics.get(key)
         attrs.update(self._cloud_diag_attrs())
         return attrs
 
@@ -4262,6 +4290,14 @@ class EnphaseSystemProfileStatusSensor(_SiteBaseEntity):
             "available_profile_keys": self._coord.battery_profile_option_keys,
             "available_profile_labels": labels,
         }
+        if self._coord.battery_settings_read_failed:
+            attrs["settings_stale"] = True
+            settings_read = self._coord.endpoint_family_last_success_utc(
+                "battery_settings"
+            )
+            attrs["settings_last_success_utc"] = (
+                settings_read.isoformat() if settings_read else None
+            )
         attrs["supports_mqtt"] = getattr(self._coord, "battery_supports_mqtt", None)
         attrs["polling_interval_seconds"] = getattr(
             self._coord, "battery_profile_polling_interval", None

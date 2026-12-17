@@ -2443,3 +2443,29 @@ async def test_site_energy_fetch_diagnostics_before_first_success(hass, config_e
     diag = await diagnostics.async_get_config_entry_diagnostics(hass, config_entry)
     assert diag["site_energy"]["flows"] is None
     assert diag["site_energy"]["fetch"]["last_outcome"] == "request_error"
+
+
+async def test_cloud_incident_downloads(hass, config_entry, coordinator_factory):
+    coord = coordinator_factory(serials=[RANDOM_SERIAL])
+    for family in ("battery_status", "system_events", "current_power"):
+        coord.note_endpoint_family_failure(family, TimeoutError())
+    coord._endpoint_family_state("battery_settings").support_state = "suppressed"
+    stamp = datetime.now(timezone.utc) - timedelta(hours=2)
+    coord.observe_cloud_incident(
+        {RANDOM_SERIAL: {"last_reported_at": stamp.isoformat()}}
+    )
+    config_entry.runtime_data = EnphaseRuntimeData(coordinator=coord)
+    device = dr.async_get(hass).async_get_or_create(
+        config_entry_id=config_entry.entry_id,
+        identifiers={(DOMAIN, f"site:{RANDOM_SITE_ID}")},
+        manufacturer="Enphase",
+        name="Site",
+    )
+    entry = await diagnostics.async_get_config_entry_diagnostics(hass, config_entry)
+    site = await diagnostics.async_get_device_diagnostics(hass, config_entry, device)
+    for metrics in (entry["coordinator"]["site_metrics"], site["site_metrics"]):
+        assert metrics["incident_phase"] == "outage"
+        assert metrics["stale_sources"] == {"charger": stamp.isoformat()}
+        assert metrics["suppressed_services"] == ["battery_settings"]
+        assert metrics["next_retry_utc"] == min(metrics["retry_schedule"].values())
+        assert RANDOM_SERIAL not in json.dumps(metrics, default=str)

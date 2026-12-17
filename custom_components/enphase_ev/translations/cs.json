@@ -1330,28 +1330,48 @@
       "site_service_status": {
         "name": "Stav služby",
         "state": {
+          "degraded": "Snížený výkon",
           "ok": "V pořádku",
-          "unknown": "Neznámý",
-          "degraded": "Snížený výkon"
+          "outage": "Výpadek",
+          "recovering": "Obnovování",
+          "unknown": "Neznámý"
         },
         "state_attributes": {
-          "degraded_services": {
-            "name": "Služby se sníženým výkonem"
-          },
           "degraded_endpoint_families": {
             "name": "Skupiny koncových bodů se sníženým výkonem"
-          },
-          "degraded_service_count": {
-            "name": "Počet služeb se sníženým výkonem"
           },
           "degraded_endpoint_family_count": {
             "name": "Počet skupin koncových bodů se sníženým výkonem"
           },
-          "metrics_available": {
-            "name": "Metriky dostupné"
+          "degraded_service_count": {
+            "name": "Počet služeb se sníženým výkonem"
+          },
+          "degraded_services": {
+            "name": "Služby se sníženým výkonem"
           },
           "endpoint_failure_details": {
             "name": "Podrobnosti selhání koncových bodů"
+          },
+          "live_power_source": {
+            "name": "Zdroj aktuálního výkonu"
+          },
+          "metrics_available": {
+            "name": "Metriky dostupné"
+          },
+          "next_retry_utc": {
+            "name": "Další pokus"
+          },
+          "outage_started_utc": {
+            "name": "Začátek výpadku"
+          },
+          "retry_schedule": {
+            "name": "Plán opakování"
+          },
+          "stale_sources": {
+            "name": "Zastaralé údaje"
+          },
+          "suppressed_services": {
+            "name": "Pozastavené služby"
           }
         }
       },
@@ -2997,6 +3017,10 @@
     }
   },
   "issues": {
+    "cloud_outage": {
+      "title": "Výpadek cloudu Enphase",
+      "description": "Některé služby pro lokalitu {site_id} nejsou dostupné. Pokusy se automaticky opakují."
+    },
     "reauth_required": {
       "title": "Enphase Energy vyžaduje reautentizaci",
       "description": "Lokalita {site_id} vyžaduje aktualizované hlavičky relace. Proveďte reautentizaci."

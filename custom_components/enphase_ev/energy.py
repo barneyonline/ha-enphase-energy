@@ -237,6 +237,11 @@ class EnergyManager:
         return dict(self._site_energy_meta)
 
     @property
+    def source_timestamp(self) -> datetime | None:
+        """Return the accepted report clock even when directional flows expire."""
+        return self._site_energy_source_timestamp
+
+    @property
     def site_energy_fetch_diagnostics(self) -> dict[str, object]:
         """Return detached fetch outcomes without exception text or payloads."""
         return dict(self._site_energy_fetch_diagnostics)

@@ -1330,28 +1330,48 @@
       "site_service_status": {
         "name": "Paslaugos būsena",
         "state": {
+          "degraded": "Suprastėjusi",
           "ok": "Gerai",
-          "unknown": "Nežinoma",
-          "degraded": "Suprastėjusi"
+          "outage": "Sutrikimas",
+          "recovering": "Atkuriama",
+          "unknown": "Nežinoma"
         },
         "state_attributes": {
-          "degraded_services": {
-            "name": "Suprastėjusios paslaugos"
-          },
           "degraded_endpoint_families": {
             "name": "Suprastėjusios galinių taškų grupės"
-          },
-          "degraded_service_count": {
-            "name": "Suprastėjusių paslaugų skaičius"
           },
           "degraded_endpoint_family_count": {
             "name": "Suprastėjusių galinių taškų grupių skaičius"
           },
-          "metrics_available": {
-            "name": "Metrikos pasiekiamos"
+          "degraded_service_count": {
+            "name": "Suprastėjusių paslaugų skaičius"
+          },
+          "degraded_services": {
+            "name": "Suprastėjusios paslaugos"
           },
           "endpoint_failure_details": {
             "name": "Galinių taškų klaidų informacija"
+          },
+          "live_power_source": {
+            "name": "Dabartinės galios šaltinis"
+          },
+          "metrics_available": {
+            "name": "Metrikos pasiekiamos"
+          },
+          "next_retry_utc": {
+            "name": "Kitas bandymas"
+          },
+          "outage_started_utc": {
+            "name": "Sutrikimo pradžia"
+          },
+          "retry_schedule": {
+            "name": "Bandymų tvarkaraštis"
+          },
+          "stale_sources": {
+            "name": "Pasenę rodmenys"
+          },
+          "suppressed_services": {
+            "name": "Sustabdytos paslaugos"
           }
         }
       },
@@ -2997,6 +3017,10 @@
     }
   },
   "issues": {
+    "cloud_outage": {
+      "title": "„Enphase“ debesijos sutrikimas",
+      "description": "Kai kurios objekto {site_id} paslaugos nepasiekiamos. Bandymai kartojami automatiškai."
+    },
     "reauth_required": {
       "title": "Enphase Energy reikia perautentifikavimo",
       "description": "Vietai {site_id} reikia atnaujintų sesijos antraščių. Prašome perautentifikuoti."

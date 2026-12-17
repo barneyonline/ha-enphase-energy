@@ -868,6 +868,17 @@ def build_followup_plan(owner: object, *, force_full: bool = False) -> RefreshPl
                 "_async_refresh_hems_devices",
             )
         )
+    incident = getattr(owner, "cloud_incident", None)
+    if incident is not None and incident.phase in ("outage", "recovering"):
+        deferred = getattr(owner, "deferred_retries")(
+            {
+                task.endpoint_family
+                for task in (*parallel, *ordered, *history)
+                if task.endpoint_family
+            }
+        )
+        for group in (parallel, ordered, history):
+            group[:] = [task for task in group if task.endpoint_family not in deferred]
     return _plan_from_stages(
         RefreshStage(
             defer_topology=True,

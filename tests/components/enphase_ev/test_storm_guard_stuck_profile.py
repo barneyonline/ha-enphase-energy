@@ -1006,7 +1006,8 @@ async def test_later_settings_can_block_recovery_from_an_older_scheduled_profile
     try:
         await profile_entered.wait()
         clock.tick(timedelta(seconds=1))
-        assert await runtime.async_refresh_battery_settings(force=True)
+        accepted = await runtime.async_refresh_battery_settings(force=True)
+        assert accepted is (newer_system_task is not None)
     finally:
         release_profile.set()
         await profile

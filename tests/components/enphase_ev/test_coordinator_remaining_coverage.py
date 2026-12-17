@@ -221,7 +221,7 @@ def test_endpoint_family_retry_after_http_date_and_invalid_fallback(
         coord._note_endpoint_family_failure("battery_status", invalid_err) is True
     )  # noqa: SLF001
     battery_health = coord._endpoint_family_state("battery_status")  # noqa: SLF001
-    assert battery_health.next_retry_mono == pytest.approx(2_300.0)
+    assert battery_health.next_retry_mono == pytest.approx(2_060.0)
 
 
 def test_endpoint_family_suppression_recovery_and_metrics(

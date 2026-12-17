@@ -1330,28 +1330,48 @@
       "site_service_status": {
         "name": "Stato del servizio",
         "state": {
+          "degraded": "Degradato",
           "ok": "Operativo",
-          "unknown": "Sconosciuto",
-          "degraded": "Degradato"
+          "outage": "Interruzione",
+          "recovering": "Ripristino",
+          "unknown": "Sconosciuto"
         },
         "state_attributes": {
-          "degraded_services": {
-            "name": "Servizi degradati"
-          },
           "degraded_endpoint_families": {
             "name": "Famiglie di endpoint degradate"
-          },
-          "degraded_service_count": {
-            "name": "Conteggio servizi degradati"
           },
           "degraded_endpoint_family_count": {
             "name": "Conteggio famiglie di endpoint degradate"
           },
-          "metrics_available": {
-            "name": "Metriche disponibili"
+          "degraded_service_count": {
+            "name": "Conteggio servizi degradati"
+          },
+          "degraded_services": {
+            "name": "Servizi degradati"
           },
           "endpoint_failure_details": {
             "name": "Dettagli degli errori degli endpoint"
+          },
+          "live_power_source": {
+            "name": "Fonte della potenza in tempo reale"
+          },
+          "metrics_available": {
+            "name": "Metriche disponibili"
+          },
+          "next_retry_utc": {
+            "name": "Prossimo tentativo"
+          },
+          "outage_started_utc": {
+            "name": "Inizio interruzione"
+          },
+          "retry_schedule": {
+            "name": "Piano dei tentativi"
+          },
+          "stale_sources": {
+            "name": "Letture obsolete"
+          },
+          "suppressed_services": {
+            "name": "Servizi sospesi"
           }
         }
       },
@@ -2997,6 +3017,10 @@
     }
   },
   "issues": {
+    "cloud_outage": {
+      "title": "Interruzione del cloud Enphase",
+      "description": "Alcuni servizi non sono disponibili per il sito {site_id}. I tentativi proseguono automaticamente."
+    },
     "reauth_required": {
       "title": "Enphase Energy richiede riautenticazione",
       "description": "Il sito {site_id} richiede intestazioni di sessione aggiornate. Esegui la riautenticazione."

@@ -1330,28 +1330,48 @@
       "site_service_status": {
         "name": "Dienststatus",
         "state": {
+          "degraded": "Beeinträchtigt",
           "ok": "In Ordnung",
-          "unknown": "Unbekannt",
-          "degraded": "Beeinträchtigt"
+          "outage": "Ausfall",
+          "recovering": "Wiederherstellung",
+          "unknown": "Unbekannt"
         },
         "state_attributes": {
-          "degraded_services": {
-            "name": "Beeinträchtigte Dienste"
-          },
           "degraded_endpoint_families": {
             "name": "Beeinträchtigte Endpunktfamilien"
-          },
-          "degraded_service_count": {
-            "name": "Anzahl beeinträchtigter Dienste"
           },
           "degraded_endpoint_family_count": {
             "name": "Anzahl beeinträchtigter Endpunktfamilien"
           },
-          "metrics_available": {
-            "name": "Metriken verfügbar"
+          "degraded_service_count": {
+            "name": "Anzahl beeinträchtigter Dienste"
+          },
+          "degraded_services": {
+            "name": "Beeinträchtigte Dienste"
           },
           "endpoint_failure_details": {
             "name": "Details zu Endpunktfehlern"
+          },
+          "live_power_source": {
+            "name": "Quelle der aktuellen Leistung"
+          },
+          "metrics_available": {
+            "name": "Metriken verfügbar"
+          },
+          "next_retry_utc": {
+            "name": "Nächster Versuch"
+          },
+          "outage_started_utc": {
+            "name": "Beginn des Ausfalls"
+          },
+          "retry_schedule": {
+            "name": "Wiederholungsplan"
+          },
+          "stale_sources": {
+            "name": "Veraltete Messwerte"
+          },
+          "suppressed_services": {
+            "name": "Ausgesetzte Dienste"
           }
         }
       },
@@ -2997,6 +3017,10 @@
     }
   },
   "issues": {
+    "cloud_outage": {
+      "title": "Störung der Enphase-Cloud",
+      "description": "Einige Dienste für Anlage {site_id} sind nicht verfügbar. Weitere Versuche erfolgen automatisch."
+    },
     "reauth_required": {
       "title": "Enphase Energy benötigt Reauthentifizierung",
       "description": "Standort {site_id} benötigt aktualisierte Sitzungs-Header. Bitte erneut authentifizieren."

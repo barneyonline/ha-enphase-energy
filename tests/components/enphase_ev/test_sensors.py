@@ -1540,6 +1540,7 @@ def test_system_profile_status_sensor_states():
         battery_site_status_severity="info",
         battery_feature_details={"HEMS_EV_Custom_Schedule": True},
         battery_profile_evse_device={"uuid": "evse-1"},
+        battery_settings_read_failed=False,
     )
     sensor = EnphaseSystemProfileStatusSensor(coord)
     assert sensor.available is True

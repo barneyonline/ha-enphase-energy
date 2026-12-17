@@ -52,11 +52,13 @@ from homeassistant.helpers.update_coordinator import (
 )
 from homeassistant.util import dt as dt_util
 
+from .cloud_incident import CloudIncident, stale_sources, transient_failure
 from .cloud_retry import (
     ReadCooldown,
     is_transport_failure,
     retry_after_delay,
     site_read_delay,
+    transient_backoff_delay,
 )
 from .evse_status_health import EvseStatusHealth, EvseStatusObservation
 
@@ -167,7 +169,11 @@ from .const import (
     DEFAULT_SESSION_HISTORY_INTERVAL_MIN,
 )
 from .battery_runtime import BatteryRuntime
-from .coordinator_diagnostics import CoordinatorDiagnostics, is_visible_endpoint_failure
+from .coordinator_diagnostics import (
+    CoordinatorDiagnostics,
+    affects_service_status,
+    is_visible_endpoint_failure,
+)
 from .current_power_runtime import CurrentPowerRuntime, CurrentPowerSample
 from .directional_battery_energy import (
     directional_battery_entities_loaded,
@@ -333,6 +339,7 @@ from .voltage import (
 )
 
 if TYPE_CHECKING:
+    from .inverter_power import InverterPower
     from .live_status import LiveStatusRuntime
     from .reload_snapshot import ReloadSnapshot
     from .runtime_data import EnphaseConfigEntry
@@ -1273,6 +1280,7 @@ class EnphaseCoordinator(
         self.inventory_runtime = InventoryRuntime(self, state=self.inventory_state)
         self.discovery_snapshot = DiscoverySnapshotManager(self, self.discovery_state)
         self.inventory_view = InventoryView(self)
+        self.cloud_incident = CloudIncident()
         self.diagnostics = CoordinatorDiagnostics(self)
         self.refresh_runner = RefreshRunner(self)
         self._endpoint_family_policies = self._build_endpoint_family_policies()
@@ -1476,6 +1484,9 @@ class EnphaseCoordinator(
                 getattr(self, "_last_error", None),
                 getattr(self, "last_failure_status", None),
                 freeze_endpoint_health(endpoint_health),
+                self.cloud_incident,
+                self.battery_settings_read_failed,
+                self.battery_schedule_read_failed,
             ),
             runtime_revisions=tuple(
                 sorted(self._runtime_publication_revisions.items())
@@ -2080,6 +2091,55 @@ class EnphaseCoordinator(
 
         return self._endpoint_family_next_retry_mono(family)
 
+    def observe_cloud_incident(self, data: Mapping[str, Mapping[str, object]]) -> None:
+        """Observe the pending publication rather than the preceding poll."""
+        now = dt_util.utcnow()
+        failed = set()
+        for family, state in self._endpoint_family_health.items():
+            if not affects_service_status(self, family, state.last_status):
+                continue
+            policy = self._endpoint_family_policies.get(family)
+            group = getattr(policy, "service_group", None) or family
+            if transient_failure(state) or (
+                group in self.cloud_incident.affected and state.consecutive_failures
+            ):
+                failed.add(group)
+        if not self.evse_status_available:
+            failed.add("charger")
+        if not self.energy.service_available:
+            failed.add("energy")
+        self.cloud_incident = self.cloud_incident.observe(
+            frozenset(failed), stale_sources(self, now, data), now
+        )
+        self.diagnostics.reconcile_outage(now)
+
+    def endpoint_retry_summary(self, now: datetime) -> tuple[dict[str, str], list[str]]:
+        """Return future retry times and families suppressed by capability checks."""
+        schedule = {}
+        suppressed = []
+        for family, health in self._endpoint_family_health.items():
+            if (
+                health.cooldown_active
+                and health.next_retry_utc is not None
+                and health.next_retry_utc > now
+            ):
+                schedule[family] = health.next_retry_utc.isoformat()
+            if health.support_state == "suppressed":
+                suppressed.append(family)
+        return schedule, sorted(suppressed)
+
+    def deferred_retries(self, families: set[str]) -> set[str]:
+        """Prefer the oldest repeated failures, preserving the first retry."""
+        due = {
+            family: (
+                state.last_request_utc.timestamp() if state.last_request_utc else 0.0
+            )
+            for family in families
+            if (state := self._endpoint_family_health.get(family))
+            and state.consecutive_failures > 1
+        }
+        return set(sorted(due, key=lambda family: (due[family], family))[2:])
+
     def _endpoint_family_policy(self, family: str) -> EndpointFamilyPolicy | None:
         return self._endpoint_family_policies.get(family)
 
@@ -2203,7 +2263,7 @@ class EnphaseCoordinator(
         self,
         family: str,
         *,
-        previous_wait_active: bool,
+        previous_failure_active: bool,
         previous_support_state: str,
         health: EndpointFamilyHealth,
         status: int | None = None,
@@ -2222,7 +2282,7 @@ class EnphaseCoordinator(
                 round(delay_s, 1) if isinstance(delay_s, (int, float)) else None,
             )
             return
-        if not previous_wait_active and health.cooldown_active:
+        if not previous_failure_active and health.cooldown_active:
             _LOGGER.info(
                 "Endpoint family %s entered cooldown for site %s (status=%s, retry_in_s=%s)",
                 family,
@@ -2232,7 +2292,7 @@ class EnphaseCoordinator(
             )
             return
         if (
-            (previous_wait_active or previous_support_state == "suppressed")
+            (previous_failure_active or previous_support_state == "suppressed")
             and not health.cooldown_active
             and health.support_state in {"unknown", "supported"}
         ):
@@ -2252,7 +2312,7 @@ class EnphaseCoordinator(
         if policy is None:
             return
         health = self._endpoint_family_state(family)
-        previous_wait_active = self._endpoint_family_wait_active(family)
+        previous_failure_active = health.consecutive_failures > 0
         previous_support_state = health.support_state
         now_mono = time.monotonic()
         now_utc = dt_util.utcnow()
@@ -2282,7 +2342,7 @@ class EnphaseCoordinator(
             self.discovery_snapshot.schedule_save(reuse_inventory=True)
         self._record_endpoint_family_transition(
             family,
-            previous_wait_active=previous_wait_active,
+            previous_failure_active=previous_failure_active,
             previous_support_state=previous_support_state,
             health=health,
         )
@@ -2294,7 +2354,7 @@ class EnphaseCoordinator(
         ):
             return False
         health = self._endpoint_family_state(family)
-        previous_wait_active = self._endpoint_family_wait_active(family)
+        previous_failure_active = health.consecutive_failures > 0
         previous_support_state = health.support_state
         now_utc = dt_util.utcnow()
         now_mono = time.monotonic()
@@ -2313,6 +2373,18 @@ class EnphaseCoordinator(
         delay = self._endpoint_family_backoff_delay(family, health.consecutive_failures)
         if policy.retry_first_disconnect_early:
             delay = site_read_delay(cause, health.consecutive_failures, delay)
+        # Provider outages do not establish that a site lacks a feature.
+        transient = transient_failure(health)
+        if transient:
+            # Preserve the normal rate-limit window, including slower VPP reads.
+            cap = (
+                900.0
+                if status == 429
+                else transient_backoff_delay(health.consecutive_failures)
+            )
+            delay = min(delay, cap)
+            if health.support_state == "suppressed":
+                health.support_state = "unknown"
         retry_after_delay = self._retry_after_delay(err)
         if retry_after_delay is not None:
             delay = max(delay, retry_after_delay)
@@ -2322,8 +2394,10 @@ class EnphaseCoordinator(
             and health.next_retry_mono is not None
         ):
             delay = max(delay, health.next_retry_mono - now_mono)
-        if policy.suppress_after_failures is not None and (
-            health.consecutive_failures >= int(policy.suppress_after_failures)
+        if (
+            not transient
+            and policy.suppress_after_failures is not None
+            and (health.consecutive_failures >= int(policy.suppress_after_failures))
         ):
             health.support_state = "suppressed"
             if policy.max_backoff_s is not None:
@@ -2352,7 +2426,7 @@ class EnphaseCoordinator(
             self.discovery_snapshot.schedule_save(reuse_inventory=True)
         self._record_endpoint_family_transition(
             family,
-            previous_wait_active=previous_wait_active,
+            previous_failure_active=previous_failure_active,
             previous_support_state=previous_support_state,
             health=health,
             status=status,
@@ -3541,6 +3615,23 @@ class EnphaseCoordinator(
     def iter_inverter_serials(self) -> list[str]:
         return self.inventory_runtime.iter_inverter_serials()
 
+    def inverter_power(self, members: tuple[str, ...]) -> InverterPower | None:
+        return self.inventory_runtime.inverter_power(members)
+
+    def inverter_power_received_mono(self, serial: str) -> float | None:
+        """Return the acquisition clock for one inverter's power reading."""
+        return cast(
+            float | None,
+            self._inverter_parameter_success_mono.get(serial, {}).get("power"),
+        )
+
+    @property
+    def inverter_power_expiry_seconds(self) -> float:
+        return (
+            self._endpoint_family_policies["inverter_parameter_telemetry"].stale_after_s
+            or 1800.0
+        )
+
     def inverter_data(self, serial: str) -> dict[str, object] | None:
         return self.inventory_runtime.inverter_data(serial)
 
@@ -4662,6 +4753,7 @@ class EnphaseCoordinator(
                         data = timeseries_rows
                 if self.cached_reload:
                     self.evse_runtime.schedule_reload_read_expiry(data)
+                self.observe_cloud_incident(data)
                 snapshot = self._build_integration_snapshot(data)
                 completing_reload = (
                     self._reload_core_pending
@@ -4688,6 +4780,7 @@ class EnphaseCoordinator(
                 raise
             except BaseException:
                 outcome = "failed"
+                self.observe_cloud_incident(self.data or {})
                 raise
             finally:
                 self._record_refresh_pipeline_performance(context, outcome=outcome)
@@ -7791,6 +7884,23 @@ class EnphaseCoordinator(
         if getattr(self, "_battery_profile", None) is not None:
             return True
         return bool(self.battery_profile_option_keys)
+
+    @property
+    def battery_settings_read_failed(self) -> bool:
+        """Cached battery settings remain display-only after a failed read."""
+        return (
+            self.battery_runtime.settings_read_failed
+            or self.endpoint_family_has_failures("battery_settings")
+        )
+
+    @property
+    def battery_schedule_read_failed(self) -> bool:
+        """Schedule writes need both the settings and schedule readbacks."""
+        return (
+            self.battery_settings_read_failed
+            or self.battery_runtime.schedules_read_failed
+            or self.endpoint_family_has_failures("battery_schedules")
+        )
 
     @property
     def battery_system_task(self) -> bool | None:

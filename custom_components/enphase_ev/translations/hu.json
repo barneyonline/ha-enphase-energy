@@ -1330,28 +1330,48 @@
       "site_service_status": {
         "name": "Szolgáltatás állapota",
         "state": {
+          "degraded": "Korlátozott",
           "ok": "Rendben",
-          "unknown": "Ismeretlen",
-          "degraded": "Korlátozott"
+          "outage": "Kiesés",
+          "recovering": "Helyreállítás",
+          "unknown": "Ismeretlen"
         },
         "state_attributes": {
-          "degraded_services": {
-            "name": "Korlátozott szolgáltatások"
-          },
           "degraded_endpoint_families": {
             "name": "Korlátozott végpontcsaládok"
-          },
-          "degraded_service_count": {
-            "name": "Korlátozott szolgáltatások száma"
           },
           "degraded_endpoint_family_count": {
             "name": "Korlátozott végpontcsaládok száma"
           },
-          "metrics_available": {
-            "name": "Mérőszámok elérhetők"
+          "degraded_service_count": {
+            "name": "Korlátozott szolgáltatások száma"
+          },
+          "degraded_services": {
+            "name": "Korlátozott szolgáltatások"
           },
           "endpoint_failure_details": {
             "name": "Végponti hibák részletei"
+          },
+          "live_power_source": {
+            "name": "Pillanatnyi teljesítmény forrása"
+          },
+          "metrics_available": {
+            "name": "Mérőszámok elérhetők"
+          },
+          "next_retry_utc": {
+            "name": "Következő kísérlet"
+          },
+          "outage_started_utc": {
+            "name": "Kiesés kezdete"
+          },
+          "retry_schedule": {
+            "name": "Újrapróbálkozások ütemezése"
+          },
+          "stale_sources": {
+            "name": "Elavult mérések"
+          },
+          "suppressed_services": {
+            "name": "Felfüggesztett szolgáltatások"
           }
         }
       },
@@ -2997,6 +3017,10 @@
     }
   },
   "issues": {
+    "cloud_outage": {
+      "title": "Az Enphase felhőszolgáltatás zavara",
+      "description": "Egyes szolgáltatások nem érhetők el a(z) {site_id} helyszínen. Az újrapróbálkozás automatikus."
+    },
     "reauth_required": {
       "title": "Enphase Energy újrahitelesítést igényel",
       "description": "A(z) {site_id} helyszín frissített munkamenet-fejléceket igényel. Kérjük, hitelesítsen újra."

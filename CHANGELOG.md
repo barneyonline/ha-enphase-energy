@@ -4,6 +4,13 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+### Cloud reliability
+
+- Show outages, recovery, overdue readings and retry times on **Service Status**. The existing degraded-service Repairs setting also covers prolonged outages.
+- Retry temporary server and connection failures sooner, stagger recovery reads and limit how long event requests can delay other updates.
+- Block battery changes that depend on failed settings or schedule reads until those reads recover.
+- Keep verified battery energy totals visible with a stale marker. Show Unknown for expired microinverter and array measurements and unverified clear alarm states. Flag prolonged unconfirmed export limits in **Update Status**.
+
 ### 🐛 Bug fixes
 
 - Retry an unconfirmed **Export Limit** change from the IQ Gateway dropdown by selecting the same option again. The saved settings must match. Both the dropdown and admin actions allow repeated retries with a fresh gateway check and at least ten minutes between attempts. Longer Enphase cooldowns still apply.

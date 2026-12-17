@@ -1878,13 +1878,13 @@ def test_site_read_retry_preserves_failure_and_provider_limits(
         return (health.next_retry_utc - health.last_failure_utc).total_seconds()
 
     assert delay("inverter_inventory", TimeoutError()) == 30
-    assert delay("inverter_inventory", TimeoutError()) == 3600
+    assert delay("inverter_inventory", TimeoutError()) == 120
     assert delay("battery_status", http_error("600")) == 600
-    assert delay("battery_schedules", http_error(status=503)) == 300
+    assert delay("battery_schedules", http_error(status=503)) == 60
     truncated = aiohttp.ClientPayloadError()
     truncated.__cause__ = ConnectionResetError()
     assert delay("inverter_status", truncated) == 30
-    assert delay("battery_settings", aiohttp.ClientPayloadError()) == 300
+    assert delay("battery_settings", aiohttp.ClientPayloadError()) == 60
     assert (
         delay(
             "battery_site_settings",

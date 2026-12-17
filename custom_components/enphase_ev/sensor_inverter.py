@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 import math
 from typing import Any, cast
 
 from homeassistant.components.sensor import (
     RestoreSensor,
     SensorDeviceClass,
-    SensorEntity,
     SensorStateClass,
 )
 from homeassistant.const import UnitOfEnergy, UnitOfPower
@@ -18,7 +18,6 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from .const import DOMAIN
 from .coordinator import EnphaseCoordinator
 from .inverter_telemetry_cooldown import inverter_telemetry_status_attributes
-from .parsing_helpers import coerce_optional_float
 from .runtime_helpers import (
     coerce_optional_text as _gateway_clean_text,
 )
@@ -41,7 +40,7 @@ def _microinverter_device_info(coord: EnphaseCoordinator) -> DeviceInfo:
     )
 
 
-class EnphaseInverterTelemetrySensor(CoordinatorEntity, SensorEntity):  # type: ignore[misc]
+class EnphaseInverterTelemetrySensor(_SiteBaseEntity):
     """Optional live parameter telemetry for one microinverter."""
 
     _attr_has_entity_name = True
@@ -60,8 +59,7 @@ class EnphaseInverterTelemetrySensor(CoordinatorEntity, SensorEntity):  # type: 
         *,
         enabled_default: bool = False,
     ) -> None:
-        super().__init__(coord)
-        self._coord = coord
+        super().__init__(coord, "inverter_telemetry", "", type_key="microinverter")
         self._sn = str(serial)
         self._attr_unique_id = f"{DOMAIN}_inverter_{self._sn}_telemetry"
         self._attr_entity_registry_enabled_default = enabled_default
@@ -75,14 +73,24 @@ class EnphaseInverterTelemetrySensor(CoordinatorEntity, SensorEntity):  # type: 
         telemetry = self._snapshot().get("telemetry")
         return dict(telemetry) if isinstance(telemetry, dict) else {}
 
-    @property
-    def available(self) -> bool:
-        return bool(super().available and self._telemetry())
+    def _freshness_deadline(self) -> datetime | None:
+        reading = self._coord.inverter_power((self._sn,))
+        return reading.deadline if reading else None
 
     @property
-    def native_value(self) -> Any:
-        number = coerce_optional_float(self._telemetry().get("power"))
-        return number if number is not None and math.isfinite(number) else None
+    def available(self) -> bool:
+        return bool(
+            (
+                self._coord.last_update_success
+                or self._coord.last_success_utc is not None
+            )
+            and (self._telemetry() or self._coord.inverter_power((self._sn,)))
+        )
+
+    @property
+    def native_value(self) -> float | None:
+        reading = self._coord.inverter_power((self._sn,))
+        return reading.watts if reading else None
 
     @property
     def extra_state_attributes(self) -> Any:
@@ -90,7 +98,6 @@ class EnphaseInverterTelemetrySensor(CoordinatorEntity, SensorEntity):  # type: 
         telemetry = self._telemetry()
         attrs: dict[str, object] = {}
         attribute_names = {
-            "power": "power_w",
             "ac_voltage": "ac_voltage_v",
             "dc_voltage": "dc_voltage_v",
             "ac_current": "ac_current_a",
@@ -100,6 +107,8 @@ class EnphaseInverterTelemetrySensor(CoordinatorEntity, SensorEntity):  # type: 
             "signal_strength": "signal_strength",
             "firmware": "firmware",
         }
+        if (power := self.native_value) is not None:
+            attrs["power_w"] = power
         for key, attribute_name in attribute_names.items():
             value = telemetry.get(key)
             if value is not None:

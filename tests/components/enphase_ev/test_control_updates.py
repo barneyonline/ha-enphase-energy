@@ -2064,6 +2064,9 @@ def test_empty_schedule_inventory_requires_explicit_count_or_details(
     values = fresh_control_values(coord, "battery_schedule_delete", "battery_schedules")
     assert matches_requested(requested, values)
     assert not matches_requested(requested, {"schedules": []})
+    coord._battery_schedules_payload["rbd"]["details"] = [None]
+    values = fresh_control_values(coord, "battery_schedule_delete", "battery_schedules")
+    assert not matches_requested(requested, values)
 
 
 def test_fresh_schedule_inventory_retains_only_returned_fields(coordinator_factory):

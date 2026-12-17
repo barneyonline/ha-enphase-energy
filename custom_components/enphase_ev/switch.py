@@ -751,6 +751,7 @@ class SavingsUseBatteryAfterPeakSwitch(CoordinatorEntity, SwitchEntity):  # type
         return (
             _type_available(self._coord, "encharge")
             and not _battery_write_access_explicitly_denied(self._coord)
+            and not self._coord.battery_settings_read_failed
             and self._coord.savings_use_battery_switch_available
         )
 
@@ -795,6 +796,7 @@ class ChargeFromGridSwitch(CoordinatorEntity, SwitchEntity):  # type: ignore[mis
     def available(self) -> bool:
         return bool(
             super().available
+            and not self._coord.battery_settings_read_failed
             and _grid_switch_available(
                 self._coord, "cfg", self._coord.charge_from_grid_control_available
             )
@@ -853,6 +855,7 @@ class PowerMatchSwitch(CoordinatorEntity, SwitchEntity):  # type: ignore[misc]
         return (
             _type_available(self._coord, "encharge")
             and not _battery_write_access_explicitly_denied(self._coord)
+            and not self._coord.battery_settings_read_failed
             and self._coord.power_match_control_available
         )
 
@@ -908,6 +911,7 @@ class ChargeFromGridScheduleSwitch(CoordinatorEntity, SwitchEntity):  # type: ig
     def available(self) -> bool:
         return bool(
             super().available
+            and not self._coord.battery_schedule_read_failed
             and _grid_switch_available(
                 self._coord,
                 "cfg_schedule",
@@ -993,6 +997,7 @@ class _BaseBatteryScheduleSwitch(CoordinatorEntity, SwitchEntity):  # type: igno
     def available(self) -> bool:
         return bool(
             super().available
+            and not self._coord.battery_schedule_read_failed
             and _grid_switch_available(
                 self._coord,
                 self._schedule_family,
