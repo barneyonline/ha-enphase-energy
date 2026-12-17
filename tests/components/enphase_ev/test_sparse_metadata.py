@@ -13,7 +13,7 @@ from custom_components.enphase_ev.entity_cleanup import (
     find_entity_id_by_unique_id,
 )
 from custom_components.enphase_ev.evse_power import _power_topology
-from custom_components.enphase_ev.gateway_software_update import _normalize_components
+from custom_components.enphase_ev.gateway_software_update import _normalize_component
 from custom_components.enphase_ev.inventory_payload_helpers import hems_devices_groups
 from custom_components.enphase_ev.inventory_view import InventoryView
 from custom_components.enphase_ev.sensor_battery_helpers import (
@@ -104,7 +104,7 @@ def test_unknown_phase_mode_uses_reported_phase_count():
 
 
 def test_gateway_update_ignores_components_without_public_progress_fields():
-    assert _normalize_components([{"fw_image": "/private/file.bin"}]) == []
+    assert _normalize_component({"fw_image": "/private/file.bin"}) is None
 
 
 @pytest.mark.parametrize("urls", [None, {}])

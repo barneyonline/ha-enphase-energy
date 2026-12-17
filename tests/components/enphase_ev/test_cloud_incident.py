@@ -199,7 +199,9 @@ async def test_directional_total_hold(coordinator_factory, monkeypatch):
     sensor = EnphaseDirectionalBatteryEnergySensor(coord, "battery_grid")
     old = dt_util.utcnow() - timedelta(hours=1)
     coord.energy._record_site_energy_source(old, "initial")
-    assert not sensor.available
+    assert sensor.available and sensor.native_value is None
+    assert "using_stale" not in sensor.extra_state_attributes
+    assert "last_verified_utc" not in sensor.extra_state_attributes
     coord.energy.site_energy["battery_grid"] = {
         "last_report_date": old,
         "value_kwh": 1.25,
@@ -213,7 +215,8 @@ async def test_directional_total_hold(coordinator_factory, monkeypatch):
     assert sensor.available and sensor.native_value == 1.25
     assert sensor.extra_state_attributes["using_stale"]
     coord.energy._record_site_energy_source(dt_util.utcnow(), "advanced")
-    assert not sensor.available
+    assert sensor.available and sensor.native_value == 1.25
+    assert sensor.extra_state_attributes["using_stale"]
     coord.energy._note_service_unavailable(TimeoutError())
     assert sensor.available and sensor.native_value == 1.25
     assert sensor.extra_state_attributes["using_stale"]

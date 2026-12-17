@@ -75,6 +75,7 @@ from .grid_profile_runtime import GridProfileRuntime
 from .runtime_data import EnphaseConfigEntry, EnphaseRuntimeData, get_runtime_data
 from .live_status import LiveStatusRuntime
 from .directional_battery_energy import has_directional_battery_entities
+from .energy import EnergyManager
 from .directional_battery_power import (
     DIRECTIONAL_BATTERY_POWER_FIELDS,
     DirectionalBatteryPowerSnapshot,
@@ -357,6 +358,12 @@ async def async_setup_entry(
         DirectionalBatteryPowerSnapshot,
     ):
         await coord.async_prepare_directional_battery_power_registration()
+    elif (
+        directional_battery_energy_enabled
+        and isinstance(getattr(coord, "energy", None), EnergyManager)
+        and (known_directional_battery_energy or _type_available(coord, "encharge"))
+    ):
+        await coord.energy.async_prepare_battery_energy_registration()
     microinverter_lifetime_energy_enabled = bool(
         entry.options.get(
             OPT_MICROINVERTER_LIFETIME_ENERGY_ENABLED,
@@ -884,6 +891,11 @@ async def async_setup_entry(
             if directional_battery_energy_enabled and (
                 known_directional_battery_energy
                 or DIRECTIONAL_BATTERY_ENERGY_FIELDS.keys() <= site_energy.keys()
+                or (
+                    isinstance(energy, EnergyManager)
+                    and energy.battery_energy_registration_ready
+                    and coord.battery_confirmed
+                )
             ):
                 for flow_key in DIRECTIONAL_BATTERY_ENERGY_FIELDS:
                     _add_site_entity(

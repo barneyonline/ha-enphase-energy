@@ -1533,7 +1533,7 @@ async def test_closed_day_revision_waits_for_confirmation_then_seeds_power(
             assert power.interval is None
             await refresh(1500, 450, 1200, omit_closed=True)
             assert power.interval.watts["grid_battery"] == 600
-            assert "battery_energy_from_grid" not in manager.site_energy
+            assert manager.site_energy["battery_energy_from_grid"].value_kwh == 1.65
             await refresh(1800, 450, 1250)
             assert manager.site_energy["battery_energy_from_grid"].value_kwh == 1.7
             return
@@ -1673,10 +1673,10 @@ def _battery_report_replay(
         ("grid_battery", False, "missing_directional_data"),
         ("charge", None, "missing_aggregate"),
         ("charge", 800, "pair_mismatch"),
-        ("discharge", 1, "lifetime_mismatch"),
+        ("discharge", 1, "pair_mismatch"),
     ],
 )
-async def test_power_recovers_from_bad_closed_day_without_publishing_partial_energy(
+async def test_power_and_energy_recover_from_bad_closed_day(
     coordinator_factory, monkeypatch, bad_field, bad_value, reason
 ):
     manager, send = _battery_report_replay(coordinator_factory, monkeypatch)
@@ -1695,11 +1695,10 @@ async def test_power_recovers_from_bad_closed_day_without_publishing_partial_ene
 
     await _replay_duplicate_then_advance(refresh, power)
     assert power.interval.watts["grid_battery"] == 600
-    assert "battery_energy_from_grid" not in manager.site_energy
+    assert manager.site_energy["battery_energy_from_grid"].value_kwh == 1.05
     issue = manager.site_energy_meta["directional_battery_issue"]
     assert issue["reason"] == reason
-    if reason != "lifetime_mismatch":
-        assert issue["day"] == "2026-09-04"
+    assert issue["day"] == "2026-09-04"
 
     await refresh(10, mismatch_today=True)
     assert power.interval is power.average is None
@@ -1716,7 +1715,7 @@ async def test_power_recovers_from_bad_closed_day_without_publishing_partial_ene
     assert manager.site_energy_meta["directional_battery_issue"] == {
         "reason": "awaiting_history_confirmation"
     }
-    assert manager.site_energy["battery_energy_from_grid"].value_kwh == 2.25
+    assert manager.site_energy["battery_energy_from_grid"].value_kwh == 1.25
     await refresh(30, repaired=True)
     assert "directional_battery_issue" not in manager.site_energy_meta
     await refresh(35, repaired=True)

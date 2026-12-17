@@ -1588,6 +1588,33 @@ async def test_directional_power_restart_ignores_an_unpublished_storage_write(
 
 
 @pytest.mark.session_history_real
+async def test_pending_directional_energy_survives_reload_and_recovers(
+    hass, config_entry, platform_cloud, freezer
+):
+    responses, _, _ = platform_cloud
+    _configure_directional_battery_site(hass, config_entry, responses)
+    lifetime = responses["lifetime_energy"]
+    del lifetime["grid_battery"]
+    assert await hass.config_entries.async_setup(config_entry.entry_id)
+    await _finish_startup(hass, config_entry)
+    site = config_entry.data["site_id"]
+    registry = er.async_get(hass)
+    ids = [
+        registry.async_get_entity_id("sensor", DOMAIN, site_sensor_unique_id(site, key))
+        for key in DIRECTIONAL_BATTERY_ENERGY_FIELDS
+    ]
+    assert all(ids)
+    assert {hass.states.get(key).state for key in ids} == {STATE_UNKNOWN}
+    assert await hass.config_entries.async_reload(config_entry.entry_id)
+    await _finish_startup(hass, config_entry)
+    assert {hass.states.get(key).state for key in ids} == {STATE_UNKNOWN}
+    _stage_directional_grid_report(freezer, lifetime, 12050)
+    await _publish_directional_report(hass, config_entry)
+    assert [float(hass.states.get(key).state) for key in ids] == [12.05, 0.3, 0.5, 0.0]
+    assert await hass.config_entries.async_unload(config_entry.entry_id)
+
+
+@pytest.mark.session_history_real
 async def test_directional_power_registers_before_cloud_readings_and_survives_reload(
     hass, config_entry, platform_cloud, freezer
 ):
@@ -2422,7 +2449,14 @@ async def test_directional_battery_real_platform_lifecycle(
     assert reload.await_count == 2
     assert registry.async_get(grid_id).disabled_by is None
     assert registry.async_get(disabled_id).disabled_by is er.RegistryEntryDisabler.USER
-    assert hass.states.get(grid_id).state == STATE_UNAVAILABLE
+
+    def assert_held(entity_id, expected):
+        held = hass.states.get(entity_id)
+        assert float(held.state) == expected
+        assert held.attributes["using_stale"] is True
+        assert "last_reset_at" not in held.attributes
+
+    assert_held(grid_id, 12.0)
     freezer.tick(timedelta(seconds=RELOAD_AFTER_UPDATE_DELAY + 1))
     async_fire_time_changed(hass, dt_util.utcnow())
     await hass.async_block_till_done()
@@ -2462,8 +2496,8 @@ async def test_directional_battery_real_platform_lifecycle(
     await coord.energy._async_refresh_site_energy(force=True)
     coord.async_set_updated_data(dict(coord.data))
     solar_id = ids["battery_energy_from_solar"]
-    assert hass.states.get(grid_id).state == STATE_UNAVAILABLE
-    assert hass.states.get(solar_id).state == STATE_UNAVAILABLE
+    assert_held(grid_id, 12.003)
+    assert_held(solar_id, 0.3)
     lifetime["solar_battery"] = [300]
 
     # Reject a shifted history before the first platform state write on reload.
@@ -2473,9 +2507,11 @@ async def test_directional_battery_real_platform_lifecycle(
     assert await hass.config_entries.async_reload(config_entry.entry_id)
     await _finish_startup(hass, config_entry)
     coord = config_entry.runtime_data.coordinator
-    assert hass.states.get(grid_id).state == STATE_UNAVAILABLE
-    assert await publish_grid(24_000, advance=True) == STATE_UNAVAILABLE
-    assert await publish_grid(24_001, advance=True) == STATE_UNAVAILABLE
+    assert_held(grid_id, 12.003)
+    await publish_grid(24_000, advance=True)
+    assert_held(grid_id, 12.003)
+    await publish_grid(24_001, advance=True)
+    assert_held(grid_id, 12.003)
     lifetime["start_date"] = "2026-09-05"
     assert float(await publish_grid(12_004, advance=True)) == 12.004
 
@@ -2489,8 +2525,8 @@ async def test_directional_battery_real_platform_lifecycle(
     assert await hass.config_entries.async_reload(config_entry.entry_id)
     await _finish_startup(hass, config_entry)
     coord = config_entry.runtime_data.coordinator
-    assert hass.states.get(grid_id).state == STATE_UNAVAILABLE
-    assert hass.states.get(solar_id).state == STATE_UNAVAILABLE
+    assert_held(grid_id, 12.004)
+    assert_held(solar_id, 0.3)
     assert await store.async_load() is None
     await store.async_save(history)
     lifetime["solar_battery"] = [300]

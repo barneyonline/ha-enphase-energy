@@ -232,10 +232,7 @@ async def async_setup_entry(
     )
     gateway_update_manager = (
         runtime_data.gateway_software_update
-        or GatewaySoftwareUpdateManager(
-            lambda: coord.client,
-            lambda: coord.inventory_view.type_device_serial_number("envoy"),
-        )
+        or GatewaySoftwareUpdateManager.for_coordinator(coord)
     )
     version_history = await async_get_firmware_version_history_store(hass)
     ent_reg = er.async_get(hass)
@@ -403,6 +400,12 @@ class FirmwareUpdateEntity(CoordinatorEntity[EnphaseCoordinator], UpdateEntity):
             "catalog_last_error": status.get("last_error"),
             "installed_version_history": self._installed_version_history,
         }
+        if self._device_type == "envoy":
+            attributes["latest_version_source"] = (
+                ("catalog" if self._source_scope else "gateway_status")
+                if self.latest_version
+                else None
+            )
         if self._progress_manager is None:
             return attributes
         progress_cache = self._progress_manager.status_snapshot()
@@ -534,6 +537,14 @@ class FirmwareUpdateEntity(CoordinatorEntity[EnphaseCoordinator], UpdateEntity):
     async def _async_refresh_progress_loop(self) -> None:
         assert self._progress_manager is not None
         while True:
+            # Withdraw an expired fallback before waiting on a slow cloud read.
+            if (
+                self._source_scope is None
+                and self._attr_latest_version is not None
+                and not self._progress_manager.confirms_current_release
+            ):
+                self._apply_progress(self._progress_manager.cached_status)
+                self.async_write_ha_state()
             if (delay := _cached_reload_cloud_delay(self._coord)) > 0:
                 await asyncio.sleep(delay)
                 continue
@@ -548,6 +559,20 @@ class FirmwareUpdateEntity(CoordinatorEntity[EnphaseCoordinator], UpdateEntity):
         self._attr_update_percentage = cast(
             int | float | None, _status_value(status, "update_percentage")
         )
+
+        if self._source_scope is None:
+            self._apply_gateway_fallback()
+            _reconcile_skipped_version(self)
+
+    def _apply_gateway_fallback(self) -> None:
+        """Use only an explicit, successful gateway confirmation without a release."""
+        confirmed = (
+            self._device_type == "envoy"
+            and self._progress_manager is not None
+            and self._gateway_update_status is not None
+            and self._progress_manager.confirms_current_release
+        )
+        self._attr_latest_version = self._attr_installed_version if confirmed else None
 
     def _schedule_catalog_refresh(self) -> None:
         if self.hass is None:
@@ -604,7 +629,7 @@ class FirmwareUpdateEntity(CoordinatorEntity[EnphaseCoordinator], UpdateEntity):
 
         if entry is None:
             self._raw_latest_version = None
-            self._attr_latest_version = None
+            self._apply_gateway_fallback()
             self._attr_release_url = None
             self._attr_release_summary = None
             _reconcile_skipped_version(self)
