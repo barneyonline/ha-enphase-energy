@@ -3863,7 +3863,7 @@
         },
         "retry_pending_at": {
           "name": "Data e hora da solicitação a repetir",
-          "description": "Copie pending_requested_at do sensor de limite de exportação para repetir a mesma solicitação uma única vez após 10 minutos."
+          "description": "Copie pending_requested_at do sensor de limite de exportação para repetir a mesma solicitação após 10 minutos."
         },
         "slew_rate": {
           "name": "Taxa de variação (W/sec)",
@@ -3893,7 +3893,7 @@
         },
         "retry_pending_at": {
           "name": "Data e hora da solicitação a repetir",
-          "description": "Copie pending_requested_at do sensor de limite de exportação para repetir a mesma solicitação uma única vez após 10 minutos."
+          "description": "Copie pending_requested_at do sensor de limite de exportação para repetir a mesma solicitação após 10 minutos."
         },
         "slew_rate": {
           "name": "Taxa de variação (W/sec)",

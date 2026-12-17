@@ -3863,7 +3863,7 @@
         },
         "retry_pending_at": {
           "name": "Horodatage de la demande à renouveler",
-          "description": "Copiez pending_requested_at depuis le capteur de limite d’injection pour renouveler la même demande une seule fois après 10 minutes."
+          "description": "Copiez pending_requested_at depuis le capteur de limite d’injection pour renouveler la même demande après 10 minutes."
         },
         "slew_rate": {
           "name": "Vitesse de variation (W/sec)",
@@ -3893,7 +3893,7 @@
         },
         "retry_pending_at": {
           "name": "Horodatage de la demande à renouveler",
-          "description": "Copiez pending_requested_at depuis le capteur de limite d’injection pour renouveler la même demande une seule fois après 10 minutes."
+          "description": "Copiez pending_requested_at depuis le capteur de limite d’injection pour renouveler la même demande après 10 minutes."
         },
         "slew_rate": {
           "name": "Vitesse de variation (W/sec)",

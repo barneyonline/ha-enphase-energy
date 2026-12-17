@@ -1111,7 +1111,7 @@ class ExportLimitRuntime:
         if retry_pending_at is not None:
             pending["retry_of"] = retry_pending_at
             try:
-                # Cancellation must not leave an acknowledged retry reusable.
+                # Cancellation must not leave the previous timestamp reusable.
                 await async_finish_storage_operation(self._save_pending(pending))
             except asyncio.CancelledError:
                 self._publish()
@@ -1150,8 +1150,7 @@ class ExportLimitRuntime:
         ):
             fail("export_limit_changed")
         if (
-            self._retry_used
-            or time.time() - pending["started"] < OBSERVATION_SECONDS
+            time.time() - pending["started"] < OBSERVATION_SECONDS
             or time.monotonic() < self._retry_at
         ):
             fail("export_limit_pending")

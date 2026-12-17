@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+### 🐛 Bug fixes
+
+- Allow administrators to retry an unconfirmed **Export Limit** request again after an outage. Each retry requires the latest request timestamp, a fresh gateway check and at least ten minutes since the last attempt. Longer Enphase cooldowns still apply.
+
 ## v5.8.3 - 2026-12-17
 
 ### Service monitoring

@@ -5552,13 +5552,13 @@ async def test_explicit_retry_through_admin_action(
     assert refreshed["request_status"] == "unconfirmed"
     client.async_set_export_limit.assert_awaited_once()
 
-    async def retry():
+    async def retry(timestamp):
         return await hass.services.async_call(
             DOMAIN,
             "disable_export_limit" if watts is None else "set_export_limit",
             {
                 "config_entry_id": entry.entry_id,
-                "retry_pending_at": original["pending_requested_at"],
+                "retry_pending_at": timestamp,
                 "expected_gateway": original["gateway_identity"],
                 **({"limit_watts": watts} if watts is not None else {}),
             },
@@ -5566,26 +5566,40 @@ async def test_explicit_retry_through_admin_action(
             return_response=True,
         )
 
-    results = await asyncio.gather(retry(), retry(), return_exceptions=True)
-    assert sum(isinstance(r, ServiceValidationError) for r in results) == 1
-    response = next(r for r in results if isinstance(r, dict))
-    assert response["request_status"] == "pending"
-    assert response["pending_requested_at"] != original["pending_requested_at"]
-    assert response["retry_used"] is True
-    assert (
-        client.async_set_export_limit.await_args_list
-        == [call(fields, watts, 6980, before_write=ANY)] * 2
-    )
+    timestamp = original["pending_requested_at"]
+    for attempts in (2, 3, 4):
+        results = await asyncio.gather(
+            retry(timestamp), retry(timestamp), return_exceptions=True
+        )
+        assert sum(isinstance(r, ServiceValidationError) for r in results) == 1
+        response = next(r for r in results if isinstance(r, dict))
+        assert response["request_status"] == "pending"
+        assert response["pending_requested_at"] != timestamp
+        assert response["retry_used"] is True
+        assert (
+            client.async_set_export_limit.await_args_list
+            == [call(fields, watts, 6980, before_write=ANY)] * attempts
+        )
+        enphase_retry_clock.now += 599
+        with pytest.raises(ServiceValidationError) as early:
+            await retry(response["pending_requested_at"])
+        assert early.value.translation_key == "export_limit_pending"
+        enphase_retry_clock.now += 1
+        with pytest.raises(ServiceValidationError) as stale:
+            await retry(timestamp)
+        assert stale.value.translation_key == "export_limit_changed"
+        timestamp = response["pending_requested_at"]
+
     client.async_get_export_limit_settings.return_value = _confirmed_export_settings(
         watts
     )
-    confirmed = await runtime.async_refresh()
+    confirmed = await retry(timestamp)
     assert confirmed["request_status"] == "confirmed"
     assert confirmed["pending"] is False
     assert confirmed["retry_used"] is False
     with pytest.raises(ServiceValidationError):
-        await retry()
-    assert client.async_set_export_limit.await_count == 2
+        await retry(timestamp)
+    assert client.async_set_export_limit.await_count == 4
 
 
 async def test_retry_requires_exact_expired_request(runtime, enphase_retry_clock):
@@ -5673,6 +5687,7 @@ async def test_rejected_retry_preserves_uncertain_original_across_reload(
         first.stop()
         enphase_retry_clock.now += 601
         second = ExportLimitRuntime(coord)
+        submit = client.async_set_export_limit.side_effect
         client.async_set_export_limit.side_effect = _export_write_failure(
             aiohttp.ClientResponseError(None, (), status=422, headers=headers)
         )
@@ -5687,16 +5702,21 @@ async def test_rejected_retry_preserves_uncertain_original_across_reload(
         result = await restored.async_refresh()
         assert result["retry_used"] is True
         assert result["requested_watts"] == 0
+        client.async_set_export_limit.side_effect = submit
+        timestamp = result["pending_requested_at"]
         if headers:
             assert result["last_successful_readback"] is None
+            with pytest.raises(ServiceValidationError):
+                await restored.async_apply(0, confirm=True, retry_pending_at=timestamp)
             enphase_retry_clock.now += 600
-        with pytest.raises(ServiceValidationError):
-            await restored.async_apply(
-                0, confirm=True, retry_pending_at=result["pending_requested_at"]
-            )
         with pytest.raises(ServiceValidationError):
             await restored.async_apply(None, confirm=True)
         assert client.async_set_export_limit.await_count == 2
+        retried = await restored.async_apply(
+            0, confirm=True, retry_pending_at=timestamp
+        )
+        assert retried["pending_requested_at"] != timestamp
+        assert client.async_set_export_limit.await_count == 3
         client.async_get_export_limit_settings.return_value = payload(
             free_limit_value=0
         )

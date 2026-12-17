@@ -3863,7 +3863,7 @@
         },
         "retry_pending_at": {
           "name": "Zeitstempel der zu wiederholenden Anfrage",
-          "description": "Kopiere pending_requested_at vom Sensor für die Einspeisebegrenzung, um dieselbe Anfrage nach 10 Minuten einmal zu wiederholen."
+          "description": "Kopiere pending_requested_at vom Sensor für die Einspeisebegrenzung, um dieselbe Anfrage nach 10 Minuten zu wiederholen."
         },
         "slew_rate": {
           "name": "Änderungsrate (W/sec)",
@@ -3893,7 +3893,7 @@
         },
         "retry_pending_at": {
           "name": "Zeitstempel der zu wiederholenden Anfrage",
-          "description": "Kopiere pending_requested_at vom Sensor für die Einspeisebegrenzung, um dieselbe Anfrage nach 10 Minuten einmal zu wiederholen."
+          "description": "Kopiere pending_requested_at vom Sensor für die Einspeisebegrenzung, um dieselbe Anfrage nach 10 Minuten zu wiederholen."
         },
         "slew_rate": {
           "name": "Änderungsrate (W/sec)",
