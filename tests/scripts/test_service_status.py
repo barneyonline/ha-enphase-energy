@@ -473,7 +473,7 @@ def test_helper_edge_branches(
     class SuccessOpener:
         def open(self, request, timeout=0):  # noqa: ARG002
             assert request.data == b'{"a": 1}'
-            assert request.headers["Content-type"] == "application/json"
+            assert request.get_header("Content-type") == "application/json"
             return HeaderResp()
 
     status, headers, body, error = service_status_module._request(
@@ -493,7 +493,7 @@ def test_helper_edge_branches(
         def open(self, request, timeout=0):  # noqa: ARG002
             assert request.data == b"a=1"
             assert (
-                request.headers["Content-type"]
+                request.get_header("Content-type")
                 == "application/x-www-form-urlencoded; charset=UTF-8"
             )
             return HeaderResp()
@@ -1647,8 +1647,11 @@ def test_extended_monitor(service_status_module, tmp_path, monkeypatch):
         monkeypatch.setenv("ENPHASE_" + key, value)
 
     def cookie(url, jar):
-        assert m.SELF_TOKEN_URL in calls
-        return "session=rotated"
+        return (
+            "session=rotated"
+            if m.SELF_TOKEN_URL in calls
+            else "_enlighten_4_session=initial"
+        )
 
     monkeypatch.setattr(m, "_cookie_header_for", cookie)
     calls = []
@@ -1656,10 +1659,29 @@ def test_extended_monitor(service_status_module, tmp_path, monkeypatch):
     def request(opener, method, url, **kwargs):
         calls.append(url)
         if url == m.LOGIN_URL:
-            return 200, {}, b'{"session_id":"secret"}', None
+            return 200, {}, b"", None
         if url == m.SELF_TOKEN_URL:
             assert method == "GET" and kwargs["json_body"] is None
             return 200, {}, b'{"token":"secret"}', None
+        if url.endswith("/details"):
+            return (
+                200,
+                {},
+                b'<select id="pv_module_model_1"><a href="/app/activation_ui/?token=secret.activation.jwt&amp;system_id=SITE">',
+                None,
+            )
+        if "/service/activation_backend" in url:
+            headers = kwargs["headers"]
+            assert headers["Authorization"] == "Bearer secret.activation.jwt"
+            assert (
+                headers["Cookie"]
+                == "session=rotated; enlighten_manager_token_production=secret.activation.jwt"
+            )
+            assert (
+                headers["Referer"]
+                == m.BASE_URL
+                + "/app/activation_ui/?token=secret.activation.jwt&system_id=SITE"
+            )
         if "/service/tariff/" in url:
             assert kwargs["headers"]["e-auth-token"] == "secret"
             assert kwargs["headers"]["Cookie"] == "session=rotated"
@@ -1948,3 +1970,29 @@ def test_token_rejection_stops_probes(service_status_module, tmp_path, monkeypat
     assert payload["status"] == "Down"
     assert payload["reason"] == "Token request rejected"
     assert request.call_count == 2
+
+
+def test_monitor_cookie_login_and_activation_templates(service_status_module):
+    m = service_status_module
+    assert m._login_outcome(b"", {}) is m.ProbeOutcome.INVALID
+    assert (
+        m._login_outcome(b'{"success":true}', {"login_otp_nonce": "nonce"})
+        is m.ProbeOutcome.MFA
+    )
+    assert (
+        m._login_outcome(b"<html>", {"enlighten_session": "cookie"})
+        is m.ProbeOutcome.INVALID
+    )
+    template = b'const token="abc.xyz.sig"; `https://activations-ui.enphaseenergy.com/?token=${token}&amp;serial=${serialnum}`'
+    assert m._activation_context(template) is None
+    assert m._activation_context(template + b'showGridProfileModal("GW")') == (
+        "abc.xyz.sig",
+        "https://activations-ui.enphaseenergy.com/?token=abc.xyz.sig&serial=GW",
+    )
+    assert (
+        m._activation_context(
+            b"https://example.invalid/app/activation_ui/?token=abc.xyz.sig"
+        )
+        is None
+    )
+    assert m._activation_context(b"/app/activation_ui/?token=bad") is None

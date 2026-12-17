@@ -49,11 +49,12 @@ without assuming recovery. Short outages between runs may go undetected.
 ## Workflow configuration
 
 Use GitHub Actions secrets with the same names as the environment variables.
-The monitor needs `ENPHASE_EMAIL` and `ENPHASE_PASSWORD`. After login it requests
+The monitor needs `ENPHASE_EMAIL` and `ENPHASE_PASSWORD`. An empty login response requires an authenticated session cookie. An OTP nonce stops the run for MFA. After login the monitor requests
 `GET /users/self/token` and reads the updated session cookies. A 401 or 403
 stops the run. Other token failures allow cookie-based discovery to continue.
-Existing optional
-settings are `ENPHASE_SITE_ID`, `ENPHASE_SERIAL` (charger) and `ENPHASE_LOCALE`.
+The monitor reuses the panel settings page to obtain the Activation launch URL and token. Only the Activation requests use those credentials.
+
+Existing optional settings are `ENPHASE_SITE_ID`, `ENPHASE_SERIAL` (charger) and `ENPHASE_LOCALE`.
 Set `ENPHASE_GATEWAY_SERIAL` for livestream authorisation and both
 `ENPHASE_GRID_COUNTRY` and `ENPHASE_GRID_STATE` for the regional grid catalogue.
 Missing values leave the corresponding checks skipped.

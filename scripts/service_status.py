@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import math
+from html import unescape
 from enum import Enum, StrEnum, auto
 import re
 from email.utils import parsedate_to_datetime
@@ -325,7 +326,10 @@ def _request(
             "Content-Type", "application/x-www-form-urlencoded; charset=UTF-8"
         )
 
-    req = urllib.request.Request(url, data=data, headers=req_headers, method=method)
+    req = urllib.request.Request(url, data=data, method=method)
+    # Keep credentials and the token-bearing Activation referer off redirects.
+    for key, value in req_headers.items():
+        req.add_unredirected_header(key, value)
     try:
         with opener.open(req, timeout=timeout) as resp:
             status = resp.getcode()
@@ -1164,8 +1168,60 @@ def _informational_probe(
     )
 
 
+def _activation_context(body: bytes) -> tuple[str, str] | None:
+    """Read the two Settings launch formats without running page scripts."""
+    page = (
+        unescape(body.decode("utf-8", "replace"))
+        .replace(r"\u0026", "&")
+        .replace(r"\/", "/")
+    )
+    assignment = re.search(
+        r"""\b(?:const|let|var)\s+token\s*=\s*['"]([A-Za-z0-9_.-]+)['"]""", page
+    )
+    serial = re.search(r"""showGridProfileModal\(\s*['"]([A-Za-z0-9_-]+)['"]""", page)
+    for match in re.finditer(
+        r"""(?<![\w./-])(?:(?:(?:https:)?//enlighten\.enphaseenergy\.com)?/app/activation_ui/|https://activations-ui\.enphaseenergy\.com/?)\?[^\s"'<>\x60]+""",
+        page,
+    ):
+        url = urllib.parse.urljoin(BASE_URL, match.group())
+        if assignment:
+            url = url.replace("${token}", assignment[1])
+        if serial:
+            url = url.replace("${serialnum}", serial[1])
+        if "${" in url or not url.isascii():
+            continue
+        tokens = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query).get(
+            "token", []
+        )
+        if len(tokens) == 1 and re.fullmatch(
+            r"[\w-]+\.[\w-]+\.[\w-]+", tokens[0], re.ASCII
+        ):
+            return tokens[0], url
+    return None
+
+
+def _login_outcome(body: bytes, cookies: dict[str, str]) -> ProbeOutcome | None:
+    if cookies.get("login_otp_nonce"):
+        return ProbeOutcome.MFA
+    if not body.strip() and any(
+        cookies.get(key)
+        for key in (
+            "_enlighten_4_session",
+            "enlighten_session",
+            "_enlighten_session",
+            "enlighten_manager_token_production",
+        )
+    ):
+        return None
+    return _payload_outcome(ResponseKind.LOGIN, body)
+
+
 def _extra_specs(
-    site: str, locale: str, headers: dict[str, str], history_headers: dict[str, str]
+    site: str,
+    locale: str,
+    headers: dict[str, str],
+    history_headers: dict[str, str],
+    activation: tuple[str, str] | None,
 ) -> list[EndpointSpec]:
     app = f"/app-api/{site}"
     tariff = f"/service/tariff/tariff-ms/systems/{site}"
@@ -1180,6 +1236,15 @@ def _extra_specs(
         if key in {"Accept", "Authorization", "Cookie"}
     }
     activation_headers["Referer"] = f"{BASE_URL}/app/activation_ui/?system_id={site}"
+    if activation:
+        token, referer = activation
+        cookies = _cookie_map(headers.get("Cookie", ""))
+        cookies["enlighten_manager_token_production"] = token
+        activation_headers.update(
+            Authorization=f"Bearer {token}",
+            Referer=referer,
+            Cookie="; ".join(f"{k}={v}" for k, v in cookies.items()),
+        )
     tariff_headers = dict(headers)
     tariff_headers.pop("Authorization", None)
     tariff_headers["Requestid"] = history_headers["requestid"]
@@ -1280,7 +1345,11 @@ def _extra_specs(
             f"/service/activation_backend_ms/api/v4/systems/{site}/grid_profiles_filtered",
             body={"country": country, "state": state, "commonly_used": True},
             enabled=bool(country and state),
-            auth={**activation_headers, "Origin": BASE_URL},
+            auth={
+                **activation_headers,
+                "Origin": "https://"
+                + urllib.parse.urlsplit(activation_headers["Referer"]).netloc,
+            },
             response=ResponseKind.PROFILES,
         ),
         probe(
@@ -1288,13 +1357,6 @@ def _extra_specs(
             "arrays",
             f"/service/builder/api/v3/systems/{site}/arrays",
             response=ResponseKind.ARRAYS,
-        ),
-        probe(
-            "panel_ratings",
-            "arrays",
-            f"/systems/{site}/details",
-            auth={"Accept": "text/html"},
-            response=ResponseKind.PANEL_HTML,
         ),
         probe(
             "phase_map",
@@ -1803,7 +1865,10 @@ def main() -> int:
     jar = http.cookiejar.CookieJar()
     opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
 
+    activation = None
+
     def measure(spec: EndpointSpec) -> tuple[dict[str, Any], bytes]:
+        nonlocal activation
         if not spec.enabled or spec.name in cooldowns:
             status, body, error = None, b"", None
             outcome = ProbeOutcome.COOLDOWN if spec.enabled else ProbeOutcome.SKIPPED
@@ -1821,7 +1886,14 @@ def main() -> int:
                 cooldowns[spec.name] = _retry_until(
                     headers, datetime.now(timezone.utc)
                 ).isoformat()
-            outcome = _outcome(spec, status, body)
+            if status == 200 and spec.response is ResponseKind.PANEL_HTML:
+                activation = _activation_context(body)
+            if status == 200 and spec.response is ResponseKind.LOGIN:
+                outcome = _login_outcome(
+                    body, _cookie_map(_cookie_header_for(BASE_URL, jar))
+                )
+            else:
+                outcome = _outcome(spec, status, body)
         result = _endpoint_result(spec, status, error, site_id=site_id, serial=serial)
         if outcome:
             result.update(
@@ -2598,7 +2670,20 @@ def main() -> int:
         for spec in hems_specs:
             measure(spec)
 
-    for spec in _extra_specs(site_id, locale, dashboard_headers, history_headers):
+    # The same Settings HTML supplies panel ratings and Activation credentials.
+    measure(
+        _informational_probe(
+            "panel_ratings",
+            "arrays",
+            f"{BASE_URL}/systems/{site_id}/details",
+            {"Accept": "text/html"},
+            ResponseKind.PANEL_HTML,
+            True,
+        )
+    )
+    for spec in _extra_specs(
+        site_id, locale, dashboard_headers, history_headers, activation
+    ):
         measure(spec)
     gs_headers = {"Origin": BASE_URL, "Referer": BASE_URL + "/"}
     if bearer:
