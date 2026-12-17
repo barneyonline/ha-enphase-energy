@@ -4,14 +4,16 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
-### Added
+## v5.8.5 - 2026-12-18
 
-- Supported three-phase IQ EV Chargers now have an Automatic Phase Switching switch. It shows the confirmed setting while Update Status tracks changes.
+### ✨ New features
 
-### Fixed
+- Use **Automatic Phase Switching** on supported three-phase IQ EV Chargers. The switch shows the confirmed setting while **Update Status** tracks pending changes. (#1091)
 
-- IQ Gateway firmware now shows up to date when Enphase explicitly confirms it and the catalog has no applicable release.
-- IQ Battery directional energy sensors keep counting verified daily readings through older gaps and restarts. They hold the last verified totals when current readings are incomplete. They show Unknown until the first verified reading.
+### 🐛 Bug fixes
+
+- IQ Gateway firmware now shows **Up to date** when Enphase confirms the installed version is current and the firmware catalog has no applicable release. (#1090)
+- IQ Battery directional energy sensors continue counting verified daily readings across restarts and gaps in older data. They retain the last verified totals when current readings are incomplete and show **Unknown** until the first verified reading. (#1090)
 
 ## v5.8.4 - 2026-12-17
 
