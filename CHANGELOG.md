@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+### Service monitoring
+
+- Show availability, recent incidents and individual probe results for Enphase cloud services. Site checks continue when charger discovery fails, and rate-limited probes honour retry delays.
+
 ### 🐛 Bug fixes
 
 - Keep active Enphase retry delays across Home Assistant restarts and integration reloads. Manual refresh still lets you retry early. (#1082)
