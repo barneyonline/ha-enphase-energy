@@ -3101,7 +3101,7 @@
     },
     "export_limit_pending": {
       "title": "Eksporta ierobežojuma izmaiņa nav apstiprināta",
-      "description": "Izmaiņa nav apstiprināta pēc {pending_timeout_minutes} minūtēm. Pārbaudes turpinās standarta intervālā. Pārbaudiet vārtejas iestatījumus; ierakstīšana netiks automātiski atkārtota."
+      "description": "Izmaiņa nav apstiprināta pēc {pending_timeout_minutes} minūtēm. Pārbaudes turpinās. Pārbaudiet vārtejas iestatījumus. Ierakstīšana netiks automātiski atkārtota."
     },
     "evse_status_unavailable": {
       "title": "Lādētāja statuss nav pieejams",
@@ -3861,6 +3861,10 @@
           "name": "Paredzētais vārtejas identifikators",
           "description": "Neobligāti. Lai pieprasītu vārtejas atbilstību, izmantojiet eksporta ierobežojuma sensora atribūtu gateway_identity."
         },
+        "retry_pending_at": {
+          "name": "Atkārtojamā pieprasījuma laika zīmogs",
+          "description": "Kopējiet pending_requested_at no eksporta ierobežojuma sensora, lai pēc 10 minūtēm vienreiz atkārtotu to pašu pieprasījumu."
+        },
         "slew_rate": {
           "name": "Izmaiņu ātrums (W/sec)",
           "description": "Neobligāti. Ja nav norādīts, izmanto pašreizējo vārtejas vērtību."
@@ -3886,6 +3890,10 @@
         "expected_gateway": {
           "name": "Paredzētais vārtejas identifikators",
           "description": "Neobligāti. Lai pieprasītu vārtejas atbilstību, izmantojiet eksporta ierobežojuma sensora atribūtu gateway_identity."
+        },
+        "retry_pending_at": {
+          "name": "Atkārtojamā pieprasījuma laika zīmogs",
+          "description": "Kopējiet pending_requested_at no eksporta ierobežojuma sensora, lai pēc 10 minūtēm vienreiz atkārtotu to pašu pieprasījumu."
         },
         "slew_rate": {
           "name": "Izmaiņu ātrums (W/sec)",

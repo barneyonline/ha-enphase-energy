@@ -4500,6 +4500,7 @@ async def test_history_429_headers_defer_queued_read_without_waiting_for_body(
     ("source", "status"),
     [
         ("settings", 200),
+        ("settings", 408),
         ("settings", 429),
         ("settings", 503),
         ("form", 429),

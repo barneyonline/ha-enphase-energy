@@ -3101,7 +3101,7 @@
     },
     "export_limit_pending": {
       "title": "A betáplálási korlát módosítása nincs megerősítve",
-      "description": "A módosítás {pending_timeout_minutes} perc után sincs megerősítve. Az ellenőrzések a szokásos időközzel folytatódnak. Ellenőrizze az átjáró beállításait; az írás nem ismétlődik meg automatikusan."
+      "description": "A módosítás {pending_timeout_minutes} perc után sincs megerősítve. Az ellenőrzések folytatódnak. Ellenőrizze az átjáró beállításait. Az írás nem ismétlődik meg automatikusan."
     },
     "evse_status_unavailable": {
       "title": "A töltő állapota nem érhető el",
@@ -3861,6 +3861,10 @@
           "name": "Az átjáró elvárt azonosítója",
           "description": "Opcionális. Az átjáró egyezéséhez használja a visszatáplálási korlát érzékelőjének gateway_identity attribútumát."
         },
+        "retry_pending_at": {
+          "name": "Az ismétlendő kérés időbélyege",
+          "description": "Másolja ki a betáplálási korlát érzékelőjének pending_requested_at értékét, hogy 10 perc elteltével egyszer megismételhesse ugyanazt a kérést."
+        },
         "slew_rate": {
           "name": "Változási sebesség (W/sec)",
           "description": "Opcionális. Ha nincs megadva, az átjáró aktuális értékét használja."
@@ -3886,6 +3890,10 @@
         "expected_gateway": {
           "name": "Az átjáró elvárt azonosítója",
           "description": "Opcionális. Az átjáró egyezéséhez használja a visszatáplálási korlát érzékelőjének gateway_identity attribútumát."
+        },
+        "retry_pending_at": {
+          "name": "Az ismétlendő kérés időbélyege",
+          "description": "Másolja ki a betáplálási korlát érzékelőjének pending_requested_at értékét, hogy 10 perc elteltével egyszer megismételhesse ugyanazt a kérést."
         },
         "slew_rate": {
           "name": "Változási sebesség (W/sec)",

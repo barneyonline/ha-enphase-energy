@@ -149,11 +149,14 @@ Home Assistant instance. A successful form read can clear a form-only denial.
 The portal PEL summary runs in the background as a diagnostic. Failed background settings reads use
 bounded backoff and honor longer provider Retry-After deadlines. A dispatched
 write with a provider retry deadline saves the deadline with the unconfirmed
-intent when delivery is uncertain. A rejected write saves the deadline after
+intent when delivery is uncertain. A rejected initial write saves the deadline after
 clearing the intent. Both defer readback until that deadline, including after reload. The
 pending observation deadline still updates the repair during backoff. A provider
 retry deadline from an explicit check or post-write readback also delays the
-next background request. A throttled first Grid Profile probe can retry after
+next background request. While a request is unresolved, the runtime saves this
+read deadline with it so a reload cannot bypass the retry cooldown. A manual
+refresh can still confirm the request during a read cooldown.
+A throttled first Grid Profile probe can retry after
 cooldown.
 Export Limit settings and intent changes notify the associated entities.
 A transient background failure or deferred readback can retain a verified
@@ -165,7 +168,22 @@ The Export Limit sensor also publishes successful readback timestamps for
 freshness consumers. Recorder excludes this timestamp from stored attributes.
 The Export Limit select shows the requested option during preparation and while
 the request is pending. It returns to gateway readback after rejection or when the
-request becomes unconfirmed. A durable unresolved request still blocks writes.
+request becomes unconfirmed. A durable unresolved request still blocks ordinary writes.
+
+The admin actions `set_export_limit` and `disable_export_limit` accept an optional
+`retry_pending_at` matching the sensor’s exact UTC `pending_requested_at`. Under
+the entry lock the runtime checks the ten-minute observation window, cooldown,
+action and watts. It reads fresh settings and the active gateway. A late match
+confirms the original without another submission. Otherwise the gateway and
+effective slew must match the pending request, and normal form and submission
+checks still apply. The runtime saves `retry_of` with the new pending timestamp
+before sending. This consumes the single retry across reloads and restarts,
+even if the connection fails or Enphase rejects the retry. The first request
+could still apply, so rejection of the retry cannot clear the pending record.
+The original repair and its dismissal survive the retry until confirmation.
+The sensor exposes `retry_used` while that reservation exists. Polls, selections
+and Planner calls without the timestamp never initiate a retry.
+
 The guided Export Limit menu uses one Enable Export Limit action for both zero
 and nonzero limits: 0 W requests no grid export, and a positive value sets the
 maximum permitted export power. Both proceed through the same confirmation step.
