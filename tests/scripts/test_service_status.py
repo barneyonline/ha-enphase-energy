@@ -163,16 +163,14 @@ def test_build_incidents_splits_same_status_when_samples_are_missing(
 def test_load_history_samples_handles_missing_and_corrupt(
     service_status_module, tmp_path: Path
 ) -> None:
-    missing = service_status_module._load_history_samples(
-        str(tmp_path / "missing.json")
-    )
-    assert missing == []
+    missing = service_status_module._load_history(str(tmp_path / "missing.json"))
+    assert missing == ([], {})
 
     corrupt_path = tmp_path / "history.json"
     corrupt_path.write_text("{not-json\n", encoding="utf-8")
 
-    corrupt = service_status_module._load_history_samples(str(corrupt_path))
-    assert corrupt == []
+    corrupt = service_status_module._load_history(str(corrupt_path))
+    assert corrupt == ([], {})
 
 
 def test_render_wiki_page_with_no_incidents(service_status_module) -> None:
@@ -321,7 +319,7 @@ def test_write_outputs_generates_status_history_and_wiki(
         str(tmp_path / "out"),
         status="Fully Operational",
         payload=payload,
-        previous_history_file=str(previous_history),
+        previous_samples=service_status_module._load_history(str(previous_history))[0],
         raw_base_url="https://example.invalid/service-status",
     )
 
@@ -475,7 +473,7 @@ def test_helper_edge_branches(
     class SuccessOpener:
         def open(self, request, timeout=0):  # noqa: ARG002
             assert request.data == b'{"a": 1}'
-            assert request.headers["Content-type"] == "application/json"
+            assert request.get_header("Content-type") == "application/json"
             return HeaderResp()
 
     status, headers, body, error = service_status_module._request(
@@ -495,7 +493,7 @@ def test_helper_edge_branches(
         def open(self, request, timeout=0):  # noqa: ARG002
             assert request.data == b"a=1"
             assert (
-                request.headers["Content-type"]
+                request.get_header("Content-type")
                 == "application/x-www-form-urlencoded; charset=UTF-8"
             )
             return HeaderResp()
@@ -624,7 +622,7 @@ def test_helper_edge_branches(
 
     payload_path = tmp_path / "history.json"
     payload_path.write_text(json.dumps({"samples": "bad"}), encoding="utf-8")
-    assert service_status_module._load_history_samples(str(payload_path)) == []
+    assert service_status_module._load_history(str(payload_path)) == ([], {})
     service_status_module._write_json_file(
         tmp_path / "nested" / "payload.json", {"a": 1}
     )
@@ -652,9 +650,7 @@ def test_endpoint_result_and_status_evaluation(service_status_module) -> None:
         site_id="SITE",
         serial="SERIAL",
     )
-    assert (
-        endpoint["url"] == "/service/{site_id}/{serial}?site={site_id}&serial={serial}"
-    )
+    assert endpoint["url"] == "/service/{site_id}/{serial}"
     optional_spec = service_status_module.EndpointSpec(
         name="battery_status",
         method="GET",
@@ -1050,7 +1046,6 @@ def test_main_mfa_required_generates_synthetic_failure(
     assert status_payload["status"] == "Down"
     assert status_payload["summary"]["checks_failed"] == 1
     assert {check["name"] for check in status_payload["checks"]} == {
-        "auth",
         "auth_mfa_required",
     }
     assert history_payload["samples"][0]["failed_check_names"] == ["auth_mfa_required"]
@@ -1098,6 +1093,8 @@ def test_main_login_rejected_paths_generate_synthetic_failures(
 
     assert result == 0
     assert status_payload["reason"] == expected_reason
+    assert status_payload["endpoints"][0]["ok"] is None
+    assert history_payload["samples"][0]["services"] == {}
     assert history_payload["samples"][0]["failed_check_names"] == [
         expected_failed_check
     ]
@@ -1155,6 +1152,8 @@ def test_main_site_discovery_and_serial_discovery_failures(
     def fake_request_discovery(opener, method, url, **kwargs):  # noqa: ARG001
         if url == service_status_module.LOGIN_URL:
             return 200, {}, b'{"success":true}', None
+        if url == service_status_module.SELF_TOKEN_URL:
+            return 200, {}, json.dumps({"token": token}).encode(), None
         if url == service_status_module.SITE_SEARCH_URL:
             return 200, {}, b"[]", None
         raise AssertionError(f"Unexpected request: {method} {url}")
@@ -1177,12 +1176,12 @@ def test_main_site_discovery_and_serial_discovery_failures(
         (tmp_path / "discovery-out" / "history.json").read_text()
     )
     assert result == 0
-    assert discovery_payload["samples"][0]["failed_check_names"] == ["auth"]
+    assert discovery_payload["samples"][0]["failed_check_names"] == ["site_discovery"]
 
     def fake_request_serial(opener, method, url, **kwargs):  # noqa: ARG001
         if url == service_status_module.LOGIN_URL:
             return 200, {}, b'{"session_id":"session-1","success":true}', None
-        if url == f"{service_status_module.ENTREZ_URL}/tokens":
+        if url == service_status_module.SELF_TOKEN_URL:
             return 200, {}, json.dumps({"token": token}).encode("utf-8"), None
         if url == service_status_module.SITE_SEARCH_URL:
             return 200, {}, b'[{"site_id":"SITE"}]', None
@@ -1190,7 +1189,8 @@ def test_main_site_discovery_and_serial_discovery_failures(
             return 200, {}, b'{"data":[]}', None
         if url.endswith("/ev_chargers/status"):
             return 200, {}, b'{"evChargerData":[]}', None
-        raise AssertionError(f"Unexpected request: {method} {url}")
+        assert "//preference" not in url and "/sessions//" not in url
+        return _healthy_probe(url)
 
     monkeypatch.setattr(service_status_module, "_request", fake_request_serial)
 
@@ -1208,7 +1208,66 @@ def test_main_site_discovery_and_serial_discovery_failures(
 
     serial_payload = json.loads((tmp_path / "serial-out" / "history.json").read_text())
     assert result == 0
+    assert "serial_discovery" not in serial_payload["samples"][0]["services"]
+    assert serial_payload["samples"][0]["services"]["export_limit"]
+    assert serial_payload["samples"][0]["status"] == "Degraded"
     assert serial_payload["samples"][0]["failed_check_names"] == ["serial_discovery"]
+
+
+def _healthy_probe(url):
+    fixtures = {
+        "/devices/list": [{"envoyCombiner": {"IQ Gateway": ["test"]}}],
+        "show_livestream": {"live_status": False},
+        "/schedules/isValid": {"isValid": True},
+        "/lifetime_energy": {"production": [None, 0]},
+        "/hems_consumption_lifetime": {"heatpump": [None]},
+        "get_latest_power": {"latest_power": {"value": 0}},
+        "/fwDetails/": [],
+        "/preference": {"data": {"modes": {"manualCharging": {"enabled": True}}}},
+        "/SCHEDULED_CHARGING/": {"data": {"slots": []}},
+        "/arrays": {"arrays": []},
+        "phase_map_multiple_envoy": {"gateway": {"totalPhase": 3}},
+        "off_grid_due_to_grid_outage": {"is_grid_outage": False},
+        "data.json?app=": {"app": {"selector": "app"}},
+        "billing-details": {"billingFrequency": "MONTH"},
+        "/tariff?": {"purchase": {"typeKind": "single"}},
+        "/tariffs?": {
+            "data": {
+                "currency": "$",
+                "buyback": [{"start": 0, "end": 59, "rate": 0.05}],
+            }
+        },
+        "grid_profiles_filtered": {"grid_profiles": {}},
+        "site-device-settings": {"data": {"gateway_settings": []}},
+        "get_pel_details": {"pel_type": "example"},
+    }
+    for path, payload in fixtures.items():
+        if path in url:
+            return 200, {}, json.dumps(payload).encode(), None
+    if url.endswith("/details"):
+        return 200, {}, b'<select id="pv_module_model_1">', None
+    if "search_sites.json" in url:
+        return 200, {}, b'[{"site_id":"SITE"}]', None
+    if "weather.json" in url:
+        return 200, {}, b'{"temperature":{"value":20}}', None
+    if url.endswith("/users/self/token"):
+        return 200, {}, b'{"token":"test"}', None
+    if "/enrolled/" in url:
+        return 200, {}, b'{"data":null}', None
+    if "/events?" in url:
+        return 200, {}, b'{"events":[]}', None
+    if "/alarms?" in url:
+        return 200, {}, b'{"alarms":[]}', None
+    if url.endswith("/ev_chargers/status"):
+        return 200, {}, b'{"evChargerData":[]}', None
+    if "livestream.json" in url:
+        return (
+            200,
+            {},
+            b'{"aws_iot_endpoint":"host","live_stream_topic":"topic","aws_authorizer":"name","aws_token_key":"key","aws_token_value":"secret","aws_digest":"signature"}',
+            None,
+        )
+    return 200, {}, b'{"data":[]}', None
 
 
 def test_main_site_id_preseed_and_status_payload_serial_discovery(
@@ -1236,7 +1295,7 @@ def test_main_site_id_preseed_and_status_payload_serial_discovery(
             seen_referers.append(headers["Referer"])
         if url == service_status_module.LOGIN_URL:
             return 200, {}, b'{"session_id":"session-1","success":true}', None
-        if url == f"{service_status_module.ENTREZ_URL}/tokens":
+        if url == service_status_module.SELF_TOKEN_URL:
             return 200, {}, json.dumps({"token": token}).encode("utf-8"), None
         if url == service_status_module.SITE_SEARCH_URL:
             return 200, {}, b'[{"site_id":"SITE"}]', None
@@ -1244,7 +1303,7 @@ def test_main_site_id_preseed_and_status_payload_serial_discovery(
             return 200, {}, b'{"data":[]}', None
         if url.endswith("/ev_chargers/status"):
             return 200, {}, b'{"evChargerData":[{"serial":"SERIAL"}]}', None
-        return 200, {}, b"{}", None
+        return _healthy_probe(url)
 
     monkeypatch.setattr(service_status_module, "_request", fake_request)
 
@@ -1306,7 +1365,7 @@ def test_main_success_generates_history_and_wiki(
     def fake_request(opener, method, url, **kwargs):  # noqa: ARG001
         if url == service_status_module.LOGIN_URL:
             return 200, {}, b'{"session_id":"session-1","success":true}', None
-        if url == f"{service_status_module.ENTREZ_URL}/tokens":
+        if url == service_status_module.SELF_TOKEN_URL:
             return 200, {}, json.dumps({"token": token}).encode("utf-8"), None
         if url == service_status_module.SITE_SEARCH_URL:
             return 200, {}, b'[{"site_id":"SITE"}]', None
@@ -1316,7 +1375,7 @@ def test_main_success_generates_history_and_wiki(
             return 200, {}, b'{"evChargerData":[{"serial":"SERIAL"}]}', None
         if "auth_settings" in url or "ev_charger_config" in url:
             return 500, {}, b"{}", "HTTP 500"
-        return 200, {}, b"{}", None
+        return _healthy_probe(url)
 
     monkeypatch.setattr(service_status_module, "_request", fake_request)
 
@@ -1382,16 +1441,20 @@ def test_main_remote_disconnected_continues_probes_and_generates_reports(
         requested_urls.append(url)
         if url.endswith("/SITE/SERIAL/preference"):
             raise http.client.RemoteDisconnected(error_message)
-        payload = {}
+        payload = None
         if url == service_status_module.LOGIN_URL:
             payload = {"session_id": "session-1", "success": True}
-        elif url == f"{service_status_module.ENTREZ_URL}/tokens":
+        elif url == service_status_module.SELF_TOKEN_URL:
             payload = {"token": token}
         response = MagicMock()
         response.__enter__.return_value = response
         response.getcode.return_value = 200
         response.headers = {}
-        response.read.return_value = json.dumps(payload).encode("utf-8")
+        response.read.return_value = (
+            _healthy_probe(url)[2]
+            if payload is None
+            else json.dumps(payload).encode("utf-8")
+        )
         return response
 
     opener = MagicMock()
@@ -1412,10 +1475,15 @@ def test_main_remote_disconnected_continues_probes_and_generates_reports(
     assert failed["ok"] is False
     assert failed["status"] is None
     assert failed["error"] == error_message
-    assert [e["name"] for e in endpoints if not e["ok"]] == ["scheduler_charge_mode"]
-    assert endpoints[-1]["name"] == "auth_settings"
-    assert endpoints[-1]["ok"] is True
-    assert len(requested_urls) == len(set(requested_urls)) == len(endpoints)
+    assert [e["name"] for e in endpoints if e["ok"] is False] == [
+        "scheduler_charge_mode"
+    ]
+    assert any(e["name"] == "auth_settings" and e["ok"] for e in endpoints)
+    assert (
+        len(requested_urls)
+        == len(set(requested_urls))
+        == sum(e.get("outcome") != "skipped" for e in endpoints)
+    )
     assert status_payload["status"] == "Degraded"
     assert status_payload["summary"]["checks_failed"] == 1
     history = json.loads((output_dir / "history.json").read_text())
@@ -1449,7 +1517,7 @@ def test_main_treats_optional_probe_4xx_responses_as_operational(
     def fake_request(opener, method, url, **kwargs):  # noqa: ARG001
         if url == service_status_module.LOGIN_URL:
             return 200, {}, b'{"session_id":"session-1","success":true}', None
-        if url == f"{service_status_module.ENTREZ_URL}/tokens":
+        if url == service_status_module.SELF_TOKEN_URL:
             return 400, {}, b"{}", "HTTP 400"
         if url == service_status_module.SITE_SEARCH_URL:
             return 200, {}, b'[{"site_id":"SITE"}]', None
@@ -1465,7 +1533,7 @@ def test_main_treats_optional_probe_4xx_responses_as_operational(
             return 403, {}, b"{}", "HTTP 403"
         if "ev_charger_config" in url:
             return 404, {}, b"{}", "HTTP 404"
-        return 200, {}, b"{}", None
+        return _healthy_probe(url)
 
     monkeypatch.setattr(service_status_module, "_request", fake_request)
 
@@ -1513,7 +1581,7 @@ def test_main_checks_hems_endpoints_when_inventory_reports_hems(
         seen_urls.append(url)
         if url == service_status_module.LOGIN_URL:
             return 200, {}, b'{"session_id":"session-1","success":true}', None
-        if url == f"{service_status_module.ENTREZ_URL}/tokens":
+        if url == service_status_module.SELF_TOKEN_URL:
             return 200, {}, json.dumps({"token": token}).encode("utf-8"), None
         if url.endswith("/ev_chargers/status"):
             return 200, {}, b'{"evChargerData":[{"serial":"SERIAL"}]}', None
@@ -1535,7 +1603,7 @@ def test_main_checks_hems_endpoints_when_inventory_reports_hems(
                 ).encode("utf-8"),
                 None,
             )
-        return 200, {}, b"{}", None
+        return _healthy_probe(url)
 
     monkeypatch.setattr(service_status_module, "_request", fake_request)
 
@@ -1563,3 +1631,368 @@ def test_main_checks_hems_endpoints_when_inventory_reports_hems(
     assert "iq_er_events" in endpoint_names
     assert any("hems_consumption_lifetime" in url for url in seen_urls)
     assert any("energy-consumption" in url for url in seen_urls)
+
+
+def test_extended_monitor(service_status_module, tmp_path, monkeypatch):
+    m = service_status_module
+    for key, value in {
+        "EMAIL": "test",
+        "PASSWORD": "secret",
+        "SITE_ID": "SITE",
+        "SERIAL": "SERIAL",
+        "GRID_COUNTRY": "AU",
+        "GRID_STATE": "VIC",
+        "GATEWAY_SERIAL": "privategateway",
+    }.items():
+        monkeypatch.setenv("ENPHASE_" + key, value)
+
+    def cookie(url, jar):
+        return (
+            "session=rotated"
+            if m.SELF_TOKEN_URL in calls
+            else "_enlighten_4_session=initial"
+        )
+
+    monkeypatch.setattr(m, "_cookie_header_for", cookie)
+    calls = []
+
+    def request(opener, method, url, **kwargs):
+        calls.append(url)
+        if url == m.LOGIN_URL:
+            return 200, {}, b"", None
+        if url == m.SELF_TOKEN_URL:
+            assert method == "GET" and kwargs["json_body"] is None
+            return 200, {}, b'{"token":"secret"}', None
+        if url.endswith("/details"):
+            return (
+                200,
+                {},
+                b'<select id="pv_module_model_1"><a href="/app/activation_ui/?token=secret.activation.jwt&amp;system_id=SITE">',
+                None,
+            )
+        if "/service/activation_backend" in url:
+            headers = kwargs["headers"]
+            assert headers["Authorization"] == "Bearer secret.activation.jwt"
+            assert (
+                headers["Cookie"]
+                == "session=rotated; enlighten_manager_token_production=secret.activation.jwt"
+            )
+            assert (
+                headers["Referer"]
+                == m.BASE_URL
+                + "/app/activation_ui/?token=secret.activation.jwt&system_id=SITE"
+            )
+        if "/service/tariff/" in url:
+            assert kwargs["headers"]["e-auth-token"] == "secret"
+            assert kwargs["headers"]["Cookie"] == "session=rotated"
+        if "gs.enphaseenergy" in url:
+            assert kwargs["headers"]["Authorization"] == "secret"
+            assert "Cookie" not in kwargs["headers"]
+            if "/enrolled/" in url:
+                return 200, {}, json.dumps({"data": "a" * 24}).encode(), None
+            if "/enrollment/" in url:
+                return (
+                    200,
+                    {},
+                    json.dumps({"data": {"program_id": "b" * 24}}).encode(),
+                    None,
+                )
+            assert "programId=" + "b" * 24 in url
+        if "site-device-settings" in url:
+            assert method == "POST" and kwargs["json_body"] == {}
+            return 200, {}, b"<html>login</html>", None
+        if "grid_profiles_filtered" in url:
+            assert kwargs["json_body"] == {
+                "country": "AU",
+                "state": "VIC",
+                "commonly_used": True,
+            }
+        if "weather.json" in url:
+            return 429, {"retry-after": "7200"}, b"", "HTTP 429"
+        if "ev_charger_config" in url:
+            assert {"key": "DefaultChargeLevel"} in kwargs["json_body"]
+        return _healthy_probe(url)
+
+    monkeypatch.setattr(m, "_request", request)
+    args = ["monitor", "--output-dir", str(tmp_path)]
+    monkeypatch.setattr(sys, "argv", args)
+    assert m.main() == 0
+    status = json.loads((tmp_path / "status.json").read_text())
+    assert status["status"] == "Fully Operational"
+    assert status["summary"]["rate_limited"] == 1
+    assert status["summary"]["checks_failed_broad_outage"] == 0
+    assert status["summary"]["endpoints_failed"] == 1
+    assert (
+        next(e for e in status["endpoints"] if e["name"] == "export_settings")["ok"]
+        is False
+    )
+    assert next(e for e in status["endpoints"] if e["name"] == "weather")["ok"] is None
+    assert any("privategateway" in url for url in calls)
+    assert any("programId=" in url for url in calls)
+    for file in tmp_path.rglob("*"):
+        if file.is_file():
+            for private in ["privategateway", "a" * 24, "b" * 24, "secret"]:
+                assert private not in file.read_text()
+    wiki = (tmp_path / "wiki" / "Service-Status-History.md").read_text()
+    assert "export_limit | 0.00% | 1 | 1" in wiki
+    assert "weather | weather | Informational | rate limited" in wiki
+    calls.clear()
+    args.extend(["--previous-history-file", str(tmp_path / "history.json")])
+    assert m.main() == 0
+    assert not any("weather.json" in u for u in calls)
+    assert "cooldown" in (tmp_path / "wiki" / "Service-Status-History.md").read_text()
+
+
+def test_monitor_validation(service_status_module):
+    m = service_status_module
+    now = m.datetime(2026, 1, 1, tzinfo=m.timezone.utc)
+    assert m._retry_until({}, now) == now + m.timedelta(minutes=30)
+    assert m._retry_until(
+        {"Retry-After": "Thu, 01 Jan 2026 01:00:00 GMT"}, now
+    ) == now + m.timedelta(hours=1)
+    for kind, body, expected in [
+        ("OBJECT", b'{"status":"error","code":500}', "invalid response"),
+        ("OBJECT", b'{"code":503}', "invalid response"),
+        ("LOGIN", b'{"unexpected":true}', "invalid response"),
+        ("TOKEN", b'{"data":[]}', "invalid response"),
+        (
+            "ENERGY",
+            b'{"production":"unavailable","consumption":false}',
+            "invalid response",
+        ),
+        ("ENERGY", b'{"data":[]}', "invalid response"),
+        ("ENERGY", b'{"data":{"consumption":[null,2]}}', None),
+        ("POWER", b"[]", "invalid response"),
+        ("POWER", b'{"data":{"latest_power":{"value":"42"}}}', None),
+        ("POWER", b'{"value":0}', None),
+        ("POWER", b'{"value":null}', "invalid response"),
+        ("WEATHER", b'{"temperature":{"value":false}}', "invalid response"),
+        ("WEATHER", b'{"temperature":{}}', "invalid response"),
+        ("CHARGERS", b'{"data":[]}', "invalid response"),
+        ("RATES", b'{"data":{"buyback":"unavailable"}}', "invalid response"),
+        ("RATES", b'{"data":{"buyback":[]}}', None),
+        ("RATES", b'{"data":{}}', "invalid response"),
+        ("RATES", b'{"data":{"buyback":[{"start":0,"end":59}]}}', "invalid response"),
+        ("ARRAYS", b'{"arrays":"unavailable"}', "invalid response"),
+        ("GRID", b'{"is_grid_outage":[]}', "invalid response"),
+        ("PHASE", b'{"gateway":"bad"}', "invalid response"),
+        ("TARIFF", b'{"purchase":123}', "invalid response"),
+        ("PEL", b'{"unknown":true}', "invalid response"),
+        ("EXPORT", b'{"data":{}}', "invalid response"),
+        ("CHARGERS", b'{"data":{"chargers":[{"serial":true}]}}', "invalid response"),
+        ("CHARGER_SUMMARY", b'{"data":[{"serialNumber":"../"}]}', "invalid response"),
+        ("PHASE", b'{"data":{"error":"unavailable"}}', "invalid response"),
+        ("PHASE", b'{"gateway":{"error":"missing"}}', "invalid response"),
+        ("CHARGERS", b"[]", "invalid response"),
+        ("CHARGERS", b'{"data":{"chargers":[]}}', None),
+        ("OBJECT", b"[]", "invalid response"),
+        ("WEATHER", b"{}", "invalid response"),
+        ("WEATHER", b'{"error":"login"}', "invalid response"),
+        ("PANEL_HTML", b"<html>Maintenance</html>", "invalid response"),
+        (
+            "PANEL_HTML",
+            b"<h2>Gateway - 1</h2>Grid Profile: default",
+            "unsupported or missing",
+        ),
+        ("SITES", b'{"sites":"unexpected"}', "invalid response"),
+        ("SITES", b'{"data":[{"id":123}]}', None),
+        ("SITES", b'[{"site_id":{}}]', "invalid response"),
+        ("PANEL_HTML", b"bad", "invalid response"),
+        ("ENROLLMENT", b'{"data":"../"}', "invalid response"),
+        ("PROGRAM", b'{"data":{}}', "invalid response"),
+        ("LIVE_FLAGS", b"false", "invalid response"),
+        ("LIVE_FLAGS", b'{"live_status":1}', "invalid response"),
+        ("LIVE_FLAGS", b'{"live_vitals":false}', None),
+        ("VALIDATION", b"true", "invalid response"),
+        ("EVENTS", b"[]", "invalid response"),
+        ("ALARMS", b'{"alarms":null}', "invalid response"),
+        ("LIVESTREAM", b'{"data":[]}', "invalid response"),
+        (
+            "LIVESTREAM",
+            b'{"aws_iot_endpoint":"host","live_stream_topic":"topic"}',
+            "invalid response",
+        ),
+        ("LIVESTREAM", b"[]", "invalid response"),
+        ("WEATHER", b'{"message":"temporarily unavailable"}', "invalid response"),
+        ("WEATHER", b'{"data":null}', "invalid response"),
+        ("DATA_LIST", b'{"data":{}}', "invalid response"),
+        ("JSON", b"[]", None),
+        ("FIRMWARE", b"null", "unavailable to account"),
+        ("FIRMWARE", b"{}", "invalid response"),
+        ("PREFERENCE", b"[1]", "invalid response"),
+        ("PREFERENCE", b'{"data":[]}', "invalid response"),
+        ("PREFERENCE", b'{"data":{}}', "invalid response"),
+        ("SCHEDULE", b'{"data":{}}', "invalid response"),
+        ("JSON", b'[{"error":"bad"}]', "invalid response"),
+        ("ACTIVATION", b"[42]", "invalid response"),
+        ("ACTIVATION", b'[{"error":"unauthorized"}]', "invalid response"),
+        ("ACTIVATION", b'{"devices":[]}', "unavailable to account"),
+        ("ACTIVATION", b'{"devices":[{"type":"other"}]}', "invalid response"),
+        ("ACTIVATION", b'{"devices":[{"serial_num":"gw"}]}', None),
+        ("EVENTS", b'{"events":[42]}', "invalid response"),
+    ]:
+        assert m._payload_outcome(m.ResponseKind[kind], body) == expected
+
+
+def test_sparse_monitor_inputs(service_status_module, tmp_path):
+    m = service_status_module
+    assert m._jwt_user_id(_jwt({"data": {}})) is None
+    assert m._jwt_session_id(_jwt({"data": {}})) is None
+    assert m._cookie_map("=bad") == {}
+    assert m._status_chargers(None) is None
+    assert not m._normalize_sites([{}])
+    assert not m._normalize_sites({"unrelated": []})
+    assert not m._normalize_chargers([{}])
+    assert (
+        m._first_device_uid([{"type": "pump", "uid": " "}], type_tokens=("pump",))
+        is None
+    )
+    path = tmp_path / "history.json"
+    path.write_text("[{}]")
+    assert m._load_history(str(path)) == ([{}], {})
+    samples = m._build_history_samples(
+        [{}],
+        {"checked_at": "2026-12-10T00:00:00Z", "status": "Degraded"},
+        retention_days=1,
+    )
+    samples.append(
+        {"checked_at": "2026-12-10T00:30:00Z", "status": "Fully Operational"}
+    )
+    assert "30m" in m._render_incident_table(m._build_incidents(samples))
+
+
+def _monitor_args(monkeypatch, directory: Path) -> None:
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "monitor",
+            "--output-dir",
+            str(directory),
+            "--previous-history-file",
+            str(directory / "history.json"),
+        ],
+    )
+
+
+@pytest.mark.parametrize("offline", [True, False])
+def test_partial_discovery_with_expired_cooldown(
+    service_status_module, tmp_path, monkeypatch, offline
+):
+    m = service_status_module
+    for key, value in {
+        "EMAIL": "test",
+        "PASSWORD": "secret",
+        "SITE_ID": "SITE",
+        "SERIAL": "",
+        "LOCALE": " ",
+    }.items():
+        monkeypatch.setenv("ENPHASE_" + key, value)
+    path = tmp_path / "history.json"
+    path.write_text('{"cooldowns":{"weather":"2020-01-01T00:00:00Z"}}')
+    _monitor_args(monkeypatch, tmp_path)
+
+    def request(opener, method, url, **kwargs):
+        if url == m.LOGIN_URL:
+            return 200, {}, b'{"session_id":"test"}', None
+        if offline and (url.endswith("/users/self/token") or url == m.SITE_SEARCH_URL):
+            return 503, {}, b"", "HTTP 503"
+        if url.endswith("/SITE/summary"):
+            return 200, {}, b'{"is_hems":true}', None
+        if url.endswith("/ev_chargers/status"):
+            return 429, {}, b"", "HTTP 429"
+        return _healthy_probe(url)
+
+    monkeypatch.setattr(m, "_request", request)
+    assert m.main() == 0
+    status = json.loads((tmp_path / "status.json").read_text())
+    assert "weather" not in status["cooldowns"]
+    assert any(e["name"] == "hems_devices" for e in status["endpoints"])
+
+
+def test_throttled_login_is_unmeasured(service_status_module, tmp_path, monkeypatch):
+    m = service_status_module
+    monkeypatch.setenv("ENPHASE_EMAIL", "user")
+    monkeypatch.setenv("ENPHASE_PASSWORD", "password")
+    history = tmp_path / "history.json"
+    _monitor_args(monkeypatch, tmp_path)
+    request = MagicMock(return_value=(429, {"Retry-After": "3600"}, b"", "HTTP 429"))
+    monkeypatch.setattr(m, "_request", request)
+    for outcome in ("rate limited", "cooldown"):
+        assert m.main() == 0
+        status = json.loads((tmp_path / "status.json").read_text())
+        assert status["status"] == "Down"
+        assert status["endpoints"][0]["outcome"] == outcome
+        assert json.loads(history.read_text())["samples"][-1]["services"] == {}
+    request.assert_called_once()
+
+
+def test_truncated_probe_is_isolated(service_status_module):
+    opener = MagicMock()
+    response = opener.open.return_value.__enter__.return_value
+    response.getcode.return_value = 200
+    response.headers = {}
+    response.read.side_effect = [http.client.IncompleteRead(b"private"), b"[]"]
+    url = "https://example.invalid/test"
+    code, _, body, error = service_status_module._request(opener, "GET", url)
+    assert code is None and body == b"" and "private" not in error
+    assert service_status_module._request(opener, "GET", url) == (200, {}, b"[]", None)
+
+
+@pytest.mark.parametrize("next_status", ["Degraded", "Fully Operational"])
+@pytest.mark.parametrize("seconds", [0, 1])
+def test_incident_gap_boundary(service_status_module, next_status, seconds):
+    second = f"2026-03-01T01:30:{seconds:02d}Z"
+    incidents = service_status_module._build_incidents(
+        [
+            {"checked_at": "2026-03-01T00:00:00Z", "status": "Degraded"},
+            {"checked_at": second, "status": next_status},
+        ]
+    )
+    if next_status == "Fully Operational":
+        assert incidents[0]["ended_at"] == (None if seconds else second)
+    else:
+        assert len(incidents) == (2 if seconds else 1)
+        assert incidents[0]["active"] is (seconds == 0)
+
+
+def test_token_rejection_stops_probes(service_status_module, tmp_path, monkeypatch):
+    m = service_status_module
+    _monitor_args(monkeypatch, tmp_path)
+    monkeypatch.setenv("ENPHASE_EMAIL", "user")
+    monkeypatch.setenv("ENPHASE_PASSWORD", "password")
+    request = MagicMock(
+        side_effect=[(200, {}, b'{"success":true}', None), (403, {}, b"", "HTTP 403")]
+    )
+    monkeypatch.setattr(m, "_request", request)
+    assert m.main() == 0
+    payload = json.loads((tmp_path / "status.json").read_text())
+    assert payload["status"] == "Down"
+    assert payload["reason"] == "Token request rejected"
+    assert request.call_count == 2
+
+
+def test_monitor_cookie_login_and_activation_templates(service_status_module):
+    m = service_status_module
+    assert m._login_outcome(b"", {}) is m.ProbeOutcome.INVALID
+    assert (
+        m._login_outcome(b'{"success":true}', {"login_otp_nonce": "nonce"})
+        is m.ProbeOutcome.MFA
+    )
+    assert (
+        m._login_outcome(b"<html>", {"enlighten_session": "cookie"})
+        is m.ProbeOutcome.INVALID
+    )
+    template = b'const token="abc.xyz.sig"; `https://activations-ui.enphaseenergy.com/?token=${token}&amp;serial=${serialnum}`'
+    assert m._activation_context(template) is None
+    assert m._activation_context(template + b'showGridProfileModal("GW")') == (
+        "abc.xyz.sig",
+        "https://activations-ui.enphaseenergy.com/?token=abc.xyz.sig&serial=GW",
+    )
+    assert (
+        m._activation_context(
+            b"https://example.invalid/app/activation_ui/?token=abc.xyz.sig"
+        )
+        is None
+    )
+    assert m._activation_context(b"/app/activation_ui/?token=bad") is None
