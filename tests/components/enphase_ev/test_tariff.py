@@ -4838,6 +4838,8 @@ async def test_tariff_dated_failure_logs_are_redacted(
     coordinator_factory, caplog
 ) -> None:
     coord = coordinator_factory()
+    # Without a config entry, HA logs the fixture site ID as its storage key.
+    coord.discovery_snapshot._store.async_save = AsyncMock()
     coord.client.site_tariff_bundle = AsyncMock(
         return_value=(
             {},

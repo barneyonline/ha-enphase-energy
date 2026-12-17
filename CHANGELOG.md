@@ -6,6 +6,7 @@ All notable changes to this project will be documented in this file.
 
 ### 🐛 Bug fixes
 
+- Keep active Enphase retry delays across Home Assistant restarts and integration reloads. Manual refresh still lets you retry early. (#1082)
 - Confirm IQ EV Charger schedule saves when Enphase recalculates the reminder time or clears the schedule source. This lets you make another edit without waiting ten minutes when the saved settings match. (#1080)
 
 ## v5.8.2 - 2026-12-15

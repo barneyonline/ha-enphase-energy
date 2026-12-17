@@ -648,3 +648,27 @@ async def test_all_invalid_rows_preserve_cached_events_and_freshness(rows):
         coord._endpoint_family_state(VPP_EVENTS_ENDPOINT_FAMILY).consecutive_failures
         == 0
     )
+
+
+@pytest.mark.parametrize("method", ["vpp_enrollment_id", "vpp_events"])
+@pytest.mark.parametrize(
+    "error", [TimeoutError("private"), aiohttp.ClientConnectionError("private")]
+)
+async def test_vpp_transport_failure_survives_restart(
+    coordinator_factory, method, error
+):
+    original = coordinator_factory()
+    source = _coordinator()
+    original.client = source.client
+    original.config_entry = source.config_entry
+    getattr(original.client, method).side_effect = error
+    await original.vpp_runtime.async_refresh()
+    getattr(original.client, method).assert_awaited_once()
+    saved = original.discovery_snapshot.capture()
+    assert "private" not in repr(original._endpoint_failure_history)
+    restored = coordinator_factory()
+    restored.client = _coordinator().client
+    restored.config_entry = original.config_entry
+    restored.discovery_snapshot.apply(saved)
+    await restored.vpp_runtime.async_refresh()
+    getattr(restored.client, method).assert_not_awaited()
