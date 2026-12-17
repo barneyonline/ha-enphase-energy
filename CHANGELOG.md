@@ -4,6 +4,11 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+### Fixed
+
+- IQ Gateway firmware now shows up to date when Enphase explicitly confirms it and the catalog has no applicable release.
+- IQ Battery directional energy sensors keep counting verified daily readings through older gaps and restarts. They hold the last verified totals when current readings are incomplete. They show Unknown until the first verified reading.
+
 ## v5.8.4 - 2026-12-17
 
 ### Cloud reliability

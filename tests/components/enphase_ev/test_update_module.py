@@ -4,6 +4,7 @@ import asyncio
 from types import SimpleNamespace
 
 import pytest
+from freezegun import freeze_time
 from homeassistant.components.update import UpdateEntityDescription
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
@@ -12,6 +13,9 @@ from unittest.mock import AsyncMock, MagicMock
 
 from custom_components.enphase_ev import PLATFORMS
 from custom_components.enphase_ev.const import DOMAIN
+from custom_components.enphase_ev.gateway_software_update import (
+    GatewaySoftwareUpdateManager,
+)
 from custom_components.enphase_ev.runtime_data import EnphaseRuntimeData
 from custom_components.enphase_ev.update import (
     FIRMWARE_HISTORY_MANAGER_DATA_KEY,
@@ -75,6 +79,8 @@ class DummyEvseFirmwareManager:
 
 
 class DummyGatewayUpdateManager:
+    confirms_current_release = False
+
     def __init__(self, status=None):
         self.cached_status = status
         self.next_refresh_seconds = 60
@@ -1578,6 +1584,7 @@ def test_device_info_falls_back_when_coordinator_does_not_supply_info() -> None:
         installed_version_getter=_gateway_installed_version,
     )
     assert other.device_info is None
+    assert "latest_version_source" not in other.extra_state_attributes
 
 
 @pytest.mark.parametrize("with_history", [False, True])
@@ -1770,3 +1777,182 @@ async def test_cached_reload_update_entities_respect_restored_cloud_retry(
     finally:
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
+
+
+async def test_gateway_without_regional_release_uses_only_confirmed_status(monkeypatch):
+    with freeze_time("2026-12-17 10:00:00", real_asyncio=True) as freezer:
+        client = AsyncMock()
+        info = {"Current_Status_str": "Up-To-Date"}
+        site = {"site_update_info": info}
+        client.site_livestream_payload.return_value = {"site": site}
+        serial = "GW-SERIAL"
+        coord = DummyCoordinator()
+        coord.client = client
+        coord.inventory_view.type_device_serial_number = lambda _: serial
+        manager = GatewaySoftwareUpdateManager.for_coordinator(coord)
+        entity = FirmwareUpdateEntity(
+            coordinator=coord,
+            manager=DummyCatalogManager({}),
+            device_type="envoy",
+            translation_key="gateway_firmware",
+            description=UpdateEntityDescription(key="gateway_firmware"),
+            installed_version_getter=_gateway_installed_version,
+            progress_manager=manager,
+        )
+
+        async def refresh_progress(update_info=None):
+            if update_info is not None:
+                client.site_livestream_payload.return_value = {
+                    "site": site,
+                    "devices": [{"update_info": update_info}],
+                }
+            entity._apply_progress(await manager.async_get_status(force_refresh=True))
+
+        assert entity.latest_version is None
+        status = await manager.async_get_status()
+        entity._apply_progress(status)
+        assert entity.latest_version == entity.installed_version == "8.2.4300"
+        assert (
+            entity.extra_state_attributes["latest_version_source"] == "gateway_status"
+        )
+        entity._refresh_from_catalog(_catalog_payload())
+        entity._apply_progress(status)
+        assert entity.latest_version == "8.2.4401"
+        assert entity.extra_state_attributes["latest_version_source"] == "catalog"
+        entity._refresh_from_catalog({})
+        assert entity.latest_version == "8.2.4300"
+        assert entity.release_url is None
+        for serial in ("GW-REPLACEMENT", None):
+            entity._refresh_from_catalog({})
+            assert entity.latest_version is None
+        serial = "GW-SERIAL"
+        coord._gateway_version = "8.3.6023"
+        entity._refresh_from_catalog({})
+        assert entity.latest_version is None
+        await refresh_progress()
+        assert entity.latest_version == "8.3.6023"
+        client.site_livestream_payload.side_effect = TimeoutError()
+        await refresh_progress()
+        assert entity.latest_version is None
+        client.site_livestream_payload.side_effect = None
+        for text in ("Installing", "Failed", "Not up to date"):
+            info["Current_Status_str"] = text
+            await refresh_progress()
+            assert entity.latest_version is None
+            assert entity.extra_state_attributes["latest_version_source"] is None
+        info["Current_Status_str"] = "Up-To-Date"
+        info["Current_Status"] = "Installing"
+        await refresh_progress()
+        assert entity.in_progress is True
+        assert entity.latest_version is None
+        for code in (2, 6, "6"):
+            info["Current_Status"] = code
+            await refresh_progress()
+            assert entity.latest_version is None
+        del info["Current_Status"]
+        installing = {"Current_Status_str": "Installing"}
+        for ambiguous in (
+            {"site_update_info": [info, installing]},
+            [site, {"site_update_info": installing}],
+        ):
+            client.site_livestream_payload.return_value = {"site": ambiguous}
+            await refresh_progress()
+            assert entity.latest_version is None
+        for conflict in (
+            "Not up to date",
+            {"status": "Not Up-To-Date"},
+            {"status_str": "Update failed"},
+            {"status_str": "Installation incomplete"},
+            {"status_str": "Unknown"},
+            ["Idle", {"status_str": "Outdated"}],
+        ):
+            await refresh_progress(conflict)
+            assert entity.in_progress is None
+            assert entity.latest_version is None
+        await refresh_progress(
+            [
+                {"status_str": "Idle", "progress": 0},
+                {"status_str": "Complete", "progress": 100},
+            ]
+        )
+        assert entity.in_progress is False
+        assert entity.latest_version == entity.installed_version
+        info["Current_Status_str"] = "Unknown"
+        await refresh_progress()
+        assert entity.in_progress is False
+        assert entity.latest_version is None
+        info["Current_Status_str"] = "Up-To-Date"
+        for code in (9, "9"):
+            info["Current_Status"] = code
+            await refresh_progress(
+                [
+                    "firmware_images",
+                    [
+                        {
+                            "status": 6,
+                            "status_str": "Finished Hash Match",
+                            "progress": 100,
+                        }
+                    ],
+                ]
+            )
+            assert entity.latest_version == entity.installed_version
+        for idle in ("Idle", {"progress": 100}):
+            updates = [idle] * 32
+            await refresh_progress(updates)
+            assert entity.latest_version == entity.installed_version
+            updates.extend(
+                [idle, "Installing" if isinstance(idle, str) else {"progress": 45}]
+            )
+            await refresh_progress(updates)
+            assert entity.latest_version is None
+            assert entity.in_progress is None
+        for activity in (
+            "Installing",
+            {"status": "Installing"},
+            {"status": "running", "status_str": "Unknown"},
+            "Installing update - 50% complete",
+            [[{"e3_progress": 45}]],
+            {"name": "Gateway OS", "status": "running"},
+            {"progress": 45},
+            {"progress": 99.99},
+            {"progress": 0.01},
+            [[{"progress": 100}] * 32 + [{"progress": 45}]],
+            [{"e3_progress": 100}, {"progress": 45}],
+            [{"e3_progress": 100}, {"e3_progress": 45}],
+        ):
+            await refresh_progress(activity)
+            assert entity.in_progress is True
+            assert entity.latest_version is None
+        client.site_livestream_payload.return_value = {"site": site}
+        info["Current_Status_str"] = "Software is up to date"
+        for timestamp in ("2020-01-01T00:00:00Z", "invalid"):
+            site["timestamp"] = timestamp
+            await refresh_progress()
+            assert entity.latest_version is None
+        site["timestamp"] = str(int(freezer().timestamp()) - 899)
+        await refresh_progress()
+        assert entity.latest_version == "8.3.6023"
+        assert manager.next_refresh_seconds == 1
+        calls = client.site_livestream_payload.await_count
+        freezer.tick(1)
+        entity._apply_progress(await manager.async_get_status())
+        assert entity.latest_version is None
+        assert client.site_livestream_payload.await_count == calls
+        assert manager.next_refresh_seconds == 899
+        freezer.tick(900)
+        entity._refresh_from_catalog({})
+        assert entity.latest_version is None
+
+        del site["timestamp"]
+        await refresh_progress()
+        assert entity.latest_version == "8.3.6023"
+        writes = []
+        monkeypatch.setattr(
+            entity, "async_write_ha_state", lambda: writes.append(entity.latest_version)
+        )
+        freezer.tick(900)
+        client.site_livestream_payload.side_effect = asyncio.CancelledError()
+        with pytest.raises(asyncio.CancelledError):
+            await entity._async_refresh_progress_loop()
+        assert writes == [None]

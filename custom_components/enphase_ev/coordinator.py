@@ -1612,6 +1612,13 @@ class EnphaseCoordinator(
         """Prepare the stored checkpoint before the sensor platform registers."""
         await self.energy.async_prepare_directional_battery_power_registration()
 
+    @property
+    def battery_confirmed(self) -> bool:
+        """Require positive battery evidence from site settings or inventory."""
+        return self.battery_has_encharge is True or self.inventory_view.has_type(
+            "encharge"
+        )
+
     def directional_battery_power_supported(self) -> bool:
         """Check the option and require positive evidence for the IQ Battery."""
         power = self.directional_battery_power_snapshot
@@ -1619,8 +1626,7 @@ class EnphaseCoordinator(
             power is not None
             and site_battery_device_available(self)
             and (
-                self.battery_has_encharge is True
-                or self.inventory_view.has_type("encharge")
+                self.battery_confirmed
                 or power.qualified
                 or has_directional_battery_entities(
                     self.hass,
