@@ -881,7 +881,7 @@ def async_setup_services(
     async def _svc_refresh_grid_profiles(call: ServiceCall) -> dict[str, object]:
         return await _async_grid_profile_catalog(call, force=True)
 
-    async def _svc_set_export_limit(call: ServiceCall) -> dict[str, object]:
+    async def _svc_apply_export_limit(call: ServiceCall) -> dict[str, object]:
         coord = await _resolve_single_site_coordinator(call)
         return await cast(ExportLimitRuntime, coord.export_limit_runtime).async_apply(
             call.data.get("limit_watts"),
@@ -1494,26 +1494,18 @@ def async_setup_services(
     hass.services.async_register(
         DOMAIN, "force_refresh", _svc_force_refresh, schema=FORCE_REFRESH_SCHEMA
     )
+    export_write_fields = {
+        vol.Optional("slew_rate"): validate_slew_rate,
+        vol.Optional("expected_gateway"): vol.Match(r"^[0-9a-f]{64}$"),
+        vol.Optional("retry_pending_at"): str,
+    }
     for action, handler, fields in (
         (
             "set_export_limit",
-            _svc_set_export_limit,
-            {
-                vol.Required("limit_watts"): validate_watts,
-                vol.Optional("slew_rate"): validate_slew_rate,
-                vol.Optional("expected_gateway"): vol.Match(r"^[0-9a-f]{64}$"),
-                vol.Optional("retry_pending_at"): str,
-            },
+            _svc_apply_export_limit,
+            {vol.Required("limit_watts"): validate_watts, **export_write_fields},
         ),
-        (
-            "disable_export_limit",
-            _svc_set_export_limit,
-            {
-                vol.Optional("slew_rate"): validate_slew_rate,
-                vol.Optional("expected_gateway"): vol.Match(r"^[0-9a-f]{64}$"),
-                vol.Optional("retry_pending_at"): str,
-            },
-        ),
+        ("disable_export_limit", _svc_apply_export_limit, export_write_fields),
         ("refresh_export_limit", _svc_refresh_export_limit, {}),
     ):
         async_register_admin_service(

@@ -3101,7 +3101,7 @@
     },
     "export_limit_pending": {
       "title": "Ændring af eksportgrænse er ikke bekræftet",
-      "description": "Ændringen er ikke bekræftet efter {pending_timeout_minutes} minutter. Kontroller fortsætter med standardintervallet. Kontrollér gatewayens indstillinger; skrivningen gentages ikke automatisk."
+      "description": "Ændringen er ikke bekræftet efter {pending_timeout_minutes} minutter. Kontrollerne fortsætter. Kontrollér gatewayens indstillinger. Skrivningen gentages ikke automatisk."
     },
     "evse_status_unavailable": {
       "title": "Opladerstatus er utilgængelig",
@@ -3857,13 +3857,13 @@
           "name": "Enheder",
           "description": "Enheder"
         },
-        "retry_pending_at": {
-          "name": "Tidspunkt for anmodning, der skal gentages",
-          "description": "Kopiér pending_requested_at fra sensoren for eksportgrænsen for at gentage samme anmodning én gang efter 10 minutter."
-        },
         "expected_gateway": {
           "name": "Forventet gatewayidentitet",
           "description": "Valgfrit. Brug gateway_identity fra sensoren for eksportgrænse til at kræve en matchende gateway."
+        },
+        "retry_pending_at": {
+          "name": "Tidspunkt for anmodning, der skal gentages",
+          "description": "Kopiér pending_requested_at fra sensoren for eksportgrænsen for at gentage samme anmodning én gang efter 10 minutter."
         },
         "slew_rate": {
           "name": "Ændringshastighed (W/sec)",
@@ -3887,13 +3887,13 @@
           "name": "Enheder",
           "description": "Enheder"
         },
-        "retry_pending_at": {
-          "name": "Tidspunkt for anmodning, der skal gentages",
-          "description": "Kopiér pending_requested_at fra sensoren for eksportgrænsen for at gentage samme anmodning én gang efter 10 minutter."
-        },
         "expected_gateway": {
           "name": "Forventet gatewayidentitet",
           "description": "Valgfrit. Brug gateway_identity fra sensoren for eksportgrænse til at kræve en matchende gateway."
+        },
+        "retry_pending_at": {
+          "name": "Tidspunkt for anmodning, der skal gentages",
+          "description": "Kopiér pending_requested_at fra sensoren for eksportgrænsen for at gentage samme anmodning én gang efter 10 minutter."
         },
         "slew_rate": {
           "name": "Ændringshastighed (W/sec)",

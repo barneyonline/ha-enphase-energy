@@ -3101,7 +3101,7 @@
     },
     "export_limit_pending": {
       "title": "Modificarea limitei de injecție este neconfirmată",
-      "description": "Modificarea nu este confirmată după {pending_timeout_minutes} minute. Verificările continuă la intervalul standard. Verificați configurația gateway-ului; scrierea nu va fi repetată automat."
+      "description": "Modificarea nu este confirmată după {pending_timeout_minutes} minute. Verificările continuă. Verificați configurația gateway-ului. Scrierea nu va fi repetată automat."
     },
     "evse_status_unavailable": {
       "title": "Starea încărcătorului nu este disponibilă",
@@ -3857,13 +3857,13 @@
           "name": "Dispozitive",
           "description": "Dispozitive"
         },
-        "retry_pending_at": {
-          "name": "Data și ora cererii de repetat",
-          "description": "Copiați pending_requested_at din senzorul limitei de export pentru a repeta aceeași cerere o singură dată după 10 minute."
-        },
         "expected_gateway": {
           "name": "Identitatea așteptată a gateway-ului",
           "description": "Opțional. Folosește gateway_identity de la senzorul limitei de export pentru a cere ca gateway-ul să coincidă."
+        },
+        "retry_pending_at": {
+          "name": "Data și ora cererii de repetat",
+          "description": "Copiați pending_requested_at din senzorul limitei de export pentru a repeta aceeași cerere o singură dată după 10 minute."
         },
         "slew_rate": {
           "name": "Rata de variație (W/sec)",
@@ -3887,13 +3887,13 @@
           "name": "Dispozitive",
           "description": "Dispozitive"
         },
-        "retry_pending_at": {
-          "name": "Data și ora cererii de repetat",
-          "description": "Copiați pending_requested_at din senzorul limitei de export pentru a repeta aceeași cerere o singură dată după 10 minute."
-        },
         "expected_gateway": {
           "name": "Identitatea așteptată a gateway-ului",
           "description": "Opțional. Folosește gateway_identity de la senzorul limitei de export pentru a cere ca gateway-ul să coincidă."
+        },
+        "retry_pending_at": {
+          "name": "Data și ora cererii de repetat",
+          "description": "Copiați pending_requested_at din senzorul limitei de export pentru a repeta aceeași cerere o singură dată după 10 minute."
         },
         "slew_rate": {
           "name": "Rata de variație (W/sec)",

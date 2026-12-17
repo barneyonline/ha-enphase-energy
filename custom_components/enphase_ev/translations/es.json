@@ -3101,7 +3101,7 @@
     },
     "export_limit_pending": {
       "title": "Cambio del límite de vertido sin confirmar",
-      "description": "El cambio no se ha confirmado tras {pending_timeout_minutes} minutos. Las comprobaciones continúan con el intervalo normal. Revise la configuración de la puerta de enlace; la escritura no se repetirá automáticamente."
+      "description": "El cambio no se ha confirmado tras {pending_timeout_minutes} minutos. Las comprobaciones continúan. Revise la configuración de la puerta de enlace. La escritura no se repetirá automáticamente."
     },
     "evse_status_unavailable": {
       "title": "Estado del cargador no disponible",
@@ -3857,13 +3857,13 @@
           "name": "Dispositivos",
           "description": "Dispositivos"
         },
-        "retry_pending_at": {
-          "name": "Fecha y hora de la solicitud que se va a repetir",
-          "description": "Copia pending_requested_at del sensor de límite de exportación para repetir la misma solicitud una vez después de 10 minutos."
-        },
         "expected_gateway": {
           "name": "Identidad esperada de la pasarela",
           "description": "Opcional. Usa gateway_identity del sensor de límite de exportación para exigir que coincida la pasarela."
+        },
+        "retry_pending_at": {
+          "name": "Fecha y hora de la solicitud que se va a repetir",
+          "description": "Copia pending_requested_at del sensor de límite de exportación para repetir la misma solicitud una vez después de 10 minutos."
         },
         "slew_rate": {
           "name": "Tasa de variación (W/sec)",
@@ -3887,13 +3887,13 @@
           "name": "Dispositivos",
           "description": "Dispositivos"
         },
-        "retry_pending_at": {
-          "name": "Fecha y hora de la solicitud que se va a repetir",
-          "description": "Copia pending_requested_at del sensor de límite de exportación para repetir la misma solicitud una vez después de 10 minutos."
-        },
         "expected_gateway": {
           "name": "Identidad esperada de la pasarela",
           "description": "Opcional. Usa gateway_identity del sensor de límite de exportación para exigir que coincida la pasarela."
+        },
+        "retry_pending_at": {
+          "name": "Fecha y hora de la solicitud que se va a repetir",
+          "description": "Copia pending_requested_at del sensor de límite de exportación para repetir la misma solicitud una vez después de 10 minutos."
         },
         "slew_rate": {
           "name": "Tasa de variación (W/sec)",

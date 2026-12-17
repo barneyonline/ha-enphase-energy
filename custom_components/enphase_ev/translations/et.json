@@ -3101,7 +3101,7 @@
     },
     "export_limit_pending": {
       "title": "Ekspordipiirangu muudatus kinnitamata",
-      "description": "Muudatust pole {pending_timeout_minutes} minuti järel kinnitatud. Kontrollid jätkuvad tavapärase intervalliga. Kontrollige lüüsi seadistust; kirjutamist automaatselt ei korrata."
+      "description": "Muudatust pole {pending_timeout_minutes} minuti järel kinnitatud. Kontrollid jätkuvad. Kontrollige lüüsi seadistust. Kirjutamist automaatselt ei korrata."
     },
     "evse_status_unavailable": {
       "title": "Laadija olek pole saadaval",
@@ -3857,13 +3857,13 @@
           "name": "Seadmed",
           "description": "Seadmed"
         },
-        "retry_pending_at": {
-          "name": "Korratava päringu ajatempel",
-          "description": "Kopeeri ekspordipiirangu andurilt pending_requested_at, et korrata sama päringut üks kord 10 minuti pärast."
-        },
         "expected_gateway": {
           "name": "Lüüsi eeldatav identifikaator",
           "description": "Valikuline. Lüüsi vaste nõudmiseks kasuta ekspordipiirangu anduri atribuuti gateway_identity."
+        },
+        "retry_pending_at": {
+          "name": "Korratava päringu ajatempel",
+          "description": "Kopeeri ekspordipiirangu andurilt pending_requested_at, et korrata sama päringut üks kord 10 minuti pärast."
         },
         "slew_rate": {
           "name": "Muutumiskiirus (W/sec)",
@@ -3887,13 +3887,13 @@
           "name": "Seadmed",
           "description": "Seadmed"
         },
-        "retry_pending_at": {
-          "name": "Korratava päringu ajatempel",
-          "description": "Kopeeri ekspordipiirangu andurilt pending_requested_at, et korrata sama päringut üks kord 10 minuti pärast."
-        },
         "expected_gateway": {
           "name": "Lüüsi eeldatav identifikaator",
           "description": "Valikuline. Lüüsi vaste nõudmiseks kasuta ekspordipiirangu anduri atribuuti gateway_identity."
+        },
+        "retry_pending_at": {
+          "name": "Korratava päringu ajatempel",
+          "description": "Kopeeri ekspordipiirangu andurilt pending_requested_at, et korrata sama päringut üks kord 10 minuti pärast."
         },
         "slew_rate": {
           "name": "Muutumiskiirus (W/sec)",

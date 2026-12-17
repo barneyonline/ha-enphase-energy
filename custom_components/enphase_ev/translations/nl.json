@@ -3101,7 +3101,7 @@
     },
     "export_limit_pending": {
       "title": "Wijziging terugleverlimiet onbevestigd",
-      "description": "De wijziging is na {pending_timeout_minutes} minuten niet bevestigd. Controles gaan verder met het standaardinterval. Controleer de gatewayconfiguratie; het schrijven wordt niet automatisch herhaald."
+      "description": "De wijziging is na {pending_timeout_minutes} minuten niet bevestigd. De controles gaan door. Controleer de gatewayconfiguratie. Het schrijven wordt niet automatisch herhaald."
     },
     "evse_status_unavailable": {
       "title": "Laadpaalstatus niet beschikbaar",
@@ -3857,13 +3857,13 @@
           "name": "Apparaten",
           "description": "Apparaten"
         },
-        "retry_pending_at": {
-          "name": "Tijdstip van het te herhalen verzoek",
-          "description": "Kopieer pending_requested_at van de sensor voor de terugleverlimiet om hetzelfde verzoek na 10 minuten één keer te herhalen."
-        },
         "expected_gateway": {
           "name": "Verwachte gateway-identiteit",
           "description": "Optioneel. Gebruik gateway_identity van de sensor voor de terugleverlimiet om een overeenkomende gateway te vereisen."
+        },
+        "retry_pending_at": {
+          "name": "Tijdstip van het te herhalen verzoek",
+          "description": "Kopieer pending_requested_at van de sensor voor de terugleverlimiet om hetzelfde verzoek na 10 minuten één keer te herhalen."
         },
         "slew_rate": {
           "name": "Veranderingssnelheid (W/sec)",
@@ -3887,13 +3887,13 @@
           "name": "Apparaten",
           "description": "Apparaten"
         },
-        "retry_pending_at": {
-          "name": "Tijdstip van het te herhalen verzoek",
-          "description": "Kopieer pending_requested_at van de sensor voor de terugleverlimiet om hetzelfde verzoek na 10 minuten één keer te herhalen."
-        },
         "expected_gateway": {
           "name": "Verwachte gateway-identiteit",
           "description": "Optioneel. Gebruik gateway_identity van de sensor voor de terugleverlimiet om een overeenkomende gateway te vereisen."
+        },
+        "retry_pending_at": {
+          "name": "Tijdstip van het te herhalen verzoek",
+          "description": "Kopieer pending_requested_at van de sensor voor de terugleverlimiet om hetzelfde verzoek na 10 minuten één keer te herhalen."
         },
         "slew_rate": {
           "name": "Veranderingssnelheid (W/sec)",

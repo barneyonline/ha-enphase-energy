@@ -8,7 +8,7 @@ import hashlib
 import json
 import logging
 import re
-from collections.abc import AsyncIterator, Callable, Iterator
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from contextlib import asynccontextmanager, contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -198,9 +198,10 @@ _enlighten_read_can_dispatch: ContextVar[Callable[[], bool] | None] = ContextVar
 _enlighten_retired_rate_limit: ContextVar[
     Callable[[aiohttp.ClientResponseError], None] | None
 ] = ContextVar("enphase_ev_enlighten_retired_rate_limit", default=None)
-_enlighten_read_response_observer: ContextVar[
-    Callable[[aiohttp.ClientResponse], None] | None
-] = ContextVar("enphase_ev_enlighten_read_response_observer", default=None)
+type ReadResponseObserver = Callable[[aiohttp.ClientResponse], Awaitable[None] | None]
+_enlighten_read_response_observer: ContextVar[ReadResponseObserver | None] = ContextVar(
+    "enphase_ev_enlighten_read_response_observer", default=None
+)
 _enlighten_read_allows_reauth: ContextVar[bool] = ContextVar(
     "enphase_ev_enlighten_read_allows_reauth", default=True
 )
@@ -981,7 +982,7 @@ def has_guarded_read_scope() -> bool:
 
 @contextmanager
 def observe_read_response(
-    observer: Callable[[aiohttp.ClientResponse], None],
+    observer: ReadResponseObserver,
 ) -> Iterator[None]:
     """Observe response headers before a stale acquisition drops its body."""
     token = _enlighten_read_response_observer.set(observer)
@@ -1005,11 +1006,13 @@ def check_enlighten_read_current() -> None:
         raise EnlightenReadSuperseded
 
 
-def check_guarded_read_response(response: aiohttp.ClientResponse) -> None:
+async def check_guarded_read_response(response: aiohttp.ClientResponse) -> None:
     """Handle opted-in rate limits at headers, before reading a potentially slow body."""
     header_observer = _enlighten_read_response_observer.get()
     if header_observer is not None:
-        header_observer(response)
+        probe = header_observer(response)
+        if probe is not None:
+            await probe
     observer = _enlighten_retired_rate_limit.get()
     if observer is None or response.status != 429:
         check_enlighten_read_current()

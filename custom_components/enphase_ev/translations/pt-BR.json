@@ -3101,7 +3101,7 @@
     },
     "export_limit_pending": {
       "title": "Alteração do limite de injeção não confirmada",
-      "description": "A alteração não foi confirmada após {pending_timeout_minutes} minutos. As verificações continuam no intervalo padrão. Verifique a configuração do gateway; a gravação não será repetida automaticamente."
+      "description": "A alteração não foi confirmada após {pending_timeout_minutes} minutos. As verificações continuam. Verifique a configuração do gateway. A gravação não será repetida automaticamente."
     },
     "evse_status_unavailable": {
       "title": "Status do carregador indisponível",
@@ -3857,13 +3857,13 @@
           "name": "Dispositivos",
           "description": "Dispositivos"
         },
-        "retry_pending_at": {
-          "name": "Data e hora da solicitação a repetir",
-          "description": "Copie pending_requested_at do sensor de limite de exportação para repetir a mesma solicitação uma única vez após 10 minutos."
-        },
         "expected_gateway": {
           "name": "Identidade esperada do gateway",
           "description": "Opcional. Use gateway_identity do sensor de limite de exportação para exigir que o gateway corresponda."
+        },
+        "retry_pending_at": {
+          "name": "Data e hora da solicitação a repetir",
+          "description": "Copie pending_requested_at do sensor de limite de exportação para repetir a mesma solicitação uma única vez após 10 minutos."
         },
         "slew_rate": {
           "name": "Taxa de variação (W/sec)",
@@ -3887,13 +3887,13 @@
           "name": "Dispositivos",
           "description": "Dispositivos"
         },
-        "retry_pending_at": {
-          "name": "Data e hora da solicitação a repetir",
-          "description": "Copie pending_requested_at do sensor de limite de exportação para repetir a mesma solicitação uma única vez após 10 minutos."
-        },
         "expected_gateway": {
           "name": "Identidade esperada do gateway",
           "description": "Opcional. Use gateway_identity do sensor de limite de exportação para exigir que o gateway corresponda."
+        },
+        "retry_pending_at": {
+          "name": "Data e hora da solicitação a repetir",
+          "description": "Copie pending_requested_at do sensor de limite de exportação para repetir a mesma solicitação uma única vez após 10 minutos."
         },
         "slew_rate": {
           "name": "Taxa de variação (W/sec)",

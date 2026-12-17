@@ -3101,7 +3101,7 @@
     },
     "export_limit_pending": {
       "title": "Export Limit update unconfirmed",
-      "description": "The export limit change has not been confirmed after {pending_timeout_minutes} minutes. Checks continue at the standard polling interval. Verify the gateway configuration; the write will not be repeated automatically."
+      "description": "The export limit change has not been confirmed after {pending_timeout_minutes} minutes. Checks continue. Verify the gateway configuration. The write will not be repeated automatically."
     },
     "evse_status_unavailable": {
       "title": "Charger status unavailable",
@@ -3857,13 +3857,13 @@
           "name": "Devices",
           "description": "Devices"
         },
-        "retry_pending_at": {
-          "name": "Retry request timestamp",
-          "description": "Copy pending_requested_at from the Export Limit sensor to retry the same request once after 10 minutes."
-        },
         "expected_gateway": {
           "name": "Expected gateway identity",
           "description": "Optional. Use the gateway_identity from the Export Limit sensor to require a matching gateway."
+        },
+        "retry_pending_at": {
+          "name": "Retry request timestamp",
+          "description": "Copy pending_requested_at from the Export Limit sensor to retry the same request once after 10 minutes."
         },
         "slew_rate": {
           "name": "Slew rate (W/sec)",
@@ -3887,13 +3887,13 @@
           "name": "Devices",
           "description": "Devices"
         },
-        "retry_pending_at": {
-          "name": "Retry request timestamp",
-          "description": "Copy pending_requested_at from the Export Limit sensor to retry the same request once after 10 minutes."
-        },
         "expected_gateway": {
           "name": "Expected gateway identity",
           "description": "Optional. Use the gateway_identity from the Export Limit sensor to require a matching gateway."
+        },
+        "retry_pending_at": {
+          "name": "Retry request timestamp",
+          "description": "Copy pending_requested_at from the Export Limit sensor to retry the same request once after 10 minutes."
         },
         "slew_rate": {
           "name": "Slew rate (W/sec)",

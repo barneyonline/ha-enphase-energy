@@ -3101,7 +3101,7 @@
     },
     "export_limit_pending": {
       "title": "Modification de la limite d’injection non confirmée",
-      "description": "La modification n’est pas confirmée après {pending_timeout_minutes} minutes. Les vérifications continuent à l’intervalle normal. Vérifiez la configuration de la passerelle ; l’écriture ne sera pas répétée automatiquement."
+      "description": "La modification n’est pas confirmée après {pending_timeout_minutes} minutes. Les vérifications continuent. Vérifiez la configuration de la passerelle. L’écriture ne sera pas répétée automatiquement."
     },
     "evse_status_unavailable": {
       "title": "État du chargeur indisponible",
@@ -3857,13 +3857,13 @@
           "name": "Appareils",
           "description": "Appareils"
         },
-        "retry_pending_at": {
-          "name": "Horodatage de la demande à renouveler",
-          "description": "Copiez pending_requested_at depuis le capteur de limite d’injection pour renouveler la même demande une seule fois après 10 minutes."
-        },
         "expected_gateway": {
           "name": "Identité attendue de la passerelle",
           "description": "Facultatif. Utilisez gateway_identity du capteur de limite d’injection pour exiger une passerelle correspondante."
+        },
+        "retry_pending_at": {
+          "name": "Horodatage de la demande à renouveler",
+          "description": "Copiez pending_requested_at depuis le capteur de limite d’injection pour renouveler la même demande une seule fois après 10 minutes."
         },
         "slew_rate": {
           "name": "Vitesse de variation (W/sec)",
@@ -3887,13 +3887,13 @@
           "name": "Appareils",
           "description": "Appareils"
         },
-        "retry_pending_at": {
-          "name": "Horodatage de la demande à renouveler",
-          "description": "Copiez pending_requested_at depuis le capteur de limite d’injection pour renouveler la même demande une seule fois après 10 minutes."
-        },
         "expected_gateway": {
           "name": "Identité attendue de la passerelle",
           "description": "Facultatif. Utilisez gateway_identity du capteur de limite d’injection pour exiger une passerelle correspondante."
+        },
+        "retry_pending_at": {
+          "name": "Horodatage de la demande à renouveler",
+          "description": "Copiez pending_requested_at depuis le capteur de limite d’injection pour renouveler la même demande une seule fois après 10 minutes."
         },
         "slew_rate": {
           "name": "Vitesse de variation (W/sec)",

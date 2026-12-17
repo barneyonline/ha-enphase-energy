@@ -149,11 +149,14 @@ Home Assistant instance. A successful form read can clear a form-only denial.
 The portal PEL summary runs in the background as a diagnostic. Failed background settings reads use
 bounded backoff and honor longer provider Retry-After deadlines. A dispatched
 write with a provider retry deadline saves the deadline with the unconfirmed
-intent when delivery is uncertain. A rejected write saves the deadline after
+intent when delivery is uncertain. A rejected initial write saves the deadline after
 clearing the intent. Both defer readback until that deadline, including after reload. The
 pending observation deadline still updates the repair during backoff. A provider
 retry deadline from an explicit check or post-write readback also delays the
-next background request. A throttled first Grid Profile probe can retry after
+next background request. While a request is unresolved, the runtime saves this
+read deadline with it so a reload cannot bypass the retry cooldown. A manual
+refresh can still confirm the request during a read cooldown.
+A throttled first Grid Profile probe can retry after
 cooldown.
 Export Limit settings and intent changes notify the associated entities.
 A transient background failure or deferred readback can retain a verified
@@ -177,6 +180,7 @@ checks still apply. The runtime saves `retry_of` with the new pending timestamp
 before sending. This consumes the single retry across reloads and restarts,
 even if the connection fails or Enphase rejects the retry. The first request
 could still apply, so rejection of the retry cannot clear the pending record.
+The original repair and its dismissal survive the retry until confirmation.
 The sensor exposes `retry_used` while that reservation exists. Polls, selections
 and Planner calls without the timestamp never initiate a retry.
 
