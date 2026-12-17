@@ -463,7 +463,7 @@ class SystemProfileSelect(CoordinatorEntity, SelectEntity):  # type: ignore[misc
             return False
         if _battery_write_access_explicitly_denied(self._coord):
             return False
-        return bool(self.options)
+        return not self._coord.battery_settings_read_failed and bool(self.options)
 
     @property
     def current_option(self) -> str | None:

@@ -1330,28 +1330,48 @@
       "site_service_status": {
         "name": "Tjänstestatus",
         "state": {
+          "degraded": "Försämrad",
           "ok": "Fungerar",
-          "unknown": "Okänd",
-          "degraded": "Försämrad"
+          "outage": "Avbrott",
+          "recovering": "Återställning",
+          "unknown": "Okänd"
         },
         "state_attributes": {
-          "degraded_services": {
-            "name": "Försämrade tjänster"
-          },
           "degraded_endpoint_families": {
             "name": "Försämrade slutpunktsfamiljer"
-          },
-          "degraded_service_count": {
-            "name": "Antal försämrade tjänster"
           },
           "degraded_endpoint_family_count": {
             "name": "Antal försämrade slutpunktsfamiljer"
           },
-          "metrics_available": {
-            "name": "Mätvärden tillgängliga"
+          "degraded_service_count": {
+            "name": "Antal försämrade tjänster"
+          },
+          "degraded_services": {
+            "name": "Försämrade tjänster"
           },
           "endpoint_failure_details": {
             "name": "Information om slutpunktsfel"
+          },
+          "live_power_source": {
+            "name": "Källa för aktuell effekt"
+          },
+          "metrics_available": {
+            "name": "Mätvärden tillgängliga"
+          },
+          "next_retry_utc": {
+            "name": "Nästa försök"
+          },
+          "outage_started_utc": {
+            "name": "Avbrottets början"
+          },
+          "retry_schedule": {
+            "name": "Schema för nya försök"
+          },
+          "stale_sources": {
+            "name": "Föråldrade mätvärden"
+          },
+          "suppressed_services": {
+            "name": "Pausade tjänster"
           }
         }
       },
@@ -2997,6 +3017,10 @@
     }
   },
   "issues": {
+    "cloud_outage": {
+      "title": "Driftstörning i Enphase-molnet",
+      "description": "Vissa tjänster är otillgängliga för anläggning {site_id}. Nya försök görs automatiskt."
+    },
     "reauth_required": {
       "title": "Enphase Energy behöver omautentisering",
       "description": "Plats {site_id} kräver uppdaterade sessionshuvuden. Vänligen omautentisera."

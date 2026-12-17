@@ -24,6 +24,7 @@ from homeassistant.helpers.entity_platform import async_get_platforms
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 
+from .cloud_incident import measurement_stale
 from .const import (
     CURRENT_POWER_STALE_AFTER_S,
     DAILY_ENERGY_BUCKET_MINUTES,
@@ -57,6 +58,33 @@ _EXACT_RECORDER_WH_THRESHOLD = 2**50
 # Cover the decimal range of finite source floats, including subnormals, plus
 # the digits needed to sum even a full datetime range of daily buckets.
 _SOURCE_WH_CONTEXT = Context(prec=650)
+
+
+def directional_total_status(
+    source: object,
+    last_report: datetime | None,
+    *,
+    has_value: bool,
+    has_previous: bool,
+    read_failed: bool,
+) -> Literal["current", "held", "missing"]:
+    """Only hold verified totals when failed or overdue reports omit directional flows."""
+    now = dt_util.utcnow()
+    if source is None:
+        if (
+            has_previous
+            and last_report is not None
+            and (read_failed or measurement_stale(now, last_report))
+        ):
+            return "held"
+    elif (
+        isinstance(source, datetime)
+        and source.tzinfo is not None
+        and source <= now + timedelta(seconds=SITE_ENERGY_SOURCE_FUTURE_SKEW_S)
+        and has_value
+    ):
+        return "current"
+    return "missing"
 
 
 def _pairs_reconcile(aggregate_wh: float, left_wh: float, right_wh: float) -> bool:

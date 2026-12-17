@@ -61,6 +61,7 @@ if TYPE_CHECKING:
     from homeassistant.core import HomeAssistant
 
 OBSERVATION_SECONDS = BATTERY_PROFILE_PENDING_TIMEOUT_S
+_PROLONGED_UNCONFIRMED_SECONDS = 1800.0
 _STORAGE_PREFIX = f"{DOMAIN}.export_limit"
 _ENTRY_LOCKS = f"{_STORAGE_PREFIX}.locks"
 _LOGGER = logging.getLogger(__name__)
@@ -379,6 +380,7 @@ class ExportLimitRuntime:
                     self.pending["watts"],
                     self.pending["slew"],
                     self._retry_used,
+                    self._prolonged_unconfirmed,
                 ),
             )
             changed = state != self._published_state
@@ -448,15 +450,17 @@ class ExportLimitRuntime:
             ),
         )
         retry_in = self._retry_at - time.monotonic()
+        delay = retry_in if retry_in > 0 else float(slow)
         if self.pending:
-            remaining = OBSERVATION_SECONDS - (
-                time.time() - float(self.pending["started"])
-            )
-            if remaining > 0:
-                return min(retry_in if retry_in > 0 else float(fast), remaining)
-        if retry_in > 0:
-            return retry_in
-        return float(slow)
+            age = time.time() - float(self.pending["started"])
+            if age < OBSERVATION_SECONDS:
+                return min(
+                    retry_in if retry_in > 0 else float(fast), OBSERVATION_SECONDS - age
+                )
+            # Wake for local publication even while provider reads are paused.
+            if age < _PROLONGED_UNCONFIRMED_SECONDS:
+                return min(delay, _PROLONGED_UNCONFIRMED_SECONDS - age)
+        return delay
 
     async def _wait_for_poll(self, delay: float) -> None:
         try:
@@ -480,6 +484,14 @@ class ExportLimitRuntime:
             return None
         return datetime.fromtimestamp(self.pending["started"], timezone.utc).isoformat()
 
+    @property
+    def _prolonged_unconfirmed(self) -> bool:
+        return bool(
+            self.pending
+            and self.request_status == "unconfirmed"
+            and time.time() - self.pending["started"] >= _PROLONGED_UNCONFIRMED_SECONDS
+        )
+
     def attributes(self) -> dict[str, object]:
         snapshot = self.snapshot
         return {
@@ -498,6 +510,7 @@ class ExportLimitRuntime:
             "pending": self.pending is not None,
             "retry_used": self._retry_used,
             "pending_requested_at": self.pending_requested_at,
+            "prolonged_unconfirmed": self._prolonged_unconfirmed,
             "slew_rate": snapshot.slew if snapshot else None,
             "requested_slew_rate": self.pending.get("slew") if self.pending else None,
             "last_successful_readback": self.last_readback,

@@ -1330,28 +1330,48 @@
       "site_service_status": {
         "name": "Състояние на услугата",
         "state": {
+          "degraded": "Влошено",
           "ok": "В изправност",
-          "unknown": "Неизвестно",
-          "degraded": "Влошено"
+          "outage": "Прекъсване",
+          "recovering": "Възстановяване",
+          "unknown": "Неизвестно"
         },
         "state_attributes": {
-          "degraded_services": {
-            "name": "Влошени услуги"
-          },
           "degraded_endpoint_families": {
             "name": "Влошени групи крайни точки"
-          },
-          "degraded_service_count": {
-            "name": "Брой влошени услуги"
           },
           "degraded_endpoint_family_count": {
             "name": "Брой влошени групи крайни точки"
           },
-          "metrics_available": {
-            "name": "Налични показатели"
+          "degraded_service_count": {
+            "name": "Брой влошени услуги"
+          },
+          "degraded_services": {
+            "name": "Влошени услуги"
           },
           "endpoint_failure_details": {
             "name": "Подробности за грешки в крайните точки"
+          },
+          "live_power_source": {
+            "name": "Източник на текущата мощност"
+          },
+          "metrics_available": {
+            "name": "Налични показатели"
+          },
+          "next_retry_utc": {
+            "name": "Следващ опит"
+          },
+          "outage_started_utc": {
+            "name": "Начало на прекъсването"
+          },
+          "retry_schedule": {
+            "name": "График за повторни опити"
+          },
+          "stale_sources": {
+            "name": "Остарели данни"
+          },
+          "suppressed_services": {
+            "name": "Временно спрени услуги"
           }
         }
       },
@@ -2997,6 +3017,10 @@
     }
   },
   "issues": {
+    "cloud_outage": {
+      "title": "Прекъсване на облачните услуги на Enphase",
+      "description": "Някои услуги за обект {site_id} не са достъпни. Опитите продължават автоматично."
+    },
     "reauth_required": {
       "title": "Enphase Energy изисква повторна автентикация",
       "description": "Обект {site_id} изисква обновени заглавки на сесията. Моля, автентикирайте се отново."

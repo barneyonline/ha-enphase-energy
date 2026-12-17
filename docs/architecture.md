@@ -357,6 +357,27 @@ health state. Feature runtimes can use the public `endpoint_family_should_run`,
 Private coordinator entry points with current callers remain available; unused
 forwarding methods have been removed.
 
+`cloud_incident.py` tracks each entry independently. Three concurrently failing
+service groups trigger an outage. Related endpoints such as battery settings
+and battery status count once. Recovery starts when fewer than three groups
+are failing and ends on a subsequent poll once all affected groups recover.
+The incident clock starts on observation and resets on reload. Individual
+endpoint cooldowns still survive reloads.
+
+During an incident the normal follow-up plan admits two repeatedly failing families
+per poll, oldest first. Healthy reads and explicit refreshes retain their
+normal paths. For new transport failures, HTTP 429 and HTTP 5xx errors the shared
+endpoint policy caps the local delay at 15 minutes before applying provider
+deadlines. The event read budget is eight seconds per refresh task.
+
+Service Status uses a 30-minute measurement age threshold. Solar checks start
+after 30 minutes above the horizon. A working MQTT power feed makes the idle
+cloud power fallback irrelevant to that check. Only verified cumulative energy
+is retained on expired reports. Inverter power expires at the earlier of the
+provider sample and local receipt deadlines. A failed settings read blocks
+battery writes that depend on it. Schedule failures independently block
+schedule edits. Recovery requires a successful read of the affected data.
+
 `runtime_health.py` defines narrow typed endpoint-health and HEMS authentication
 contracts used by battery, inventory, and heat-pump runtimes. The shared adapters
 contain legacy private-method fallback; feature code uses public host services.

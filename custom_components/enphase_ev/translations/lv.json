@@ -1330,28 +1330,48 @@
       "site_service_status": {
         "name": "Pakalpojuma statuss",
         "state": {
+          "degraded": "Pasliktināts",
           "ok": "Labi",
-          "unknown": "Nezināms",
-          "degraded": "Pasliktināts"
+          "outage": "Pārtraukums",
+          "recovering": "Atjaunošana",
+          "unknown": "Nezināms"
         },
         "state_attributes": {
-          "degraded_services": {
-            "name": "Pasliktināti pakalpojumi"
-          },
           "degraded_endpoint_families": {
             "name": "Pasliktinātas galapunktu grupas"
-          },
-          "degraded_service_count": {
-            "name": "Pasliktināto pakalpojumu skaits"
           },
           "degraded_endpoint_family_count": {
             "name": "Pasliktināto galapunktu grupu skaits"
           },
-          "metrics_available": {
-            "name": "Metrikas pieejamas"
+          "degraded_service_count": {
+            "name": "Pasliktināto pakalpojumu skaits"
+          },
+          "degraded_services": {
+            "name": "Pasliktināti pakalpojumi"
           },
           "endpoint_failure_details": {
             "name": "Galapunktu kļūmju informācija"
+          },
+          "live_power_source": {
+            "name": "Pašreizējās jaudas avots"
+          },
+          "metrics_available": {
+            "name": "Metrikas pieejamas"
+          },
+          "next_retry_utc": {
+            "name": "Nākamais mēģinājums"
+          },
+          "outage_started_utc": {
+            "name": "Pārtraukuma sākums"
+          },
+          "retry_schedule": {
+            "name": "Atkārtojumu grafiks"
+          },
+          "stale_sources": {
+            "name": "Novecojuši rādījumi"
+          },
+          "suppressed_services": {
+            "name": "Apturētie pakalpojumi"
           }
         }
       },
@@ -2997,6 +3017,10 @@
     }
   },
   "issues": {
+    "cloud_outage": {
+      "title": "Enphase mākoņpakalpojumu traucējumi",
+      "description": "Daži pakalpojumi objektā {site_id} nav pieejami. Mēģinājumi tiek automātiski atkārtoti."
+    },
     "reauth_required": {
       "title": "Enphase Energy nepieciešama atkārtota autentifikācija",
       "description": "Vietai {site_id} nepieciešamas atjauninātas sesijas galvenes. Lūdzu, autentificējieties atkārtoti."

@@ -1330,28 +1330,48 @@
       "site_service_status": {
         "name": "Stan usługi",
         "state": {
+          "degraded": "Zdegradowany",
           "ok": "Działa",
-          "unknown": "Nieznany",
-          "degraded": "Zdegradowany"
+          "outage": "Awaria",
+          "recovering": "Przywracanie",
+          "unknown": "Nieznany"
         },
         "state_attributes": {
-          "degraded_services": {
-            "name": "Zdegradowane usługi"
-          },
           "degraded_endpoint_families": {
             "name": "Zdegradowane rodziny punktów końcowych"
-          },
-          "degraded_service_count": {
-            "name": "Liczba zdegradowanych usług"
           },
           "degraded_endpoint_family_count": {
             "name": "Liczba zdegradowanych rodzin punktów końcowych"
           },
-          "metrics_available": {
-            "name": "Metryki dostępne"
+          "degraded_service_count": {
+            "name": "Liczba zdegradowanych usług"
+          },
+          "degraded_services": {
+            "name": "Zdegradowane usługi"
           },
           "endpoint_failure_details": {
             "name": "Szczegóły błędów punktów końcowych"
+          },
+          "live_power_source": {
+            "name": "Źródło bieżącej mocy"
+          },
+          "metrics_available": {
+            "name": "Metryki dostępne"
+          },
+          "next_retry_utc": {
+            "name": "Następna próba"
+          },
+          "outage_started_utc": {
+            "name": "Początek awarii"
+          },
+          "retry_schedule": {
+            "name": "Harmonogram prób"
+          },
+          "stale_sources": {
+            "name": "Nieaktualne odczyty"
+          },
+          "suppressed_services": {
+            "name": "Wstrzymane usługi"
           }
         }
       },
@@ -2997,6 +3017,10 @@
     }
   },
   "issues": {
+    "cloud_outage": {
+      "title": "Zakłócenia w chmurze Enphase",
+      "description": "Niektóre usługi dla instalacji {site_id} są niedostępne. Próby są ponawiane automatycznie."
+    },
     "reauth_required": {
       "title": "Enphase Energy wymaga ponownego uwierzytelnienia",
       "description": "Lokalizacja {site_id} wymaga zaktualizowanych nagłówków sesji. Uwierzytelnij ponownie."

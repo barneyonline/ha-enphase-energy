@@ -2778,6 +2778,7 @@ def test_system_profile_select_available_with_legacy_fallback_controls() -> None
         hass=None,
         last_update_success=True,
         battery_has_encharge=True,
+        battery_settings_read_failed=False,
         battery_profile_selection_available=None,
         battery_controls_available=True,
         battery_write_access_confirmed=None,

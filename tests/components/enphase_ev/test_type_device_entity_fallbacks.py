@@ -164,6 +164,7 @@ def test_site_entities_fall_back_to_role_checks_with_explicit_inventory() -> Non
             has_type_for_entities=lambda key: key in {"envoy", "encharge"},
         ),
         site_id="site-3",
+        battery_settings_read_failed=False,
         last_update_success=True,
         battery_user_is_owner=True,
         battery_user_is_installer=False,

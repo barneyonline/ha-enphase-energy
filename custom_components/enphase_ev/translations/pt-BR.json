@@ -1330,28 +1330,48 @@
       "site_service_status": {
         "name": "Status do serviço",
         "state": {
+          "degraded": "Degradado",
           "ok": "Operacional",
-          "unknown": "Desconhecido",
-          "degraded": "Degradado"
+          "outage": "Interrupção",
+          "recovering": "Em recuperação",
+          "unknown": "Desconhecido"
         },
         "state_attributes": {
-          "degraded_services": {
-            "name": "Serviços degradados"
-          },
           "degraded_endpoint_families": {
             "name": "Famílias de endpoints degradadas"
-          },
-          "degraded_service_count": {
-            "name": "Contagem de serviços degradados"
           },
           "degraded_endpoint_family_count": {
             "name": "Contagem de famílias de endpoints degradadas"
           },
-          "metrics_available": {
-            "name": "Métricas disponíveis"
+          "degraded_service_count": {
+            "name": "Contagem de serviços degradados"
+          },
+          "degraded_services": {
+            "name": "Serviços degradados"
           },
           "endpoint_failure_details": {
             "name": "Detalhes de falhas dos endpoints"
+          },
+          "live_power_source": {
+            "name": "Fonte de potência em tempo real"
+          },
+          "metrics_available": {
+            "name": "Métricas disponíveis"
+          },
+          "next_retry_utc": {
+            "name": "Próxima tentativa"
+          },
+          "outage_started_utc": {
+            "name": "Início da interrupção"
+          },
+          "retry_schedule": {
+            "name": "Programação de tentativas"
+          },
+          "stale_sources": {
+            "name": "Leituras desatualizadas"
+          },
+          "suppressed_services": {
+            "name": "Serviços suspensos"
           }
         }
       },
@@ -2997,6 +3017,10 @@
     }
   },
   "issues": {
+    "cloud_outage": {
+      "title": "Interrupção na nuvem Enphase",
+      "description": "Alguns serviços estão indisponíveis para a instalação {site_id}. As tentativas continuam automaticamente."
+    },
     "reauth_required": {
       "title": "Enphase Energy precisa de reautenticação",
       "description": "O site {site_id} precisa de cabeçalhos de sessão atualizados. Reautentique-se."

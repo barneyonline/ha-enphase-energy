@@ -1330,28 +1330,48 @@
       "site_service_status": {
         "name": "Κατάσταση υπηρεσίας",
         "state": {
+          "degraded": "Υποβαθμισμένη",
           "ok": "Εντάξει",
-          "unknown": "Άγνωστη",
-          "degraded": "Υποβαθμισμένη"
+          "outage": "Διακοπή",
+          "recovering": "Αποκατάσταση",
+          "unknown": "Άγνωστη"
         },
         "state_attributes": {
-          "degraded_services": {
-            "name": "Υποβαθμισμένες υπηρεσίες"
-          },
           "degraded_endpoint_families": {
             "name": "Υποβαθμισμένες οικογένειες τελικών σημείων"
-          },
-          "degraded_service_count": {
-            "name": "Πλήθος υποβαθμισμένων υπηρεσιών"
           },
           "degraded_endpoint_family_count": {
             "name": "Πλήθος υποβαθμισμένων οικογενειών τελικών σημείων"
           },
-          "metrics_available": {
-            "name": "Διαθέσιμες μετρήσεις"
+          "degraded_service_count": {
+            "name": "Πλήθος υποβαθμισμένων υπηρεσιών"
+          },
+          "degraded_services": {
+            "name": "Υποβαθμισμένες υπηρεσίες"
           },
           "endpoint_failure_details": {
             "name": "Λεπτομέρειες αποτυχίας τελικού σημείου"
+          },
+          "live_power_source": {
+            "name": "Πηγή τρέχουσας ισχύος"
+          },
+          "metrics_available": {
+            "name": "Διαθέσιμες μετρήσεις"
+          },
+          "next_retry_utc": {
+            "name": "Επόμενη προσπάθεια"
+          },
+          "outage_started_utc": {
+            "name": "Έναρξη διακοπής"
+          },
+          "retry_schedule": {
+            "name": "Πρόγραμμα επανάληψης"
+          },
+          "stale_sources": {
+            "name": "Παλιές μετρήσεις"
+          },
+          "suppressed_services": {
+            "name": "Υπηρεσίες σε αναστολή"
           }
         }
       },
@@ -2997,6 +3017,10 @@
     }
   },
   "issues": {
+    "cloud_outage": {
+      "title": "Διακοπή υπηρεσιών cloud Enphase",
+      "description": "Ορισμένες υπηρεσίες για την εγκατάσταση {site_id} δεν είναι διαθέσιμες. Οι προσπάθειες συνεχίζονται αυτόματα."
+    },
     "reauth_required": {
       "title": "Το Enphase Energy χρειάζεται επαλήθευση",
       "description": "Η τοποθεσία {site_id} απαιτεί ενημερωμένες κεφαλίδες συνεδρίας. Παρακαλώ επαληθεύστε ξανά."

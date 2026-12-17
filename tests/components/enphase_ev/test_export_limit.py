@@ -6303,3 +6303,45 @@ async def test_retry_deadline_blocks_redirect_and_survives_reload(
             )
             assert restored.attributes()["retry_used"] is False
     coord.client.async_set_export_limit.assert_awaited_once()
+
+
+async def test_prolonged_unconfirmed_observation_never_replays_write(
+    runtime, enphase_retry_clock
+):
+    _zero_slew_form(runtime, enabled=False)
+    original = await runtime.async_apply(0, confirm=True)
+    assert not original["prolonged_unconfirmed"]
+    enphase_retry_clock.now += 1799
+    assert not (await runtime.async_refresh())["prolonged_unconfirmed"]
+    enphase_retry_clock.now += 1
+    assert runtime.attributes()["prolonged_unconfirmed"]
+    runtime.coordinator.client.async_set_export_limit.assert_awaited_once()
+
+
+async def test_prolonged_unconfirmed_published_during_provider_cooldown(
+    runtime, enphase_retry_clock
+):
+    _zero_slew_form(runtime, enabled=False)
+    await runtime.async_apply(0, confirm=True)
+    client = runtime.coordinator.client
+    client.async_get_export_limit_settings.side_effect = aiohttp.ClientResponseError(
+        None, (), status=429, headers={"Retry-After": "7200"}
+    )
+    with pytest.raises(ServiceValidationError):
+        await runtime.async_refresh(background=True)
+    client.async_get_export_limit_settings.reset_mock()
+    assert runtime._poll_delay() == 600
+    enphase_retry_clock.now += 600
+    attrs = await runtime.async_refresh(background=True)
+    assert attrs["request_status"] == "unconfirmed"
+    assert not attrs["prolonged_unconfirmed"]
+    assert runtime._poll_delay() == 1200
+    listener = Mock()
+    runtime.async_add_listener(listener)
+    enphase_retry_clock.now += 1200
+    attrs = await runtime.async_refresh(background=True)
+    assert attrs["prolonged_unconfirmed"]
+    listener.assert_called_once()
+    assert runtime._poll_delay() == 5400
+    client.async_get_export_limit_settings.assert_not_awaited()
+    client.async_set_export_limit.assert_awaited_once()

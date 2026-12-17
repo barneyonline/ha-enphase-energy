@@ -338,8 +338,12 @@ class SiteActiveSystemEventsBinarySensor(
         return bool(self._coord.system_events_runtime.available)
 
     @property
-    def is_on(self) -> bool:
-        return bool(self._coord.system_events_runtime.problem_active)
+    def is_on(self) -> bool | None:
+        if self._coord.system_events_runtime.problem_active:
+            return True
+        if self._coord.endpoint_family_has_failures("system_events"):
+            return None
+        return False
 
     @property
     def extra_state_attributes(self) -> dict[str, object]:

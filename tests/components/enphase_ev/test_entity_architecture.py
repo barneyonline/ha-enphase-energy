@@ -266,7 +266,7 @@ async def test_directional_battery_records_fractional_reattribution_at_sensor_pr
         ) == pytest.approx(42 + advance)
 
 
-async def test_directional_battery_expires_without_another_poll(
+async def test_directional_battery_marks_total_stale_without_another_poll(
     hass, config_entry, coordinator_factory, monkeypatch
 ):
     now = dt_util.utcnow().replace(microsecond=0)
@@ -299,7 +299,8 @@ async def test_directional_battery_expires_without_another_poll(
     now += timedelta(minutes=1)
     async_fire_time_changed(hass, now)
     await hass.async_block_till_done()
-    assert hass.states.get(entity.entity_id).state == STATE_UNAVAILABLE
+    assert float(hass.states.get(entity.entity_id).state) == 1.2
+    assert hass.states.get(entity.entity_id).attributes["using_stale"]
     await component.async_remove_entity(entity.entity_id)
 
 

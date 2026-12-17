@@ -624,6 +624,19 @@ def _schedule_feedback(
     return result
 
 
+def schedule_details(family: dict[str, Any]) -> list[dict[str, Any]] | None:
+    """Return an explicit inventory, including a zero count, or reject invalid rows."""
+    if "details" not in family and family.get("count") == 0:
+        return []
+    details = family.get("details")
+    if not isinstance(details, list) or not all(
+        isinstance(item, dict) and item.get("scheduleId") is not None
+        for item in details
+    ):
+        return None
+    return details
+
+
 def _schedule_inventory_feedback(data: dict[str, Any]) -> dict[str, object]:
     """Read only explicit family inventories and fields in this response."""
     records: list[dict[str, object]] = []
@@ -633,13 +646,8 @@ def _schedule_inventory_feedback(data: dict[str, Any]) -> dict[str, object]:
         family = data.get(schedule_type)
         if not isinstance(family, dict):
             continue
-        details = family.get("details")
-        if "details" not in family and family.get("count") == 0:
-            details = []
-        if not isinstance(details, list) or not all(
-            isinstance(item, dict) and item.get("scheduleId") is not None
-            for item in details
-        ):
+        details = schedule_details(family)
+        if details is None:
             continue
         valid_inventory = True
         family_status = str(family.get("scheduleStatus", "")).strip().lower()
