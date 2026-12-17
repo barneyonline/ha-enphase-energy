@@ -268,6 +268,9 @@
     "charge_from_grid_toggle_not_applied": {
       "message": "Enphase ei ottanut verkosta lataamisen kytkintä käyttöön."
     },
+    "phase_switching_unavailable": {
+      "message": "Automaattinen vaiheenvaihto ei ole käytettävissä."
+    },
     "power_match_unavailable": {
       "message": "PowerMatch-asetus ei ole käytettävissä."
     },
@@ -2750,6 +2753,9 @@
       },
       "app_authentication": {
         "name": "Todennus sovelluksen kautta"
+      },
+      "automatic_phase_switching": {
+        "name": "Automaattinen vaiheenvaihto"
       },
       "storm_guard": {
         "name": "Myrskyvartija"

@@ -268,6 +268,9 @@
     "charge_from_grid_toggle_not_applied": {
       "message": "Přepnutí nabíjení ze sítě nebylo společností Enphase použito."
     },
+    "phase_switching_unavailable": {
+      "message": "Automatické přepínání fází není k dispozici."
+    },
     "power_match_unavailable": {
       "message": "Nastavení PowerMatch není k dispozici."
     },
@@ -2750,6 +2753,9 @@
       },
       "app_authentication": {
         "name": "Auth přes App"
+      },
+      "automatic_phase_switching": {
+        "name": "Automatické přepínání fází"
       },
       "storm_guard": {
         "name": "Bouřková stráž"

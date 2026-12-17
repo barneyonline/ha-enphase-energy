@@ -268,6 +268,9 @@
     "charge_from_grid_toggle_not_applied": {
       "message": "Încărcarea de la comutatorul de rețea nu a fost aplicată de Enphase."
     },
+    "phase_switching_unavailable": {
+      "message": "Comutarea automată a fazelor nu este disponibilă."
+    },
     "power_match_unavailable": {
       "message": "Setarea PowerMatch nu este disponibilă."
     },
@@ -2750,6 +2753,9 @@
       },
       "app_authentication": {
         "name": "Autentificare prin aplicație"
+      },
+      "automatic_phase_switching": {
+        "name": "Comutare automată a fazelor"
       },
       "storm_guard": {
         "name": "Garda Furtunii"

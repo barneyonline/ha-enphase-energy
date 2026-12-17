@@ -268,6 +268,9 @@
     "charge_from_grid_toggle_not_applied": {
       "message": "Enphase no aplicó el conmutador de carga desde la red."
     },
+    "phase_switching_unavailable": {
+      "message": "El cambio automático de fases no está disponible."
+    },
     "power_match_unavailable": {
       "message": "La configuración de PowerMatch no está disponible."
     },
@@ -2750,6 +2753,9 @@
       },
       "app_authentication": {
         "name": "Autenticación a través de la aplicación"
+      },
+      "automatic_phase_switching": {
+        "name": "Cambio automático de fases"
       },
       "storm_guard": {
         "name": "Guardia de tormenta"

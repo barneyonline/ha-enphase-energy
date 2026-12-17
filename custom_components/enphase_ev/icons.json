@@ -828,6 +828,9 @@
       "app_authentication": {
         "default": "mdi:lock"
       },
+      "automatic_phase_switching": {
+        "default": "mdi:current-ac"
+      },
       "storm_guard": {
         "default": "mdi:shield-alert"
       },

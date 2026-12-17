@@ -38,8 +38,13 @@ from .api_client.errors import (
 )
 from .cloud_retry import retry_after_delay, transient_read_error
 from .api_client.evse_surface import (
+    PHASE_AUTOMATIC,
+    PHASE_SWITCH_ACCEPTED,
+    PHASE_SWITCH_APPLIED,
+    PHASE_THREE,
     STATUS_CHARGE_MODE_PREFERENCE_FIELDS,
     VerifiedChargeModeResult,
+    phase_switch_accepted,
 )
 from .ev_battery_preferences import preferences_for
 from .control_updates import (
@@ -349,6 +354,7 @@ class EvseRuntime:
         self._charge_mode_submitting: dict[str, asyncio.Event] = {}
         self._charge_mode_scheduler_received_at: dict[str, datetime] = {}
         self._charge_mode_status_readbacks: dict[str, tuple[str, datetime]] = {}
+        self._phase_readbacks: dict[str, tuple[bool, float]] = {}
         self._auto_resume_evidence: dict[str, _AutoResumeEvidence] = {}
         self._auto_resume_retry_at: dict[str, float] = {}
         self._auto_resume_status_revision = object()
@@ -478,8 +484,13 @@ class EvseRuntime:
         self, data: Mapping[str, Mapping[str, object]]
     ) -> frozenset[tuple[str, str]]:
         """Compare control readiness without using the acquisition clocks."""
+        phase_ready = frozenset(
+            (serial, "automatic_phase_switching")
+            for serial, row in data.items()
+            if self.automatic_phase_switching(serial, row=row) is not None
+        )
         if not self.coordinator.cached_reload:
-            return frozenset(
+            return phase_ready | frozenset(
                 (serial, "app_authentication")
                 for serial in data
                 if self.app_auth_control_ready(serial)
@@ -500,7 +511,7 @@ class EvseRuntime:
             ready.update(
                 (serial, name) for name, is_ready in settings if is_ready(serial)
             )
-        return frozenset(ready)
+        return phase_ready | ready
 
     def evse_stop_status_available_for(self, serial: str) -> bool:
         """Allow Stop during outages while the observed target remains current."""
@@ -889,6 +900,7 @@ class EvseRuntime:
             self._auto_resume_evidence,
             self._auto_resume_retry_at,
             self._charge_mode_scheduler_received_at,
+            self._phase_readbacks,
             self._charge_mode_status_readbacks,
         ):
             for sn in readbacks.keys() - keep_serials:
@@ -2483,6 +2495,11 @@ class EvseRuntime:
         )
         return app_enabled, rfid_enabled, app_supported, rfid_supported
 
+    def _charger_config_pending(self, sn: str) -> bool:
+        return self.control_pending("default_charge_level", sn) or self.control_pending(
+            "automatic_phase_switching", sn
+        )
+
     @control_readback("evse:default_charge_level")
     async def async_get_charger_config(
         self,
@@ -2512,7 +2529,7 @@ class EvseRuntime:
         if (
             cached
             and (now - cached[1] < CHARGER_CONFIG_CACHE_TTL)
-            and not self.control_pending("default_charge_level", sn)
+            and not self._charger_config_pending(sn)
         ):
             cache_fresh = True
             cached_values = dict(cached[0])
@@ -2538,6 +2555,7 @@ class EvseRuntime:
                 }
             return None
 
+        tokens = coord.control_updates.read_tokens()
         try:
             with runtime_read_scope(lambda: coord.runtime_active):
                 settings = await coord.client.charger_config(sn, requested)
@@ -2561,7 +2579,20 @@ class EvseRuntime:
                 time.monotonic() + CHARGER_CONFIG_FAILURE_BACKOFF_S
             )
             return None
-        merged = dict(cached_values)
+        phase_key = ("automatic_phase_switching", sn)
+        if (
+            PHASE_SWITCH_CONFIG_SETTING in seen
+            and not coord.control_updates.read_is_current(
+                phase_key, tokens, require_submission_complete=True
+            )
+        ):
+            # Discard only stale phase feedback, preserving independent config reads.
+            seen.remove(PHASE_SWITCH_CONFIG_SETTING)
+            requested.remove(PHASE_SWITCH_CONFIG_SETTING)
+            if not requested:
+                return None
+        phase: dict[str, object] = {}
+        merged = dict(self.state._charger_config_cache.get(sn, ({}, now))[0])
         returned_keys: set[str] = set()
         for item in settings:
             if not isinstance(item, dict):
@@ -2573,6 +2604,13 @@ class EvseRuntime:
                 continue
             if key_text not in seen:
                 continue
+            if key_text == PHASE_SWITCH_CONFIG_SETTING:
+                # Conflicting duplicate rows cannot establish a settled value.
+                if key_text in returned_keys:
+                    phase = {}
+                    merged[key_text] = _MISSING_CHARGER_CONFIG_VALUE
+                    continue
+                phase = item
             returned_keys.add(key_text)
             if "value" in item:
                 merged[key_text] = item.get("value")
@@ -2583,6 +2621,30 @@ class EvseRuntime:
         for key in requested:
             if key not in returned_keys:
                 merged[key] = _MISSING_CHARGER_CONFIG_VALUE
+
+        if PHASE_SWITCH_CONFIG_SETTING in seen:
+            # Only a settled read started after acknowledgement can confirm a write.
+            value = phase.get("value")
+            if (
+                type(phase.get("status")) is int
+                and phase.get("status") == PHASE_SWITCH_APPLIED
+                and phase.get("reqValue") is None
+                and value in (PHASE_AUTOMATIC, PHASE_THREE)
+            ):
+                enabled = value == PHASE_AUTOMATIC
+                self._phase_readbacks[sn] = (enabled, now)
+                coord.control_updates.observe(
+                    "automatic_phase_switching", sn, {"enabled": enabled}, tokens
+                )
+            else:
+                self._phase_readbacks.pop(sn, None)
+                if (
+                    phase.get("status") == PHASE_SWITCH_ACCEPTED
+                    or phase.get("reqValue") is not None
+                ):
+                    # Cache the absence of an applied value. Only a pending local
+                    # command should bypass the normal configuration interval.
+                    merged[PHASE_SWITCH_CONFIG_SETTING] = _MISSING_CHARGER_CONFIG_VALUE
 
         self.state._charger_config_cache[sn] = (merged, now)
         self.state._charger_config_backoff_until.pop(sn, None)
@@ -2843,6 +2905,73 @@ class EvseRuntime:
         self.coordinator.mark_auth_settings_available()
         self._set_evse_toggle_pending("_app_auth_pending", sn_str, enabled)
         await self.coordinator.async_request_refresh()
+
+    def phase_switching_supported(
+        self, serial: str, *, row: Mapping[str, object] | None = None
+    ) -> bool:
+        """Require three-phase wiring regardless of the current charging mode."""
+        if row is None:
+            row = (self.coordinator.data or {}).get(serial, {})
+        return (
+            row.get("phase_count") == 3
+            and self.coordinator.evse_feature_flag_enabled(
+                "evse_phase_switching", serial
+            )
+            is True
+            and self.coordinator.evse_feature_flag_enabled(
+                "phase_config_support", serial
+            )
+            is True
+        )
+
+    def automatic_phase_switching(
+        self, serial: str, *, row: Mapping[str, object] | None = None
+    ) -> bool | None:
+        """Return only fresh, applied settings on supported installations."""
+        reading = self._phase_readbacks.get(serial)
+        if (
+            reading is None
+            or time.monotonic() - reading[1] >= CHARGER_CONFIG_CACHE_TTL
+            or not self.phase_switching_supported(serial, row=row)
+        ):
+            return None
+        return reading[0]
+
+    def _require_phase_control(self, serial: str) -> None:
+        if self.automatic_phase_switching(serial) is None:
+            raise ServiceValidationError(
+                translation_domain=DOMAIN, translation_key="phase_switching_unavailable"
+            )
+
+    @tracked_control(
+        "automatic_phase_switching",
+        arguments=("enabled",),
+        serial_argument="sn",
+        require_dispatch_capability=_require_phase_control,
+    )
+    async def async_set_automatic_phase_switching(
+        self, sn: str, *, enabled: bool
+    ) -> None:
+        """Request a setting change and leave confirmation to a fresh config read."""
+        self._require_phase_control(sn)
+        coord = self.coordinator
+        acknowledge = coord.control_updates.capture_acknowledgement(
+            "automatic_phase_switching", sn
+        )
+        try:
+            response = await coord.client.set_automatic_phase_switching(
+                sn, enabled=enabled
+            )
+        except (ChargerConfigUnavailable, aiohttp.ClientError, TimeoutError) as err:
+            raise HomeAssistantError(
+                translation_domain=DOMAIN, translation_key="phase_switching_unavailable"
+            ) from err
+        if not phase_switch_accepted(response, enabled):
+            raise HomeAssistantError(
+                translation_domain=DOMAIN, translation_key="phase_switching_unavailable"
+            )
+        if coord.runtime_active and acknowledge():
+            await coord.async_request_refresh()
 
     def default_charge_level_control_ready(self, serial: str) -> bool:
         if getattr(self.coordinator, "cached_reload", False) is not True:
@@ -3327,9 +3456,7 @@ class EvseRuntime:
         )
         candidates: list[str] = []
         for sn in self._unique_serials(serials):
-            if sn in cached_results and not self.control_pending(
-                "default_charge_level", sn
-            ):
+            if sn in cached_results and not self._charger_config_pending(sn):
                 continue
             backoff_until = self.state._charger_config_backoff_until.get(sn)
             if backoff_until is not None and backoff_until > now:

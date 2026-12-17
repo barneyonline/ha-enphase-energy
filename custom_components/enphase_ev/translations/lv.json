@@ -268,6 +268,9 @@
     "charge_from_grid_toggle_not_applied": {
       "message": "Enphase nepiemēroja uzlādes no tīkla slēdzi."
     },
+    "phase_switching_unavailable": {
+      "message": "Automātiska fāžu pārslēgšana nav pieejama."
+    },
     "power_match_unavailable": {
       "message": "PowerMatch iestatījums nav pieejams."
     },
@@ -2750,6 +2753,9 @@
       },
       "app_authentication": {
         "name": "Autentēšana, izmantojot lietotni"
+      },
+      "automatic_phase_switching": {
+        "name": "Automātiska fāžu pārslēgšana"
       },
       "storm_guard": {
         "name": "Vētras sargs"

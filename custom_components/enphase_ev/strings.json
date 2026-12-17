@@ -271,6 +271,9 @@
     "charge_from_grid_toggle_not_applied": {
       "message": "Charge from grid toggle was not applied by Enphase."
     },
+    "phase_switching_unavailable": {
+      "message": "Automatic phase switching is unavailable."
+    },
     "power_match_unavailable": {
       "message": "PowerMatch setting is unavailable."
     },
@@ -2750,6 +2753,9 @@
       },
       "app_authentication": {
         "name": "Auth via App"
+      },
+      "automatic_phase_switching": {
+        "name": "Automatic Phase Switching"
       },
       "storm_guard": {
         "name": "Storm Guard"
