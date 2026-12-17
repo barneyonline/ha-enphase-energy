@@ -2,17 +2,30 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+import asyncio
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from html.parser import HTMLParser
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 from urllib.parse import urlencode, urljoin
 
 import aiohttp
 
+from ..cloud_retry import retry_after_seconds
 from ..const import BASE_URL
-from .common import authorize_write_headers, guarded_write_trace
-from .errors import ActivationSessionExpired, Unauthorized, make_response_error
-from .request_surface import is_login_redirect
+from .common import (
+    authorize_write_headers,
+    guarded_write_trace,
+    observe_read_response,
+    runtime_read_scope,
+)
+from .errors import (
+    ActivationSessionExpired,
+    OptionalEndpointUnavailable,
+    Unauthorized,
+    make_response_error,
+)
+from .request_surface import _probe_html_login, is_login_redirect
 
 if TYPE_CHECKING:
     from ..api import EnphaseEVClient
@@ -252,6 +265,59 @@ def parse_form(html: str, site_id: str) -> list[tuple[str, str]]:
     return fields
 
 
+type ExportLimitRead = Literal["inventory", "settings", "form"]
+
+
+@contextmanager
+def export_limit_read_scope(
+    is_active: Callable[[], bool], source: ExportLimitRead
+) -> Iterator[None]:
+    """Retain provider deadlines even when a reload discards the response."""
+    throttled: aiohttp.ClientResponseError | None = None
+
+    async def observe_headers(response: aiohttp.ClientResponse) -> None:
+        nonlocal throttled
+        if not retry_after_seconds(response.headers.get("Retry-After")):
+            return
+        throttled = make_response_error(response, None)
+        # The form and settings clients classify auth failures themselves.
+        # The form also checks successful HTML responses for login pages.
+        if source != "inventory" and (
+            response.status >= 400 or (source == "form" and response.status < 300)
+        ):
+            return
+        # Stop redirects and dashboard fallback before another request is sent.
+        try:
+            # Keep the deadline here until we are outside dashboard fallback.
+            # A raw 403 raised by the transport on timeout permits a second GET.
+            if (
+                response.status == 401
+                or is_login_redirect(
+                    response.status, response.headers.get("Location"), str(response.url)
+                )
+                or (
+                    (200 <= response.status < 300 or response.status == 403)
+                    and await _probe_html_login(response)
+                )
+            ):
+                raise ActivationSessionExpired(
+                    "Gateway session rejected"
+                ) from throttled
+        finally:
+            response.close()
+        if response.status in (403, 404):
+            raise OptionalEndpointUnavailable("Gateway lookup deferred") from throttled
+        raise throttled
+
+    try:
+        with runtime_read_scope(is_active), observe_read_response(observe_headers):
+            yield
+    except (asyncio.CancelledError, TimeoutError) as err:
+        if throttled is not None:
+            raise err from throttled
+        raise
+
+
 async def _reject_settings_retry_response(response: aiohttp.ClientResponse) -> None:
     if response.status in _RETRY_RESPONSE_STATUSES:
         raise make_response_error(response, None)
@@ -266,6 +332,7 @@ async def read_settings(client: EnphaseEVClient) -> object:
             json={},
             headers=client._system_dashboard_headers,
             check_forbidden_login=True,
+            retry_after_from_headers=True,
             raise_for_status=_reject_settings_retry_response,
         )
     except Unauthorized as err:

@@ -3101,7 +3101,7 @@
     },
     "export_limit_pending": {
       "title": "Syöttörajan muutos vahvistamatta",
-      "description": "Muutosta ei ole vahvistettu {pending_timeout_minutes} minuutissa. Tarkistukset jatkuvat normaalilla kyselyvälillä. Tarkista yhdyskäytävän asetukset; kirjoitusta ei toisteta automaattisesti."
+      "description": "Muutosta ei ole vahvistettu {pending_timeout_minutes} minuutissa. Tarkistukset jatkuvat. Tarkista yhdyskäytävän asetukset. Kirjoitusta ei toisteta automaattisesti."
     },
     "evse_status_unavailable": {
       "title": "Laturin tila ei ole saatavilla",
@@ -3861,6 +3861,10 @@
           "name": "Yhdyskäytävän odotettu tunniste",
           "description": "Valinnainen. Varmista yhdyskäytävän vastaavuus käyttämällä vientirajan anturin gateway_identity-arvoa."
         },
+        "retry_pending_at": {
+          "name": "Uudelleen lähetettävän pyynnön aikaleima",
+          "description": "Kopioi vientirajan anturista pending_requested_at, jotta voit lähettää saman pyynnön uudelleen kerran 10 minuutin kuluttua."
+        },
         "slew_rate": {
           "name": "Muutosnopeus (W/sec)",
           "description": "Valinnainen. Jos jätetään pois, käytetään yhdyskäytävän nykyistä arvoa."
@@ -3886,6 +3890,10 @@
         "expected_gateway": {
           "name": "Yhdyskäytävän odotettu tunniste",
           "description": "Valinnainen. Varmista yhdyskäytävän vastaavuus käyttämällä vientirajan anturin gateway_identity-arvoa."
+        },
+        "retry_pending_at": {
+          "name": "Uudelleen lähetettävän pyynnön aikaleima",
+          "description": "Kopioi vientirajan anturista pending_requested_at, jotta voit lähettää saman pyynnön uudelleen kerran 10 minuutin kuluttua."
         },
         "slew_rate": {
           "name": "Muutosnopeus (W/sec)",

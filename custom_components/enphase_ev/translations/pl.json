@@ -3101,7 +3101,7 @@
     },
     "export_limit_pending": {
       "title": "Zmiana limitu oddawania energii niepotwierdzona",
-      "description": "Zmiana nie została potwierdzona po {pending_timeout_minutes} minutach. Sprawdzanie trwa w standardowym interwale. Sprawdź konfigurację bramy; zapis nie będzie automatycznie ponawiany."
+      "description": "Zmiana nie została potwierdzona po {pending_timeout_minutes} minutach. Sprawdzanie trwa. Sprawdź konfigurację bramy. Zapis nie będzie automatycznie ponawiany."
     },
     "evse_status_unavailable": {
       "title": "Stan ładowarki niedostępny",
@@ -3861,6 +3861,10 @@
           "name": "Oczekiwana tożsamość bramy",
           "description": "Opcjonalnie. Użyj atrybutu gateway_identity czujnika limitu eksportu, aby wymagać zgodności bramy."
         },
+        "retry_pending_at": {
+          "name": "Znacznik czasu żądania do ponowienia",
+          "description": "Skopiuj pending_requested_at z czujnika limitu eksportu, aby po 10 minutach jednokrotnie ponowić to samo żądanie."
+        },
         "slew_rate": {
           "name": "Szybkość zmiany (W/sec)",
           "description": "Opcjonalnie. Jeśli pominięto, używana jest bieżąca wartość bramy."
@@ -3886,6 +3890,10 @@
         "expected_gateway": {
           "name": "Oczekiwana tożsamość bramy",
           "description": "Opcjonalnie. Użyj atrybutu gateway_identity czujnika limitu eksportu, aby wymagać zgodności bramy."
+        },
+        "retry_pending_at": {
+          "name": "Znacznik czasu żądania do ponowienia",
+          "description": "Skopiuj pending_requested_at z czujnika limitu eksportu, aby po 10 minutach jednokrotnie ponowić to samo żądanie."
         },
         "slew_rate": {
           "name": "Szybkość zmiany (W/sec)",

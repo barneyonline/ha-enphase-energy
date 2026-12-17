@@ -3101,7 +3101,7 @@
     },
     "export_limit_pending": {
       "title": "Änderung der Einspeisegrenze unbestätigt",
-      "description": "Die Änderung wurde nach {pending_timeout_minutes} Minuten nicht bestätigt. Prüfungen laufen im normalen Abfrageintervall weiter. Prüfen Sie die Gateway-Konfiguration; der Schreibvorgang wird nicht automatisch wiederholt."
+      "description": "Die Änderung wurde nach {pending_timeout_minutes} Minuten nicht bestätigt. Die Prüfungen laufen weiter. Prüfen Sie die Gateway-Konfiguration. Der Schreibvorgang wird nicht automatisch wiederholt."
     },
     "evse_status_unavailable": {
       "title": "Ladestatus nicht verfügbar",
@@ -3861,6 +3861,10 @@
           "name": "Erwartete Gateway-Identität",
           "description": "Optional. Verwende gateway_identity vom Einspeisebegrenzungssensor, um ein passendes Gateway vorauszusetzen."
         },
+        "retry_pending_at": {
+          "name": "Zeitstempel der zu wiederholenden Anfrage",
+          "description": "Kopiere pending_requested_at vom Sensor für die Einspeisebegrenzung, um dieselbe Anfrage nach 10 Minuten einmal zu wiederholen."
+        },
         "slew_rate": {
           "name": "Änderungsrate (W/sec)",
           "description": "Optional. Ohne Angabe wird der aktuelle Gateway-Wert verwendet."
@@ -3886,6 +3890,10 @@
         "expected_gateway": {
           "name": "Erwartete Gateway-Identität",
           "description": "Optional. Verwende gateway_identity vom Einspeisebegrenzungssensor, um ein passendes Gateway vorauszusetzen."
+        },
+        "retry_pending_at": {
+          "name": "Zeitstempel der zu wiederholenden Anfrage",
+          "description": "Kopiere pending_requested_at vom Sensor für die Einspeisebegrenzung, um dieselbe Anfrage nach 10 Minuten einmal zu wiederholen."
         },
         "slew_rate": {
           "name": "Änderungsrate (W/sec)",

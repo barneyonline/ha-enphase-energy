@@ -3101,7 +3101,7 @@
     },
     "export_limit_pending": {
       "title": "Eksporto ribos pakeitimas nepatvirtintas",
-      "description": "Pakeitimas nepatvirtintas po {pending_timeout_minutes} minučių. Tikrinimas tęsiamas įprastu intervalu. Patikrinkite šliuzo nustatymus; įrašymas automatiškai nekartojamas."
+      "description": "Pakeitimas nepatvirtintas po {pending_timeout_minutes} minučių. Tikrinimas tęsiamas. Patikrinkite šliuzo nustatymus. Įrašymas automatiškai nekartojamas."
     },
     "evse_status_unavailable": {
       "title": "Įkroviklio būsena nepasiekiama",
@@ -3861,6 +3861,10 @@
           "name": "Numatytas šliuzo identifikatorius",
           "description": "Pasirinktinai. Kad šliuzas sutaptų, naudokite eksporto ribos jutiklio atributą gateway_identity."
         },
+        "retry_pending_at": {
+          "name": "Kartojamos užklausos laiko žyma",
+          "description": "Nukopijuokite pending_requested_at iš eksporto ribos jutiklio, kad po 10 minučių galėtumėte vieną kartą pakartoti tą pačią užklausą."
+        },
         "slew_rate": {
           "name": "Kitimo greitis (W/sec)",
           "description": "Neprivaloma. Nenurodžius naudojama dabartinė šliuzo reikšmė."
@@ -3886,6 +3890,10 @@
         "expected_gateway": {
           "name": "Numatytas šliuzo identifikatorius",
           "description": "Pasirinktinai. Kad šliuzas sutaptų, naudokite eksporto ribos jutiklio atributą gateway_identity."
+        },
+        "retry_pending_at": {
+          "name": "Kartojamos užklausos laiko žyma",
+          "description": "Nukopijuokite pending_requested_at iš eksporto ribos jutiklio, kad po 10 minučių galėtumėte vieną kartą pakartoti tą pačią užklausą."
         },
         "slew_rate": {
           "name": "Kitimo greitis (W/sec)",

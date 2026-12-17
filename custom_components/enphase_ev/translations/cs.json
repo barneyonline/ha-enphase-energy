@@ -3101,7 +3101,7 @@
     },
     "export_limit_pending": {
       "title": "Změna limitu přetoků nepotvrzena",
-      "description": "Změna nebyla potvrzena po {pending_timeout_minutes} minutách. Kontroly pokračují ve standardním intervalu. Ověřte nastavení brány; zápis se automaticky neopakuje."
+      "description": "Změna nebyla potvrzena po {pending_timeout_minutes} minutách. Kontroly pokračují. Ověřte nastavení brány. Zápis se automaticky neopakuje."
     },
     "evse_status_unavailable": {
       "title": "Stav nabíječky není dostupný",
@@ -3861,6 +3861,10 @@
           "name": "Očekávaná identita brány",
           "description": "Volitelné. Použijte gateway_identity ze snímače omezení přetoků a vyžadujte shodu brány."
         },
+        "retry_pending_at": {
+          "name": "Čas požadavku k opakování",
+          "description": "Zkopírujte pending_requested_at ze senzoru limitu přetoků a po 10 minutách zopakujte stejný požadavek jednou."
+        },
         "slew_rate": {
           "name": "Rychlost změny (W/sec)",
           "description": "Volitelné. Při vynechání se použije aktuální hodnota brány."
@@ -3886,6 +3890,10 @@
         "expected_gateway": {
           "name": "Očekávaná identita brány",
           "description": "Volitelné. Použijte gateway_identity ze snímače omezení přetoků a vyžadujte shodu brány."
+        },
+        "retry_pending_at": {
+          "name": "Čas požadavku k opakování",
+          "description": "Zkopírujte pending_requested_at ze senzoru limitu přetoků a po 10 minutách zopakujte stejný požadavek jednou."
         },
         "slew_rate": {
           "name": "Rychlost změny (W/sec)",

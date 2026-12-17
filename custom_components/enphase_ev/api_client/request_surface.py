@@ -667,7 +667,7 @@ async def _guard_enlighten_read_response(
 
     response = await handler(request)
     try:
-        check_guarded_read_response(response)
+        await check_guarded_read_response(response)
     except (EnlightenReadSuperseded, aiohttp.ClientResponseError):
         response.close()
         raise

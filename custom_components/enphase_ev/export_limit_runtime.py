@@ -20,7 +20,10 @@ from homeassistant.helpers.storage import Store
 from homeassistant.helpers import issue_registry as ir
 
 from .api import ActivationAccessDenied, OptionalEndpointUnavailable, Unauthorized
-from .api_client.common import enlighten_optional_read_scope, runtime_read_scope
+from .api_client.common import (
+    enlighten_optional_read_scope,
+    runtime_read_scope,
+)
 from .api_client.errors import (
     ActivationSessionExpired,
     EnphaseLoginWallUnauthorized,
@@ -29,8 +32,10 @@ from .api_client.errors import (
 )
 from .runtime_health import request_session_reauthentication
 from .api_client.export_limit_surface import (
+    ExportLimitRead,
     InvalidExportLimitForm,
     form_matches_configuration,
+    export_limit_read_scope,
 )
 from .cloud_retry import (
     retry_after_delay,
@@ -50,7 +55,7 @@ from .control_updates import FAILURE_DISPLAY_S
 from .device_types import member_is_retired
 from .runtime_helpers import normalize_poll_intervals
 from .repair_issues import entry_issue_kwargs
-from .storage import AcknowledgedStore
+from .storage import AcknowledgedStore, async_finish_storage_operation
 
 if TYPE_CHECKING:
     from homeassistant.core import HomeAssistant
@@ -104,6 +109,11 @@ def validate_slew_rate(value: object) -> float:
     return float(value)
 
 
+def _gateway_identity(gateway: str) -> str:
+    """Match a gateway without disclosing the provider identifier."""
+    return sha256(gateway.encode()).hexdigest()
+
+
 @dataclass(frozen=True)
 class ExportLimitSnapshot:
     """Identity-bound settings; never expose gateway identity in diagnostics."""
@@ -119,7 +129,7 @@ class ExportLimitSnapshot:
     @property
     def gateway_identity(self) -> str:
         """Identify the gateway without exposing its upstream identifier."""
-        return sha256(self.gateway.encode()).hexdigest()
+        return _gateway_identity(self.gateway)
 
     @property
     def supported(self) -> bool:
@@ -259,7 +269,9 @@ class ExportLimitRuntime:
         )
         self._lock = locks.setdefault(storage_key, asyncio.Lock())
         # The entry may reload while its old Store still contains unsent intent.
+        self._confirmed_cleanup_key = f"{storage_key}.confirmed_cleanup"
         self._cleanup_display_deadline_key = f"{storage_key}.unsent_cleanup"
+        self._read_deadline_key = f"{storage_key}.read_deadline"
         self._retry_deadline_key = f"{storage_key}.retry_deadline"
         self._submit_denied_key = f"{storage_key}.submit_denied"
         self._store: Store[dict[str, Any]] = AcknowledgedStore(
@@ -359,7 +371,15 @@ class ExportLimitRuntime:
                 self.request_status,
                 self.rejection_visible,
                 self._readback_stale,
-                self.pending and dict(self.pending),
+                # Storage-only cooldown changes do not affect entity state.
+                self.pending
+                and (
+                    self.pending["gateway"],
+                    self.pending["started"],
+                    self.pending["watts"],
+                    self.pending["slew"],
+                    self._retry_used,
+                ),
             )
             changed = state != self._published_state
             readback_changed = self.last_readback != self._published_readback
@@ -389,7 +409,10 @@ class ExportLimitRuntime:
             self.enabled
             and not self._stopped
             and self.pending
-            and time.time() - self.pending["started"] >= OBSERVATION_SECONDS
+            and (
+                self._retry_used
+                or time.time() - self.pending["started"] >= OBSERVATION_SECONDS
+            )
         )
         if visible == self._pending_issue_visible:
             return
@@ -446,6 +469,16 @@ class ExportLimitRuntime:
     def _gateway_verified(self) -> bool:
         return self.snapshot is not None and not self._readback_stale
 
+    @property
+    def _retry_used(self) -> bool:
+        return self.pending is not None and "retry_of" in self.pending
+
+    @property
+    def _pending_requested_at(self) -> str | None:
+        if self.pending is None:
+            return None
+        return datetime.fromtimestamp(self.pending["started"], timezone.utc).isoformat()
+
     def attributes(self) -> dict[str, object]:
         snapshot = self.snapshot
         return {
@@ -462,13 +495,8 @@ class ExportLimitRuntime:
             ),
             "request_status": self.request_status,
             "pending": self.pending is not None,
-            "pending_requested_at": (
-                datetime.fromtimestamp(
-                    self.pending["started"], timezone.utc
-                ).isoformat()
-                if self.pending
-                else None
-            ),
+            "retry_used": self._retry_used,
+            "pending_requested_at": self._pending_requested_at,
             "slew_rate": snapshot.slew if snapshot else None,
             "requested_slew_rate": self.pending.get("slew") if self.pending else None,
             "last_successful_readback": self.last_readback,
@@ -485,9 +513,13 @@ class ExportLimitRuntime:
         }
 
     async def _load(self) -> None:
-        if self._unsent_cleanup_pending:
+        confirmed = self._confirmed_cleanup_key in self.coordinator.hass.data
+        if confirmed or self._unsent_cleanup_pending:
             try:
-                await self._clear_unsent_intent()
+                if confirmed:
+                    await self._confirm_pending()
+                else:
+                    await self._clear_unsent_intent()
             except Exception as err:
                 raise ServiceValidationError(
                     translation_domain=DOMAIN,
@@ -517,27 +549,33 @@ class ExportLimitRuntime:
             ):
                 self.pending = pending
                 self.request_status = "unconfirmed"
-                shared_deadline = self.coordinator.hass.data.get(
-                    self._retry_deadline_key
-                )
-                retry_at_utc = (
-                    shared_deadline
-                    if shared_deadline is not None
-                    else pending.get("retry_at_utc")
-                )
-                if (
-                    self._restore_write_retry(retry_at_utc)
-                    and shared_deadline is not None
+                # Recover both deadlines before retrying a failed storage write.
+                shared = self.coordinator.hass.data
+                recovered = {}
+                for field, key in (
+                    ("retry_at_utc", self._retry_deadline_key),
+                    ("read_retry_at_utc", self._read_deadline_key),
                 ):
-                    self.pending = {**pending, "retry_at_utc": retry_at_utc}
+                    deadline = shared.get(key, pending.get(field))
+                    if (
+                        self._restore_deadline(deadline, write=field == "retry_at_utc")
+                        and key in shared
+                    ):
+                        recovered[field] = deadline
+                if recovered:
+                    self.pending = {**pending, **recovered}
                     await self._save_retry_deadline()
         if self.pending is None:
             if isinstance(saved, dict):
-                self._restore_write_retry(saved.get("retry_at_utc"))
-            self.coordinator.hass.data.pop(self._retry_deadline_key, None)
+                self._restore_deadline(saved.get("retry_at_utc"), write=True)
+            self._clear_shared_deadlines()
         self._loaded = True
 
-    def _restore_write_retry(self, retry_at_utc: object) -> bool:
+    def _clear_shared_deadlines(self) -> None:
+        self.coordinator.hass.data.pop(self._read_deadline_key, None)
+        self.coordinator.hass.data.pop(self._retry_deadline_key, None)
+
+    def _restore_deadline(self, retry_at_utc: object, *, write: bool) -> bool:
         if type(retry_at_utc) not in (int, float):
             return False
         deadline = cast(int | float, retry_at_utc)
@@ -545,14 +583,28 @@ class ExportLimitRuntime:
             return False
         delay = deadline - time.time()
         if delay > 0:
-            self._write_retry_at = time.monotonic() + delay
-            self._retry_at = max(self._retry_at, self._write_retry_at)
+            until = time.monotonic() + delay
+            if write:
+                self._write_retry_at = until
+            self._retry_at = max(self._retry_at, until)
         return True
 
     @property
     def _unsent_cleanup_pending(self) -> bool:
         """Block writes until storage cleanup succeeds, even after display expiry."""
         return self._cleanup_display_deadline_key in self.coordinator.hass.data
+
+    async def _handle_failed_submission(self) -> None:
+        """A rejected retry says nothing about delivery of the original request."""
+        if not self._retry_used:
+            await self._clear_unsent_intent()
+            return
+        self._mark_unconfirmed()
+        deadline = self.coordinator.hass.data.get(self._retry_deadline_key)
+        if deadline is not None:
+            assert self.pending is not None
+            self.pending = {**self.pending, "retry_at_utc": deadline}
+            await self._save_retry_deadline()
 
     async def _clear_unsent_intent(self) -> None:
         """Keep rejected intent blocked until its removal is acknowledged."""
@@ -583,6 +635,11 @@ class ExportLimitRuntime:
         self._rejection_timer = None
         self._publish()
 
+    async def _confirm_pending(self) -> None:
+        """Never let a failed or cancelled clear make a confirmed request retryable."""
+        self.coordinator.hass.data[self._confirmed_cleanup_key] = True
+        await async_finish_storage_operation(self._clear_intent("confirmed"))
+
     async def _clear_intent(self, status: str) -> None:
         saved: dict[str, Any] = {"pending": None}
         retry_at_utc = self.coordinator.hass.data.get(self._retry_deadline_key)
@@ -593,12 +650,13 @@ class ExportLimitRuntime:
         ):
             saved["retry_at_utc"] = retry_at_utc
         await self._store.async_save(saved)
+        self.coordinator.hass.data.pop(self._confirmed_cleanup_key, None)
         self.pending = None
         self._show_pending_selection = False
         display_until = self.coordinator.hass.data.pop(
             self._cleanup_display_deadline_key, 0.0
         )
-        self.coordinator.hass.data.pop(self._retry_deadline_key, None)
+        self._clear_shared_deadlines()
         self._cancel_rejection_timer()
         self.request_status = status
         loop = self.coordinator.hass.loop
@@ -606,23 +664,34 @@ class ExportLimitRuntime:
             self._rejection_timer = loop.call_at(display_until, self._expire_rejection)
         self._publish()
 
-    async def _retire_rejected_intent(self) -> None:
+    async def _handle_failed_submission_best_effort(self) -> None:
         """Preserve the provider result while retaining failed cleanup for retry."""
         try:
-            await self._clear_unsent_intent()
+            await self._handle_failed_submission()
         except (OSError, asyncio.CancelledError):
-            # The shared marker and any pending intent remain until the Store
-            # acknowledges the clear, including when a replacement starts.
+            # Shared markers let a replacement runtime finish initial cleanup
+            # or persist a retry deadline without losing the provider result.
             pass
 
     async def _reject_write(self, translation_key: str, error: Exception) -> NoReturn:
-        await self._retire_rejected_intent()
+        await self._handle_failed_submission_best_effort()
         raise ServiceValidationError(
             translation_domain=DOMAIN, translation_key=translation_key
         ) from error
 
+    @asynccontextmanager
+    async def _gateway_read_scope(self, source: ExportLimitRead) -> AsyncIterator[None]:
+        """Keep provider deadlines received before cancellation of a response probe."""
+        try:
+            with export_limit_read_scope(self._is_active, source):
+                yield
+        except asyncio.CancelledError as err:
+            # The transport chains the HTTP response when header parsing succeeded.
+            await self._record_pending_read_failure(err)
+            raise
+
     async def _active_gateway_id(self) -> str | None:
-        with runtime_read_scope(self._is_active):
+        async with self._gateway_read_scope("inventory"):
             details = await self.coordinator.client.devices_details("envoy")
         envoys = details.get("envoys") if isinstance(details, dict) else None
         if isinstance(envoys, list) and len(envoys) == 1:
@@ -690,7 +759,7 @@ class ExportLimitRuntime:
     ) -> None:
         self._require_enabled()
         try:
-            with runtime_read_scope(self._is_active):
+            async with self._gateway_read_scope("settings"):
                 payload = (
                     await self.coordinator.client.async_get_export_limit_settings()
                 )
@@ -735,7 +804,7 @@ class ExportLimitRuntime:
                     and snapshot.watts == pending["watts"]
                 )
             if matches:
-                await self._clear_intent("confirmed")
+                await self._confirm_pending()
             elif time.time() - pending["started"] >= OBSERVATION_SECONDS:
                 self._mark_unconfirmed()
         self._publish()
@@ -775,7 +844,7 @@ class ExportLimitRuntime:
             else:
                 await self._read()
         except _READ_FAILURES as err:
-            self._reject_read(
+            await self._reject_read(
                 err,
                 background=background,
                 invalidate_snapshot=not self._readback_stale,
@@ -810,8 +879,7 @@ class ExportLimitRuntime:
                 snapshot.gateway == pending["gateway"]
                 or (
                     original_gateway is not None
-                    and sha256(pending["gateway"].encode()).hexdigest()
-                    != original_gateway
+                    and _gateway_identity(pending["gateway"]) != original_gateway
                 )
                 or time.time() - pending["started"] < OBSERVATION_SECONDS
             ):
@@ -827,9 +895,10 @@ class ExportLimitRuntime:
             return True
 
     def _record_read_failure(
-        self, error: Exception, *, background: bool = False
+        self, error: BaseException, *, background: bool = False
     ) -> float:
-        delay = retry_after_delay(error) or 0.0
+        provider_delay = retry_after_delay(error) or 0.0
+        delay = provider_delay
         if background:
             self._read_failures += 1
             delay = max(delay, transient_backoff_delay(self._read_failures))
@@ -837,16 +906,26 @@ class ExportLimitRuntime:
             self._retry_at = max(self._retry_at, time.monotonic() + delay)
             if not background and self.snapshot is not None:
                 self._defer_readback()
-        return delay
+        return provider_delay
 
-    def _reject_read(
+    async def _record_pending_read_failure(
+        self, error: BaseException, *, background: bool = False
+    ) -> None:
+        """Carry provider throttling across reload without blocking manual refresh."""
+        provider_delay = self._record_read_failure(error, background=background)
+        if self.pending is not None and provider_delay:
+            deadline = time.time() + (self._retry_at - time.monotonic())
+            self.pending = {**self.pending, "read_retry_at_utc": deadline}
+            self.coordinator.hass.data[self._read_deadline_key] = deadline
+            await self._save_retry_deadline()
+
+    async def _reject_read(
         self,
         error: Exception,
         *,
         background: bool = False,
         invalidate_snapshot: bool = False,
     ) -> NoReturn:
-        self._record_read_failure(error, background=background)
         session_expired = self._session_expired(error)
         if invalidate_snapshot or session_expired:
             self._expire_readback()
@@ -854,6 +933,7 @@ class ExportLimitRuntime:
             request_session_reauthentication(
                 self.coordinator, is_active=self._is_active
             )
+        await self._record_pending_read_failure(error, background=background)
         raise ServiceValidationError(
             translation_domain=DOMAIN,
             translation_key=(
@@ -900,7 +980,7 @@ class ExportLimitRuntime:
         except OSError:
             _LOGGER.warning("Could not save the Export Limit retry deadline")
         else:
-            self.coordinator.hass.data.pop(self._retry_deadline_key, None)
+            self._clear_shared_deadlines()
 
     def _write_retry_active(self) -> bool:
         return time.monotonic() < self._write_retry_at
@@ -939,7 +1019,7 @@ class ExportLimitRuntime:
         for _ in range(2):
             revision = self._credential_revision()
             try:
-                with runtime_read_scope(self._is_active):
+                async with self._gateway_read_scope("form"):
                     fields = await self.coordinator.client.async_get_export_limit_form()
             except aiohttp.ClientResponseError as err:
                 if err.status == 403 and not isinstance(
@@ -991,7 +1071,7 @@ class ExportLimitRuntime:
         try:
             return await read
         except _READ_FAILURES as err:
-            self._reject_read(err)
+            await self._reject_read(err)
 
     @asynccontextmanager
     async def _serialize_write(
@@ -1019,6 +1099,63 @@ class ExportLimitRuntime:
                 self._select_preflight_enabled = None
                 self._publish(selection_only=True)
 
+    async def _save_pending(self, pending: dict[str, Any]) -> None:
+        """Publish the reservation in memory only after storage acknowledges it."""
+        await self._store.async_save({"pending": pending})
+        self.pending = pending
+
+    async def _reserve_pending(
+        self, pending: dict[str, Any], retry_pending_at: str | None
+    ) -> None:
+        """Only an initial request can discard its intent before dispatch."""
+        if retry_pending_at is not None:
+            pending["retry_of"] = retry_pending_at
+            try:
+                # Cancellation must not leave an acknowledged retry reusable.
+                await async_finish_storage_operation(self._save_pending(pending))
+            except asyncio.CancelledError:
+                self._publish()
+                raise
+            return
+
+        try:
+            await self._save_pending(pending)
+        except asyncio.CancelledError:
+            self._select_preflight_enabled = None
+            await self._clear_unsent_intent()
+            raise
+        except Exception:
+            self._select_preflight_enabled = None
+            await self._handle_failed_submission_best_effort()
+            raise
+
+    def _require_retry_target(
+        self,
+        timestamp: str,
+        watts: int | None,
+        slew_rate: float | None,
+        expected_gateway: str | None,
+    ) -> None:
+        """Bind explicit consent to one unresolved request under the entry lock."""
+        pending = self.pending
+        if (
+            pending is None
+            or timestamp != self._pending_requested_at
+            or pending["watts"] != watts
+            or (slew_rate is not None and slew_rate != pending["slew"])
+            or (
+                expected_gateway is not None
+                and expected_gateway != _gateway_identity(pending["gateway"])
+            )
+        ):
+            fail("export_limit_changed")
+        if (
+            self._retry_used
+            or time.time() - pending["started"] < OBSERVATION_SECONDS
+            or time.monotonic() < self._retry_at
+        ):
+            fail("export_limit_pending")
+
     async def async_apply(
         self,
         watts: int | None,
@@ -1029,6 +1166,7 @@ class ExportLimitRuntime:
         slew_rate: float | None = None,
         before_write: Callable[[], None] | None = None,
         from_select: bool = False,
+        retry_pending_at: str | None = None,
     ) -> dict[str, object]:
         if confirm is not True:
             fail("export_limit_confirmation")
@@ -1040,14 +1178,33 @@ class ExportLimitRuntime:
             self._require_enabled()
             await self._load()
             self._require_write_admission()
+            if retry_pending_at is not None:
+                self._require_retry_target(
+                    retry_pending_at, watts, slew_rate, expected_gateway
+                )
             await self._read_or_reject(
                 self._read(
                     require_gateway_identity=(
-                        expected is not None or expected_gateway is not None
+                        expected is not None
+                        or expected_gateway is not None
+                        or retry_pending_at is not None
                     )
                 )
             )
-            if self.pending is not None:
+            if retry_pending_at is not None:
+                # A late confirmation wins. Never turn a retry into a new write.
+                if self.pending is None:
+                    return self.attributes()
+                if (
+                    self.request_status != "unconfirmed"
+                    or self.snapshot is None
+                    or self.snapshot.gateway != self.pending["gateway"]
+                    or (
+                        slew_rate is None and self.snapshot.slew != self.pending["slew"]
+                    )
+                ):
+                    fail("export_limit_changed")
+            elif self.pending is not None:
                 fail("export_limit_pending")
             # Acquire the token after any read-side session renewal.
             fields, form_revision = await self._read_or_reject(self._read_form())
@@ -1074,35 +1231,29 @@ class ExportLimitRuntime:
                 ):
                     fail("export_limit_mismatch")
                 await self._read_or_reject(self._read(require_gateway_identity=True))
+                if retry_pending_at is not None and self.pending is None:
+                    return self.attributes()
                 if self.snapshot != snapshot:
                     fail("export_limit_changed")
                 # The read may renew the session, so acquire a fresh form token.
                 fields, form_revision = await self._read_or_reject(self._read_form())
                 if not _form_matches_snapshot(fields, snapshot, allow_zero_slew=True):
                     fail("export_limit_mismatch")
-            pending = {
+            pending: dict[str, Any] = {
                 "gateway": snapshot.gateway,
                 "watts": watts,
                 "slew": requested_slew,
                 "started": time.time(),
             }
             try:
-                await self._store.async_save({"pending": pending})
-            except asyncio.CancelledError:
-                self._select_preflight_enabled = None
-                await self._clear_unsent_intent()
-                raise
+                await self._reserve_pending(pending, retry_pending_at)
             except Exception as err:
-                # Nothing has been sent when durable intent cannot be recorded.
-                self._select_preflight_enabled = None
-                await self._retire_rejected_intent()
                 if before_write is not None:
                     raise
                 raise ServiceValidationError(
                     translation_domain=DOMAIN,
                     translation_key="export_limit_unavailable",
                 ) from err
-            self.pending = pending
             self._cancel_rejection_timer()
             self.request_status = "pending"
             self._show_pending_selection = True
@@ -1128,7 +1279,7 @@ class ExportLimitRuntime:
                 try:
                     gateway_id = await self._active_gateway_id()
                 except _READ_FAILURES as err:
-                    self._reject_read(err, invalidate_snapshot=True)
+                    await self._reject_read(err, invalidate_snapshot=True)
                 if gateway_id != snapshot.gateway:
                     self.snapshot = None
                     fail("export_limit_changed")
@@ -1141,19 +1292,19 @@ class ExportLimitRuntime:
                     response = err.__cause__
                     if isinstance(response, UnclassifiedForbiddenResponse):
                         self._record_rejected_write_retry(response, dispatched=True)
-                        await self._retire_rejected_intent()
+                        await self._handle_failed_submission_best_effort()
                     else:
                         self._mark_unconfirmed()
                         if isinstance(response, aiohttp.ClientResponseError):
                             await self._record_write_retry(response)
                 else:
-                    await self._clear_unsent_intent()
+                    await self._handle_failed_submission()
                 raise
             except ServiceValidationError:
                 if dispatched:
                     self._mark_unconfirmed()
                 else:
-                    await self._retire_rejected_intent()
+                    await self._handle_failed_submission_best_effort()
                 raise
             except (Unauthorized, ActivationAccessDenied) as err:
                 self._record_rejected_write_retry(err, dispatched=dispatched)
@@ -1176,7 +1327,7 @@ class ExportLimitRuntime:
             except aiohttp.ClientResponseError as err:
                 if not dispatched:
                     self._record_read_failure(err)
-                    await self._retire_rejected_intent()
+                    await self._handle_failed_submission_best_effort()
                     raise ServiceValidationError(
                         translation_domain=DOMAIN,
                         translation_key="export_limit_unavailable",
@@ -1198,7 +1349,7 @@ class ExportLimitRuntime:
                     return self.attributes()
             except Exception:
                 if not dispatched:
-                    await self._retire_rejected_intent()
+                    await self._handle_failed_submission_best_effort()
                     raise
                 self._mark_unconfirmed()
             finally:
@@ -1214,13 +1365,13 @@ class ExportLimitRuntime:
                     self._hide_pending_selection()
                     raise
             except Exception as err:
-                self._record_read_failure(err)
                 self._mark_unconfirmed()
                 if self._session_expired(err):
                     request_session_reauthentication(
                         self.coordinator, is_active=self._is_active
                     )
                 self._publish()
+                await self._record_pending_read_failure(err)
             return self.attributes()
 
     def _schedule(self) -> None:
@@ -1257,7 +1408,7 @@ class ExportLimitRuntime:
             await asyncio.gather(summary, return_exceptions=True)
         async with self._lock:
             if self._unsent_cleanup_pending:
-                await self._retire_rejected_intent()
+                await self._handle_failed_submission_best_effort()
 
     def stop(self) -> asyncio.Task[None] | None:
         self._stopped = True
