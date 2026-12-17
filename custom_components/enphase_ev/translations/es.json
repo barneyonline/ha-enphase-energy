@@ -3857,6 +3857,10 @@
           "name": "Dispositivos",
           "description": "Dispositivos"
         },
+        "retry_pending_at": {
+          "name": "Fecha y hora de la solicitud que se va a repetir",
+          "description": "Copia pending_requested_at del sensor de límite de exportación para repetir la misma solicitud una vez después de 10 minutos."
+        },
         "expected_gateway": {
           "name": "Identidad esperada de la pasarela",
           "description": "Opcional. Usa gateway_identity del sensor de límite de exportación para exigir que coincida la pasarela."
@@ -3882,6 +3886,10 @@
         "device_id": {
           "name": "Dispositivos",
           "description": "Dispositivos"
+        },
+        "retry_pending_at": {
+          "name": "Fecha y hora de la solicitud que se va a repetir",
+          "description": "Copia pending_requested_at del sensor de límite de exportación para repetir la misma solicitud una vez después de 10 minutos."
         },
         "expected_gateway": {
           "name": "Identidad esperada de la pasarela",

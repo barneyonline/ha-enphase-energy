@@ -3857,6 +3857,10 @@
           "name": "Urządzenia",
           "description": "Urządzenia"
         },
+        "retry_pending_at": {
+          "name": "Znacznik czasu żądania do ponowienia",
+          "description": "Skopiuj pending_requested_at z czujnika limitu eksportu, aby po 10 minutach jednokrotnie ponowić to samo żądanie."
+        },
         "expected_gateway": {
           "name": "Oczekiwana tożsamość bramy",
           "description": "Opcjonalnie. Użyj atrybutu gateway_identity czujnika limitu eksportu, aby wymagać zgodności bramy."
@@ -3882,6 +3886,10 @@
         "device_id": {
           "name": "Urządzenia",
           "description": "Urządzenia"
+        },
+        "retry_pending_at": {
+          "name": "Znacznik czasu żądania do ponowienia",
+          "description": "Skopiuj pending_requested_at z czujnika limitu eksportu, aby po 10 minutach jednokrotnie ponowić to samo żądanie."
         },
         "expected_gateway": {
           "name": "Oczekiwana tożsamość bramy",

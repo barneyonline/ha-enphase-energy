@@ -3857,6 +3857,10 @@
           "name": "Apparaten",
           "description": "Apparaten"
         },
+        "retry_pending_at": {
+          "name": "Tijdstip van het te herhalen verzoek",
+          "description": "Kopieer pending_requested_at van de sensor voor de terugleverlimiet om hetzelfde verzoek na 10 minuten één keer te herhalen."
+        },
         "expected_gateway": {
           "name": "Verwachte gateway-identiteit",
           "description": "Optioneel. Gebruik gateway_identity van de sensor voor de terugleverlimiet om een overeenkomende gateway te vereisen."
@@ -3882,6 +3886,10 @@
         "device_id": {
           "name": "Apparaten",
           "description": "Apparaten"
+        },
+        "retry_pending_at": {
+          "name": "Tijdstip van het te herhalen verzoek",
+          "description": "Kopieer pending_requested_at van de sensor voor de terugleverlimiet om hetzelfde verzoek na 10 minuten één keer te herhalen."
         },
         "expected_gateway": {
           "name": "Verwachte gateway-identiteit",

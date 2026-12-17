@@ -3857,6 +3857,10 @@
           "name": "Dispozitive",
           "description": "Dispozitive"
         },
+        "retry_pending_at": {
+          "name": "Data și ora cererii de repetat",
+          "description": "Copiați pending_requested_at din senzorul limitei de export pentru a repeta aceeași cerere o singură dată după 10 minute."
+        },
         "expected_gateway": {
           "name": "Identitatea așteptată a gateway-ului",
           "description": "Opțional. Folosește gateway_identity de la senzorul limitei de export pentru a cere ca gateway-ul să coincidă."
@@ -3882,6 +3886,10 @@
         "device_id": {
           "name": "Dispozitive",
           "description": "Dispozitive"
+        },
+        "retry_pending_at": {
+          "name": "Data și ora cererii de repetat",
+          "description": "Copiați pending_requested_at din senzorul limitei de export pentru a repeta aceeași cerere o singură dată după 10 minute."
         },
         "expected_gateway": {
           "name": "Identitatea așteptată a gateway-ului",

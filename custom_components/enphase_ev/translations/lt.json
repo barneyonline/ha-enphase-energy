@@ -3857,6 +3857,10 @@
           "name": "Įrenginiai",
           "description": "Įrenginiai"
         },
+        "retry_pending_at": {
+          "name": "Kartojamos užklausos laiko žyma",
+          "description": "Nukopijuokite pending_requested_at iš eksporto ribos jutiklio, kad po 10 minučių galėtumėte vieną kartą pakartoti tą pačią užklausą."
+        },
         "expected_gateway": {
           "name": "Numatytas šliuzo identifikatorius",
           "description": "Pasirinktinai. Kad šliuzas sutaptų, naudokite eksporto ribos jutiklio atributą gateway_identity."
@@ -3882,6 +3886,10 @@
         "device_id": {
           "name": "Įrenginiai",
           "description": "Įrenginiai"
+        },
+        "retry_pending_at": {
+          "name": "Kartojamos užklausos laiko žyma",
+          "description": "Nukopijuokite pending_requested_at iš eksporto ribos jutiklio, kad po 10 minučių galėtumėte vieną kartą pakartoti tą pačią užklausą."
         },
         "expected_gateway": {
           "name": "Numatytas šliuzo identifikatorius",

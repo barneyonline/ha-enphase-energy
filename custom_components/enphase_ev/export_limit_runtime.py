@@ -462,6 +462,7 @@ class ExportLimitRuntime:
             ),
             "request_status": self.request_status,
             "pending": self.pending is not None,
+            "retry_used": self.pending is not None and "retry_of" in self.pending,
             "pending_requested_at": (
                 datetime.fromtimestamp(
                     self.pending["started"], timezone.utc
@@ -556,6 +557,15 @@ class ExportLimitRuntime:
 
     async def _clear_unsent_intent(self) -> None:
         """Keep rejected intent blocked until its removal is acknowledged."""
+        # A rejected retry says nothing about delivery of the original request.
+        # Keep the durable reservation even when the second send was interrupted.
+        if self.pending and "retry_of" in self.pending:
+            self._mark_unconfirmed()
+            deadline = self.coordinator.hass.data.get(self._retry_deadline_key)
+            if deadline is not None:
+                self.pending = {**self.pending, "retry_at_utc": deadline}
+                await self._save_retry_deadline()
+            return
         # A Store retry or entry reload must not restart the display window.
         self.coordinator.hass.data.setdefault(
             self._cleanup_display_deadline_key,
@@ -1019,6 +1029,22 @@ class ExportLimitRuntime:
                 self._select_preflight_enabled = None
                 self._publish(selection_only=True)
 
+    def _require_retry_target(self, timestamp: str, watts: int | None) -> None:
+        """Bind explicit consent to one unresolved request under the entry lock."""
+        pending = self.pending
+        if (
+            pending is None
+            or timestamp != self.attributes()["pending_requested_at"]
+            or pending["watts"] != watts
+        ):
+            fail("export_limit_changed")
+        if (
+            "retry_of" in pending
+            or time.time() - pending["started"] < OBSERVATION_SECONDS
+            or time.monotonic() < self._retry_at
+        ):
+            fail("export_limit_pending")
+
     async def async_apply(
         self,
         watts: int | None,
@@ -1029,6 +1055,7 @@ class ExportLimitRuntime:
         slew_rate: float | None = None,
         before_write: Callable[[], None] | None = None,
         from_select: bool = False,
+        retry_pending_at: str | None = None,
     ) -> dict[str, object]:
         if confirm is not True:
             fail("export_limit_confirmation")
@@ -1040,14 +1067,30 @@ class ExportLimitRuntime:
             self._require_enabled()
             await self._load()
             self._require_write_admission()
+            if retry_pending_at is not None:
+                self._require_retry_target(retry_pending_at, watts)
             await self._read_or_reject(
                 self._read(
                     require_gateway_identity=(
-                        expected is not None or expected_gateway is not None
+                        expected is not None
+                        or expected_gateway is not None
+                        or retry_pending_at is not None
                     )
                 )
             )
-            if self.pending is not None:
+            if retry_pending_at is not None:
+                # A late confirmation wins. Never turn a retry into a new write.
+                if self.pending is None:
+                    return self.attributes()
+                if (
+                    self.request_status != "unconfirmed"
+                    or self.snapshot is None
+                    or self.snapshot.gateway != self.pending["gateway"]
+                    or (self.snapshot.slew if slew_rate is None else slew_rate)
+                    != self.pending["slew"]
+                ):
+                    fail("export_limit_changed")
+            elif self.pending is not None:
                 fail("export_limit_pending")
             # Acquire the token after any read-side session renewal.
             fields, form_revision = await self._read_or_reject(self._read_form())
@@ -1080,22 +1123,26 @@ class ExportLimitRuntime:
                 fields, form_revision = await self._read_or_reject(self._read_form())
                 if not _form_matches_snapshot(fields, snapshot, allow_zero_slew=True):
                     fail("export_limit_mismatch")
-            pending = {
+            pending: dict[str, Any] = {
                 "gateway": snapshot.gateway,
                 "watts": watts,
                 "slew": requested_slew,
                 "started": time.time(),
             }
+            if retry_pending_at is not None:
+                pending["retry_of"] = retry_pending_at
             try:
                 await self._store.async_save({"pending": pending})
             except asyncio.CancelledError:
                 self._select_preflight_enabled = None
-                await self._clear_unsent_intent()
+                if retry_pending_at is None:
+                    await self._clear_unsent_intent()
                 raise
             except Exception as err:
                 # Nothing has been sent when durable intent cannot be recorded.
                 self._select_preflight_enabled = None
-                await self._retire_rejected_intent()
+                if retry_pending_at is None:
+                    await self._retire_rejected_intent()
                 if before_write is not None:
                     raise
                 raise ServiceValidationError(

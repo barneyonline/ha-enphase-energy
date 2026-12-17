@@ -3857,6 +3857,10 @@
           "name": "Appareils",
           "description": "Appareils"
         },
+        "retry_pending_at": {
+          "name": "Horodatage de la demande à renouveler",
+          "description": "Copiez pending_requested_at depuis le capteur de limite d’injection pour renouveler la même demande une seule fois après 10 minutes."
+        },
         "expected_gateway": {
           "name": "Identité attendue de la passerelle",
           "description": "Facultatif. Utilisez gateway_identity du capteur de limite d’injection pour exiger une passerelle correspondante."
@@ -3882,6 +3886,10 @@
         "device_id": {
           "name": "Appareils",
           "description": "Appareils"
+        },
+        "retry_pending_at": {
+          "name": "Horodatage de la demande à renouveler",
+          "description": "Copiez pending_requested_at depuis le capteur de limite d’injection pour renouveler la même demande une seule fois après 10 minutes."
         },
         "expected_gateway": {
           "name": "Identité attendue de la passerelle",

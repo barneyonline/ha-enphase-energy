@@ -3857,6 +3857,10 @@
           "name": "Seadmed",
           "description": "Seadmed"
         },
+        "retry_pending_at": {
+          "name": "Korratava päringu ajatempel",
+          "description": "Kopeeri ekspordipiirangu andurilt pending_requested_at, et korrata sama päringut üks kord 10 minuti pärast."
+        },
         "expected_gateway": {
           "name": "Lüüsi eeldatav identifikaator",
           "description": "Valikuline. Lüüsi vaste nõudmiseks kasuta ekspordipiirangu anduri atribuuti gateway_identity."
@@ -3882,6 +3886,10 @@
         "device_id": {
           "name": "Seadmed",
           "description": "Seadmed"
+        },
+        "retry_pending_at": {
+          "name": "Korratava päringu ajatempel",
+          "description": "Kopeeri ekspordipiirangu andurilt pending_requested_at, et korrata sama päringut üks kord 10 minuti pärast."
         },
         "expected_gateway": {
           "name": "Lüüsi eeldatav identifikaator",

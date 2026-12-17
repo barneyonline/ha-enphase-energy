@@ -3857,6 +3857,10 @@
           "name": "Geräte",
           "description": "Geräte"
         },
+        "retry_pending_at": {
+          "name": "Zeitstempel der zu wiederholenden Anfrage",
+          "description": "Kopiere pending_requested_at vom Sensor für die Einspeisebegrenzung, um dieselbe Anfrage nach 10 Minuten einmal zu wiederholen."
+        },
         "expected_gateway": {
           "name": "Erwartete Gateway-Identität",
           "description": "Optional. Verwende gateway_identity vom Einspeisebegrenzungssensor, um ein passendes Gateway vorauszusetzen."
@@ -3882,6 +3886,10 @@
         "device_id": {
           "name": "Geräte",
           "description": "Geräte"
+        },
+        "retry_pending_at": {
+          "name": "Zeitstempel der zu wiederholenden Anfrage",
+          "description": "Kopiere pending_requested_at vom Sensor für die Einspeisebegrenzung, um dieselbe Anfrage nach 10 Minuten einmal zu wiederholen."
         },
         "expected_gateway": {
           "name": "Erwartete Gateway-Identität",

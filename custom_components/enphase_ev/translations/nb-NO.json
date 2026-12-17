@@ -3857,6 +3857,10 @@
           "name": "Enheter",
           "description": "Enheter"
         },
+        "retry_pending_at": {
+          "name": "Tidspunkt for forespørselen som skal gjentas",
+          "description": "Kopier pending_requested_at fra sensoren for eksportgrensen for å gjenta samme forespørsel én gang etter 10 minutter."
+        },
         "expected_gateway": {
           "name": "Forventet gatewayidentitet",
           "description": "Valgfritt. Bruk gateway_identity fra sensoren for eksportgrense for å kreve at gatewayen samsvarer."
@@ -3882,6 +3886,10 @@
         "device_id": {
           "name": "Enheter",
           "description": "Enheter"
+        },
+        "retry_pending_at": {
+          "name": "Tidspunkt for forespørselen som skal gjentas",
+          "description": "Kopier pending_requested_at fra sensoren for eksportgrensen for å gjenta samme forespørsel én gang etter 10 minutter."
         },
         "expected_gateway": {
           "name": "Forventet gatewayidentitet",

@@ -3857,6 +3857,10 @@
           "name": "Dispositivi",
           "description": "Dispositivi"
         },
+        "retry_pending_at": {
+          "name": "Data e ora della richiesta da ripetere",
+          "description": "Copia pending_requested_at dal sensore del limite di immissione per ripetere la stessa richiesta una sola volta dopo 10 minuti."
+        },
         "expected_gateway": {
           "name": "Identità prevista del gateway",
           "description": "Facoltativo. Usa gateway_identity del sensore del limite di esportazione per richiedere che il gateway corrisponda."
@@ -3882,6 +3886,10 @@
         "device_id": {
           "name": "Dispositivi",
           "description": "Dispositivi"
+        },
+        "retry_pending_at": {
+          "name": "Data e ora della richiesta da ripetere",
+          "description": "Copia pending_requested_at dal sensore del limite di immissione per ripetere la stessa richiesta una sola volta dopo 10 minuti."
         },
         "expected_gateway": {
           "name": "Identità prevista del gateway",

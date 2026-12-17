@@ -165,7 +165,21 @@ The Export Limit sensor also publishes successful readback timestamps for
 freshness consumers. Recorder excludes this timestamp from stored attributes.
 The Export Limit select shows the requested option during preparation and while
 the request is pending. It returns to gateway readback after rejection or when the
-request becomes unconfirmed. A durable unresolved request still blocks writes.
+request becomes unconfirmed. A durable unresolved request still blocks ordinary writes.
+
+The admin actions `set_export_limit` and `disable_export_limit` accept an optional
+`retry_pending_at` matching the sensor’s exact UTC `pending_requested_at`. Under
+the entry lock the runtime checks the ten-minute observation window, cooldown,
+action and watts. It reads fresh settings and the active gateway. A late match
+confirms the original without another submission. Otherwise the gateway and
+effective slew must match the pending request, and normal form and submission
+checks still apply. The runtime saves `retry_of` with the new pending timestamp
+before sending. This consumes the single retry across reloads and restarts,
+even if the connection fails or Enphase rejects the retry. The first request
+could still apply, so rejection of the retry cannot clear the pending record.
+The sensor exposes `retry_used` while that reservation exists. Polls, selections
+and Planner calls without the timestamp never initiate a retry.
+
 The guided Export Limit menu uses one Enable Export Limit action for both zero
 and nonzero limits: 0 W requests no grid export, and a positive value sets the
 maximum permitted export power. Both proceed through the same confirmation step.

@@ -3857,6 +3857,10 @@
           "name": "Ierīces",
           "description": "Ierīces"
         },
+        "retry_pending_at": {
+          "name": "Atkārtojamā pieprasījuma laika zīmogs",
+          "description": "Kopējiet pending_requested_at no eksporta ierobežojuma sensora, lai pēc 10 minūtēm vienreiz atkārtotu to pašu pieprasījumu."
+        },
         "expected_gateway": {
           "name": "Paredzētais vārtejas identifikators",
           "description": "Neobligāti. Lai pieprasītu vārtejas atbilstību, izmantojiet eksporta ierobežojuma sensora atribūtu gateway_identity."
@@ -3882,6 +3886,10 @@
         "device_id": {
           "name": "Ierīces",
           "description": "Ierīces"
+        },
+        "retry_pending_at": {
+          "name": "Atkārtojamā pieprasījuma laika zīmogs",
+          "description": "Kopējiet pending_requested_at no eksporta ierobežojuma sensora, lai pēc 10 minūtēm vienreiz atkārtotu to pašu pieprasījumu."
         },
         "expected_gateway": {
           "name": "Paredzētais vārtejas identifikators",

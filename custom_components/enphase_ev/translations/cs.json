@@ -3857,6 +3857,10 @@
           "name": "Zařízení",
           "description": "Zařízení"
         },
+        "retry_pending_at": {
+          "name": "Čas požadavku k opakování",
+          "description": "Zkopírujte pending_requested_at ze senzoru limitu přetoků a po 10 minutách zopakujte stejný požadavek jednou."
+        },
         "expected_gateway": {
           "name": "Očekávaná identita brány",
           "description": "Volitelné. Použijte gateway_identity ze snímače omezení přetoků a vyžadujte shodu brány."
@@ -3882,6 +3886,10 @@
         "device_id": {
           "name": "Zařízení",
           "description": "Zařízení"
+        },
+        "retry_pending_at": {
+          "name": "Čas požadavku k opakování",
+          "description": "Zkopírujte pending_requested_at ze senzoru limitu přetoků a po 10 minutách zopakujte stejný požadavek jednou."
         },
         "expected_gateway": {
           "name": "Očekávaná identita brány",
