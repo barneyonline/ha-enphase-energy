@@ -1,5 +1,5 @@
 {
-  "checked_at": "2026-12-17T00:44:01.626419Z",
+  "checked_at": "2026-12-17T02:12:35.130690Z",
   "checks": [
     {
       "affects": true,
@@ -39,23 +39,9 @@
     {
       "affects": true,
       "affects_broad_outage": true,
-      "category": "evse_scheduler",
-      "endpoints": [
-        "scheduler_charge_mode",
-        "scheduler_green_settings",
-        "scheduler_schedules"
-      ],
-      "group": "degraded",
-      "name": "evse_scheduler",
-      "ok": true
-    },
-    {
-      "affects": true,
-      "affects_broad_outage": true,
       "category": "session_history",
       "endpoints": [
-        "session_history_criteria",
-        "session_history"
+        "session_history_criteria"
       ],
       "group": "degraded",
       "name": "session_history",
@@ -117,8 +103,7 @@
         "battery_profile",
         "battery_settings",
         "battery_storm_guard_alert",
-        "battery_schedules",
-        "battery_schedule_validation"
+        "battery_schedules"
       ],
       "group": "degraded",
       "name": "battery_config",
@@ -182,7 +167,7 @@
       ],
       "group": "degraded",
       "name": "battery_runtime",
-      "ok": false
+      "ok": true
     },
     {
       "affects": false,
@@ -206,9 +191,135 @@
       ],
       "group": "degraded",
       "name": "evse_control",
+      "ok": false
+    },
+    {
+      "affects": false,
+      "affects_broad_outage": false,
+      "category": "arrays",
+      "endpoints": [
+        "panel_ratings",
+        "array_inventory"
+      ],
+      "group": "other",
+      "name": "arrays",
+      "ok": false
+    },
+    {
+      "affects": false,
+      "affects_broad_outage": false,
+      "category": "export_limit",
+      "endpoints": [
+        "export_settings",
+        "export_summary"
+      ],
+      "group": "other",
+      "name": "export_limit",
+      "ok": false
+    },
+    {
+      "affects": false,
+      "affects_broad_outage": false,
+      "category": "activation",
+      "endpoints": [
+        "activation_devices"
+      ],
+      "group": "other",
+      "name": "activation",
+      "ok": false
+    },
+    {
+      "affects": false,
+      "affects_broad_outage": false,
+      "category": "tariff",
+      "endpoints": [
+        "tariff_billing",
+        "tariff_current",
+        "tariff_rates"
+      ],
+      "group": "other",
+      "name": "tariff",
+      "ok": false
+    },
+    {
+      "affects": false,
+      "affects_broad_outage": false,
+      "category": "bootstrap",
+      "endpoints": [
+        "site_bootstrap"
+      ],
+      "group": "other",
+      "name": "bootstrap",
+      "ok": false
+    },
+    {
+      "affects": false,
+      "affects_broad_outage": false,
+      "category": "events",
+      "endpoints": [
+        "dashboard_events"
+      ],
+      "group": "other",
+      "name": "events",
       "ok": true
+    },
+    {
+      "affects": false,
+      "affects_broad_outage": false,
+      "category": "alarms",
+      "endpoints": [
+        "standing_alarms"
+      ],
+      "group": "other",
+      "name": "alarms",
+      "ok": false
+    },
+    {
+      "affects": false,
+      "affects_broad_outage": false,
+      "category": "grid_outage",
+      "endpoints": [
+        "grid_outage"
+      ],
+      "group": "other",
+      "name": "grid_outage",
+      "ok": false
+    },
+    {
+      "affects": false,
+      "affects_broad_outage": false,
+      "category": "topology",
+      "endpoints": [
+        "phase_map"
+      ],
+      "group": "other",
+      "name": "topology",
+      "ok": false
+    },
+    {
+      "affects": false,
+      "affects_broad_outage": false,
+      "category": "weather",
+      "endpoints": [
+        "weather"
+      ],
+      "group": "other",
+      "name": "weather",
+      "ok": false
+    },
+    {
+      "affects": false,
+      "affects_broad_outage": false,
+      "category": "vpp",
+      "endpoints": [
+        "vpp_lookup"
+      ],
+      "group": "other",
+      "name": "vpp",
+      "ok": false
     }
   ],
+  "cooldowns": {},
   "endpoints": [
     {
       "affects_broad_outage": true,
@@ -232,11 +343,11 @@
       "check_mode": "all",
       "error": null,
       "group": "other",
-      "method": "POST",
+      "method": "GET",
       "name": "auth_token",
       "ok": true,
-      "status": 400,
-      "url": "/tokens"
+      "status": 200,
+      "url": "/users/self/token"
     },
     {
       "affects_broad_outage": true,
@@ -250,7 +361,7 @@
       "name": "site_discovery_1",
       "ok": true,
       "status": 200,
-      "url": "/app-api/search_sites.json?searchText=&favourite=false"
+      "url": "/app-api/search_sites.json"
     },
     {
       "affects_broad_outage": true,
@@ -264,7 +375,7 @@
       "name": "charger_summary_v2",
       "ok": true,
       "status": 200,
-      "url": "/service/evse_controller/api/v2/{site_id}/ev_chargers/summary?filter_retired=true"
+      "url": "/service/evse_controller/api/v2/{site_id}/ev_chargers/summary"
     },
     {
       "affects_broad_outage": true,
@@ -286,11 +397,12 @@
       "category": "evse_scheduler",
       "check_group": "evse_scheduler",
       "check_mode": "all",
-      "error": null,
+      "error": "unsupported or missing",
       "group": "degraded",
       "method": "GET",
       "name": "scheduler_charge_mode",
-      "ok": true,
+      "ok": null,
+      "outcome": "unsupported or missing",
       "status": 400,
       "url": "/service/evse_scheduler/api/v1/iqevc/charging-mode/{site_id}/{serial}/preference"
     },
@@ -300,11 +412,12 @@
       "category": "evse_scheduler",
       "check_group": "evse_scheduler",
       "check_mode": "all",
-      "error": null,
+      "error": "unsupported or missing",
       "group": "degraded",
       "method": "GET",
       "name": "scheduler_green_settings",
-      "ok": true,
+      "ok": null,
+      "outcome": "unsupported or missing",
       "status": 400,
       "url": "/service/evse_scheduler/api/v1/iqevc/charging-mode/GREEN_CHARGING/{site_id}/{serial}/settings"
     },
@@ -314,11 +427,12 @@
       "category": "evse_scheduler",
       "check_group": "evse_scheduler",
       "check_mode": "all",
-      "error": null,
+      "error": "unsupported or missing",
       "group": "degraded",
       "method": "GET",
       "name": "scheduler_schedules",
-      "ok": true,
+      "ok": null,
+      "outcome": "unsupported or missing",
       "status": 400,
       "url": "/service/evse_scheduler/api/v1/iqevc/charging-mode/SCHEDULED_CHARGING/{site_id}/{serial}/schedules"
     },
@@ -334,7 +448,7 @@
       "name": "session_history_criteria",
       "ok": true,
       "status": 200,
-      "url": "/service/enho_historical_events_ms/{site_id}/filter_criteria?source=evse&requestId=fd7f25a9-f0f7-4cc1-a753-8ad07980ea1b&username=2999024"
+      "url": "/service/enho_historical_events_ms/{site_id}/filter_criteria"
     },
     {
       "affects_broad_outage": true,
@@ -342,11 +456,12 @@
       "category": "session_history",
       "check_group": "session_history",
       "check_mode": "all",
-      "error": null,
+      "error": "unsupported or missing",
       "group": "degraded",
       "method": "POST",
       "name": "session_history",
-      "ok": true,
+      "ok": null,
+      "outcome": "unsupported or missing",
       "status": 404,
       "url": "/service/enho_historical_events_ms/{site_id}/sessions/{serial}/history"
     },
@@ -404,7 +519,7 @@
       "name": "evse_timeseries_daily_energy",
       "ok": true,
       "status": 200,
-      "url": "/service/timeseries/evse/timeseries/daily_energy?site_id={site_id}&source=evse&requestId=fd7f25a9-f0f7-4cc1-a753-8ad07980ea1b&start_date=2026-12-17&username=2999024"
+      "url": "/service/timeseries/evse/timeseries/daily_energy"
     },
     {
       "affects_broad_outage": true,
@@ -418,7 +533,7 @@
       "name": "evse_timeseries_lifetime_energy",
       "ok": true,
       "status": 200,
-      "url": "/service/timeseries/evse/timeseries/lifetime_energy?site_id={site_id}&source=evse&requestId=fd7f25a9-f0f7-4cc1-a753-8ad07980ea1b&username=2999024"
+      "url": "/service/timeseries/evse/timeseries/lifetime_energy"
     },
     {
       "affects_broad_outage": true,
@@ -446,7 +561,7 @@
       "name": "evse_feature_flags",
       "ok": true,
       "status": 200,
-      "url": "/service/evse_management/api/v1/config/feature-flags?site_id={site_id}"
+      "url": "/service/evse_management/api/v1/config/feature-flags"
     },
     {
       "affects_broad_outage": true,
@@ -460,7 +575,7 @@
       "name": "battery_site_settings",
       "ok": true,
       "status": 200,
-      "url": "/service/batteryConfig/api/v1/siteSettings/{site_id}?userId=2999024"
+      "url": "/service/batteryConfig/api/v1/siteSettings/{site_id}"
     },
     {
       "affects_broad_outage": true,
@@ -474,7 +589,7 @@
       "name": "battery_profile",
       "ok": true,
       "status": 200,
-      "url": "/service/batteryConfig/api/v1/profile/{site_id}?userId=2999024&source=enho&locale=en-AU"
+      "url": "/service/batteryConfig/api/v1/profile/{site_id}"
     },
     {
       "affects_broad_outage": true,
@@ -488,7 +603,7 @@
       "name": "battery_settings",
       "ok": true,
       "status": 200,
-      "url": "/service/batteryConfig/api/v1/batterySettings/{site_id}?userId=2999024&source=enho"
+      "url": "/service/batteryConfig/api/v1/batterySettings/{site_id}"
     },
     {
       "affects_broad_outage": true,
@@ -524,11 +639,12 @@
       "category": "battery_config",
       "check_group": "battery_config",
       "check_mode": "all",
-      "error": null,
+      "error": "unavailable to account",
       "group": "degraded",
       "method": "POST",
       "name": "battery_schedule_validation",
-      "ok": true,
+      "ok": null,
+      "outcome": "unavailable to account",
       "status": 403,
       "url": "/service/batteryConfig/api/v1/battery/sites/{site_id}/schedules/isValid"
     },
@@ -580,11 +696,12 @@
       "category": "system_dashboard",
       "check_group": "system_dashboard_tree",
       "check_mode": "any",
-      "error": null,
+      "error": "invalid response",
       "group": "degraded",
       "method": "GET",
       "name": "devices_tree_legacy",
-      "ok": true,
+      "ok": false,
+      "outcome": "invalid response",
       "status": 200,
       "url": "/pv/systems/{site_id}/system_dashboard/devices-tree"
     },
@@ -600,7 +717,7 @@
       "name": "devices_details_modern",
       "ok": true,
       "status": 200,
-      "url": "/service/system_dashboard/api_internal/dashboard/sites/{site_id}/devices_details?type=inverters"
+      "url": "/service/system_dashboard/api_internal/dashboard/sites/{site_id}/devices_details"
     },
     {
       "affects_broad_outage": true,
@@ -608,13 +725,14 @@
       "category": "system_dashboard",
       "check_group": "system_dashboard_details",
       "check_mode": "any",
-      "error": null,
+      "error": "invalid response",
       "group": "degraded",
       "method": "GET",
       "name": "devices_details_legacy",
-      "ok": true,
+      "ok": false,
+      "outcome": "invalid response",
       "status": 200,
-      "url": "/pv/systems/{site_id}/system_dashboard/devices_details?type=inverters"
+      "url": "/pv/systems/{site_id}/system_dashboard/devices_details"
     },
     {
       "affects_broad_outage": true,
@@ -664,12 +782,12 @@
       "category": "battery_runtime",
       "check_group": "battery_runtime",
       "check_mode": "all",
-      "error": "HTTP 500",
+      "error": null,
       "group": "degraded",
       "method": "GET",
       "name": "dry_contacts",
-      "ok": false,
-      "status": 500,
+      "ok": true,
+      "status": 200,
       "url": "/pv/settings/{site_id}/dry_contacts"
     },
     {
@@ -684,7 +802,7 @@
       "name": "inverters_inventory",
       "ok": true,
       "status": 200,
-      "url": "/app-api/{site_id}/inverters.json?limit=1000&offset=0&search="
+      "url": "/app-api/{site_id}/inverters.json"
     },
     {
       "affects_broad_outage": true,
@@ -712,7 +830,7 @@
       "name": "inverter_production",
       "ok": true,
       "status": 200,
-      "url": "/systems/{site_id}/inverter_data_x/energy.json?start_date=2026-12-16&end_date=2026-12-17"
+      "url": "/systems/{site_id}/inverter_data_x/energy.json"
     },
     {
       "affects_broad_outage": true,
@@ -720,25 +838,297 @@
       "category": "evse_control",
       "check_group": "evse_control",
       "check_mode": "all",
-      "error": null,
+      "error": "HTTP 406",
       "group": "degraded",
       "method": "POST",
       "name": "auth_settings",
-      "ok": true,
-      "status": 404,
+      "ok": false,
+      "status": 406,
       "url": "/service/evse_controller/api/v1/{site_id}/ev_chargers/{serial}/ev_charger_config"
+    },
+    {
+      "affects_broad_outage": false,
+      "affects_status": false,
+      "category": "arrays",
+      "check_group": "arrays",
+      "check_mode": "all",
+      "error": "HTTP 406",
+      "group": "other",
+      "method": "GET",
+      "name": "panel_ratings",
+      "ok": false,
+      "status": 406,
+      "url": "/panel_ratings"
+    },
+    {
+      "affects_broad_outage": false,
+      "affects_status": false,
+      "category": "export_limit",
+      "check_group": "export_limit",
+      "check_mode": "all",
+      "error": null,
+      "group": "other",
+      "method": "POST",
+      "name": "export_settings",
+      "ok": true,
+      "status": 200,
+      "url": "/export_settings"
+    },
+    {
+      "affects_broad_outage": false,
+      "affects_status": false,
+      "category": "export_limit",
+      "check_group": "export_limit",
+      "check_mode": "all",
+      "error": "HTTP 406",
+      "group": "other",
+      "method": "GET",
+      "name": "export_summary",
+      "ok": false,
+      "status": 406,
+      "url": "/export_summary"
+    },
+    {
+      "affects_broad_outage": false,
+      "affects_status": false,
+      "category": "activation",
+      "check_group": "activation",
+      "check_mode": "all",
+      "error": "HTTP 503",
+      "group": "other",
+      "method": "GET",
+      "name": "activation_devices",
+      "ok": false,
+      "status": 503,
+      "url": "/activation_devices"
+    },
+    {
+      "affects_broad_outage": false,
+      "affects_status": false,
+      "category": "tariff",
+      "check_group": "tariff",
+      "check_mode": "all",
+      "error": "HTTP 406",
+      "group": "other",
+      "method": "GET",
+      "name": "tariff_billing",
+      "ok": false,
+      "status": 406,
+      "url": "/tariff_billing"
+    },
+    {
+      "affects_broad_outage": false,
+      "affects_status": false,
+      "category": "tariff",
+      "check_group": "tariff",
+      "check_mode": "all",
+      "error": "HTTP 406",
+      "group": "other",
+      "method": "GET",
+      "name": "tariff_current",
+      "ok": false,
+      "status": 406,
+      "url": "/tariff_current"
+    },
+    {
+      "affects_broad_outage": false,
+      "affects_status": false,
+      "category": "tariff",
+      "check_group": "tariff",
+      "check_mode": "all",
+      "error": "HTTP 406",
+      "group": "other",
+      "method": "GET",
+      "name": "tariff_rates",
+      "ok": false,
+      "status": 406,
+      "url": "/tariff_rates"
+    },
+    {
+      "affects_broad_outage": false,
+      "affects_status": false,
+      "category": "bootstrap",
+      "check_group": "bootstrap",
+      "check_mode": "all",
+      "error": "HTTP 406",
+      "group": "other",
+      "method": "GET",
+      "name": "site_bootstrap",
+      "ok": false,
+      "status": 406,
+      "url": "/site_bootstrap"
+    },
+    {
+      "affects_broad_outage": false,
+      "affects_status": false,
+      "category": "events",
+      "check_group": "events",
+      "check_mode": "all",
+      "error": null,
+      "group": "other",
+      "method": "GET",
+      "name": "dashboard_events",
+      "ok": true,
+      "status": 200,
+      "url": "/dashboard_events"
+    },
+    {
+      "affects_broad_outage": false,
+      "affects_status": false,
+      "category": "alarms",
+      "check_group": "alarms",
+      "check_mode": "all",
+      "error": "HTTP 406",
+      "group": "other",
+      "method": "GET",
+      "name": "standing_alarms",
+      "ok": false,
+      "status": 406,
+      "url": "/standing_alarms"
+    },
+    {
+      "affects_broad_outage": false,
+      "affects_status": false,
+      "category": "grid_outage",
+      "check_group": "grid_outage",
+      "check_mode": "all",
+      "error": "HTTP 406",
+      "group": "other",
+      "method": "GET",
+      "name": "grid_outage",
+      "ok": false,
+      "status": 406,
+      "url": "/grid_outage"
+    },
+    {
+      "affects_broad_outage": false,
+      "affects_status": false,
+      "category": "grid_profiles",
+      "check_group": "grid_profiles",
+      "check_mode": "all",
+      "error": "skipped",
+      "group": "other",
+      "method": "POST",
+      "name": "grid_profiles",
+      "ok": null,
+      "outcome": "skipped",
+      "status": null,
+      "url": "/grid_profiles"
+    },
+    {
+      "affects_broad_outage": false,
+      "affects_status": false,
+      "category": "arrays",
+      "check_group": "arrays",
+      "check_mode": "all",
+      "error": "HTTP 406",
+      "group": "other",
+      "method": "GET",
+      "name": "array_inventory",
+      "ok": false,
+      "status": 406,
+      "url": "/array_inventory"
+    },
+    {
+      "affects_broad_outage": false,
+      "affects_status": false,
+      "category": "topology",
+      "check_group": "topology",
+      "check_mode": "all",
+      "error": "HTTP 406",
+      "group": "other",
+      "method": "GET",
+      "name": "phase_map",
+      "ok": false,
+      "status": 406,
+      "url": "/phase_map"
+    },
+    {
+      "affects_broad_outage": false,
+      "affects_status": false,
+      "category": "live_auth",
+      "check_group": "live_auth",
+      "check_mode": "all",
+      "error": "skipped",
+      "group": "other",
+      "method": "GET",
+      "name": "livestream_authorizer",
+      "ok": null,
+      "outcome": "skipped",
+      "status": null,
+      "url": "/livestream_authorizer"
+    },
+    {
+      "affects_broad_outage": false,
+      "affects_status": false,
+      "category": "weather",
+      "check_group": "weather",
+      "check_mode": "all",
+      "error": "HTTP 406",
+      "group": "other",
+      "method": "GET",
+      "name": "weather",
+      "ok": false,
+      "status": 406,
+      "url": "/weather"
+    },
+    {
+      "affects_broad_outage": false,
+      "affects_status": false,
+      "category": "vpp",
+      "check_group": "vpp",
+      "check_mode": "all",
+      "error": "HTTP 406",
+      "group": "other",
+      "method": "GET",
+      "name": "vpp_lookup",
+      "ok": false,
+      "status": 406,
+      "url": "/vpp_lookup"
+    },
+    {
+      "affects_broad_outage": false,
+      "affects_status": false,
+      "category": "vpp",
+      "check_group": "vpp",
+      "check_mode": "all",
+      "error": "skipped",
+      "group": "other",
+      "method": "GET",
+      "name": "vpp_details",
+      "ok": null,
+      "outcome": "skipped",
+      "status": null,
+      "url": "/vpp_details"
+    },
+    {
+      "affects_broad_outage": false,
+      "affects_status": false,
+      "category": "vpp",
+      "check_group": "vpp",
+      "check_mode": "all",
+      "error": "skipped",
+      "group": "other",
+      "method": "GET",
+      "name": "vpp_events",
+      "ok": null,
+      "outcome": "skipped",
+      "status": null,
+      "url": "/vpp_events"
     }
   ],
-  "status": "Fully Operational",
+  "status": "Degraded",
   "summary": {
-    "checks_failed": 1,
-    "checks_failed_affecting": 0,
+    "checks_failed": 11,
+    "checks_failed_affecting": 1,
     "checks_failed_broad_outage": 1,
-    "checks_failed_non_affecting": 1,
+    "checks_failed_non_affecting": 10,
     "checks_ok": 16,
-    "checks_total": 17,
-    "endpoints_failed": 1,
-    "endpoints_ok": 36,
-    "endpoints_total": 37
+    "checks_total": 27,
+    "endpoints_failed": 16,
+    "endpoints_ok": 31,
+    "endpoints_total": 56,
+    "endpoints_unmeasured": 9,
+    "rate_limited": 0
   }
 }

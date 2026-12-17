@@ -1,13 +1,13 @@
 # Service Status History
 
-- Current status: **Fully Operational**
-- Last updated: `2026-12-17 00:44 UTC`
-- Failed checks in latest run: `1`
-- Latest failed checks: battery_runtime
-- Retained hourly samples: `73`
-- Incident windows in last 30 days: `2`
+- Current status: **Degraded**
+- Last updated: `2026-12-17 02:12 UTC`
+- Failed checks in latest run: `11`
+- Latest failed checks: evse_control, arrays, export_limit, activation, tariff, bootstrap, alarms, grid_outage, topology, weather, vpp
+- Retained samples: `74`
+- Incident windows in last 30 days: `3`
 
-This page is generated from hourly synthetic checks against Enphase cloud endpoints. It may miss incidents that begin and recover between checks.
+This page is generated from synthetic checks scheduled every 30 minutes against Enphase cloud endpoints. It may miss incidents that begin and recover between checks.
 
 ## Incident Timeline
 
@@ -16,12 +16,13 @@ gantt
     title Enphase Service Status Incident Timeline (Last 30 Days)
     dateFormat  YYYY-MM-DDTHH:mm:ss
     axisFormat  %b %d
-    Window start :vert, window-start, 2026-11-17T00:44:01, 0ms
-    Window end :vert, window-end, 2026-12-17T00:44:01, 0ms
+    Window start :vert, window-start, 2026-11-17T02:12:35, 0ms
+    Window end :vert, window-end, 2026-12-17T02:12:35, 0ms
     section Down
     Down 1 (2026-12-16 1839 UTC) :crit, down-1, 2026-12-16T18:39:12, 60m
     section Degraded
     Degraded 1 (2026-12-14 2307 UTC) :active, degraded-1, 2026-12-14T23:07:45, 60m
+    Degraded 2 (2026-12-17 0212 UTC) :active, degraded-2, 2026-12-17T02:12:35, 60m
 ```
 
 ## Incident Summary
@@ -30,6 +31,122 @@ gantt
 | --- | --- | --- | --- | --- |
 | Degraded | 2026-12-14 23:07 UTC | Unknown after last seen 2026-12-14 23:07 UTC | Observed 0m | battery_config, battery_runtime, session_history |
 | Down | 2026-12-16 18:39 UTC | Unknown after last seen 2026-12-16 18:39 UTC | Observed 0m | battery_config, battery_runtime, discovery, evse_control, evse_management, evse_runtime, evse_scheduler, microinverters, session_history, system_dashboard, system_dashboard_details |
+| Degraded | 2026-12-17 02:12 UTC | Ongoing (last seen 2026-12-17 02:12 UTC) | Observed at latest check | activation, alarms, arrays, bootstrap, evse_control, export_limit, grid_outage, tariff, topology, vpp, weather |
+
+## Service availability
+
+Successes divided by measured samples. Skipped, inaccessible, unsupported and throttled probes are excluded. Older samples without service data are omitted.
+
+Service | Availability | Samples | Incidents | Last failure (UTC)
+---|---:|---:|---:|---
+activation | 0.00% | 1 | 1 | 2026-12-17 02:12 UTC
+alarms | 0.00% | 1 | 1 | 2026-12-17 02:12 UTC
+arrays | 0.00% | 1 | 1 | 2026-12-17 02:12 UTC
+auth | 100.00% | 1 | 0 | —
+battery_config | 100.00% | 1 | 0 | —
+battery_runtime | 100.00% | 1 | 0 | —
+bootstrap | 0.00% | 1 | 1 | 2026-12-17 02:12 UTC
+discovery | 100.00% | 1 | 0 | —
+events | 100.00% | 1 | 0 | —
+evse_control | 0.00% | 1 | 1 | 2026-12-17 02:12 UTC
+evse_management | 100.00% | 1 | 0 | —
+evse_runtime | 100.00% | 1 | 0 | —
+evse_timeseries | 100.00% | 1 | 0 | —
+export_limit | 0.00% | 1 | 1 | 2026-12-17 02:12 UTC
+grid_outage | 0.00% | 1 | 1 | 2026-12-17 02:12 UTC
+inventory | 100.00% | 1 | 0 | —
+microinverters | 100.00% | 1 | 0 | —
+session_history | 100.00% | 1 | 0 | —
+site_energy | 100.00% | 1 | 0 | —
+site_live | 100.00% | 1 | 0 | —
+system_dashboard | 100.00% | 1 | 0 | —
+system_dashboard_details | 100.00% | 1 | 0 | —
+system_dashboard_tree | 100.00% | 1 | 0 | —
+tariff | 0.00% | 1 | 1 | 2026-12-17 02:12 UTC
+topology | 0.00% | 1 | 1 | 2026-12-17 02:12 UTC
+vpp | 0.00% | 1 | 1 | 2026-12-17 02:12 UTC
+weather | 0.00% | 1 | 1 | 2026-12-17 02:12 UTC
+
+### Recent service incidents
+
+Up to 30 most recent incidents. A missing recovery time means recovery was not observed.
+
+Service | First failure (UTC) | Last failure (UTC) | Recovery (UTC)
+---|---|---|---
+weather | 2026-12-17 02:12 UTC | 2026-12-17 02:12 UTC | —
+vpp | 2026-12-17 02:12 UTC | 2026-12-17 02:12 UTC | —
+topology | 2026-12-17 02:12 UTC | 2026-12-17 02:12 UTC | —
+tariff | 2026-12-17 02:12 UTC | 2026-12-17 02:12 UTC | —
+grid_outage | 2026-12-17 02:12 UTC | 2026-12-17 02:12 UTC | —
+export_limit | 2026-12-17 02:12 UTC | 2026-12-17 02:12 UTC | —
+evse_control | 2026-12-17 02:12 UTC | 2026-12-17 02:12 UTC | —
+bootstrap | 2026-12-17 02:12 UTC | 2026-12-17 02:12 UTC | —
+arrays | 2026-12-17 02:12 UTC | 2026-12-17 02:12 UTC | —
+alarms | 2026-12-17 02:12 UTC | 2026-12-17 02:12 UTC | —
+activation | 2026-12-17 02:12 UTC | 2026-12-17 02:12 UTC | —
+
+## Latest endpoint coverage
+
+Broad means the service contributes to the three-group outage threshold. Direct checks can change the badge alone.
+
+Service | Probe | Badge impact | Result
+---|---|---|---
+auth | auth_login | Direct | OK (200)
+auth | auth_token | Direct | OK (200)
+discovery | site_discovery_1 | Direct | OK (200)
+discovery | charger_summary_v2 | Direct | OK (200)
+evse_runtime | charger_status | Direct | OK (200)
+evse_scheduler | scheduler_charge_mode | Direct | unsupported or missing (400)
+evse_scheduler | scheduler_green_settings | Direct | unsupported or missing (400)
+evse_scheduler | scheduler_schedules | Direct | unsupported or missing (400)
+session_history | session_history_criteria | Direct | OK (200)
+session_history | session_history | Direct | unsupported or missing (404)
+site_energy | site_energy | Direct | OK (200)
+site_live | site_latest_power | Broad | OK (200)
+site_live | site_show_livestream | Broad | OK (200)
+evse_timeseries | evse_timeseries_daily_energy | Broad | OK (200)
+evse_timeseries | evse_timeseries_lifetime_energy | Broad | OK (200)
+evse_management | evse_fw_details | Broad | OK (200)
+evse_management | evse_feature_flags | Broad | OK (200)
+battery_config | battery_site_settings | Broad | OK (200)
+battery_config | battery_profile | Broad | OK (200)
+battery_config | battery_settings | Broad | OK (200)
+battery_config | battery_storm_guard_alert | Broad | OK (200)
+battery_config | battery_schedules | Broad | OK (200)
+battery_config | battery_schedule_validation | Broad | unavailable to account (403)
+inventory | devices_inventory | Broad | OK (200)
+system_dashboard | system_dashboard_summary | Broad | OK (200)
+system_dashboard_tree | devices_tree_modern | Broad | OK (200)
+system_dashboard_tree | devices_tree_legacy | Broad | invalid response (200)
+system_dashboard_details | devices_details_modern | Broad | OK (200)
+system_dashboard_details | devices_details_legacy | Broad | invalid response (200)
+battery_runtime | grid_control_check | Broad | OK (200)
+battery_runtime | battery_backup_history | Broad | OK (200)
+battery_runtime | battery_status | Broad | OK (200)
+battery_runtime | dry_contacts | Broad | OK (200)
+microinverters | inverters_inventory | Broad | OK (200)
+microinverters | inverter_status | Broad | OK (200)
+microinverters | inverter_production | Broad | OK (200)
+evse_control | auth_settings | Direct | Failed (406)
+arrays | panel_ratings | Informational | Failed (406)
+export_limit | export_settings | Informational | OK (200)
+export_limit | export_summary | Informational | Failed (406)
+activation | activation_devices | Informational | Failed (503)
+tariff | tariff_billing | Informational | Failed (406)
+tariff | tariff_current | Informational | Failed (406)
+tariff | tariff_rates | Informational | Failed (406)
+bootstrap | site_bootstrap | Informational | Failed (406)
+events | dashboard_events | Informational | OK (200)
+alarms | standing_alarms | Informational | Failed (406)
+grid_outage | grid_outage | Informational | Failed (406)
+grid_profiles | grid_profiles | Informational | skipped (—)
+arrays | array_inventory | Informational | Failed (406)
+topology | phase_map | Informational | Failed (406)
+live_auth | livestream_authorizer | Informational | skipped (—)
+weather | weather | Informational | Failed (406)
+vpp | vpp_lookup | Informational | Failed (406)
+vpp | vpp_details | Informational | skipped (—)
+vpp | vpp_events | Informational | skipped (—)
 
 ## Raw Artifacts
 

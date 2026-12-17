@@ -1,6 +1,6 @@
 {
-  "current_status": "Fully Operational",
-  "generated_at": "2026-12-17T00:44:01.626419Z",
+  "current_status": "Degraded",
+  "generated_at": "2026-12-17T02:12:35.130690Z",
   "incidents": [
     {
       "active": false,
@@ -35,6 +35,27 @@
       "last_seen_at": "2026-12-16T18:39:12.629028Z",
       "started_at": "2026-12-16T18:39:12.629028Z",
       "status": "Down"
+    },
+    {
+      "active": true,
+      "duration_minutes": 0,
+      "ended_at": null,
+      "failed_checks": [
+        "activation",
+        "alarms",
+        "arrays",
+        "bootstrap",
+        "evse_control",
+        "export_limit",
+        "grid_outage",
+        "tariff",
+        "topology",
+        "vpp",
+        "weather"
+      ],
+      "last_seen_at": "2026-12-17T02:12:35.130690Z",
+      "started_at": "2026-12-17T02:12:35.130690Z",
+      "status": "Degraded"
     }
   ],
   "retention_days": 30
