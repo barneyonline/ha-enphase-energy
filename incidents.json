@@ -1,6 +1,6 @@
 {
   "current_status": "Degraded",
-  "generated_at": "2026-12-17T02:12:35.130690Z",
+  "generated_at": "2026-12-17T02:14:18.240932Z",
   "incidents": [
     {
       "active": false,
@@ -38,22 +38,25 @@
     },
     {
       "active": true,
-      "duration_minutes": 0,
+      "duration_minutes": 1,
       "ended_at": null,
       "failed_checks": [
         "activation",
         "alarms",
         "arrays",
         "bootstrap",
+        "events",
         "evse_control",
         "export_limit",
         "grid_outage",
+        "microinverters",
+        "session_history",
         "tariff",
         "topology",
         "vpp",
         "weather"
       ],
-      "last_seen_at": "2026-12-17T02:12:35.130690Z",
+      "last_seen_at": "2026-12-17T02:14:18.240932Z",
       "started_at": "2026-12-17T02:12:35.130690Z",
       "status": "Degraded"
     }
