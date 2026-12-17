@@ -3863,7 +3863,7 @@
         },
         "retry_pending_at": {
           "name": "Data e ora della richiesta da ripetere",
-          "description": "Copia pending_requested_at dal sensore del limite di immissione per ripetere la stessa richiesta una sola volta dopo 10 minuti."
+          "description": "Copia il valore più recente di pending_requested_at dal sensore del limite di immissione. Attendi almeno 10 minuti dall’ultimo tentativo prima di ripetere la stessa richiesta."
         },
         "slew_rate": {
           "name": "Velocità di variazione (W/sec)",
@@ -3893,7 +3893,7 @@
         },
         "retry_pending_at": {
           "name": "Data e ora della richiesta da ripetere",
-          "description": "Copia pending_requested_at dal sensore del limite di immissione per ripetere la stessa richiesta una sola volta dopo 10 minuti."
+          "description": "Copia il valore più recente di pending_requested_at dal sensore del limite di immissione. Attendi almeno 10 minuti dall’ultimo tentativo prima di ripetere la stessa richiesta."
         },
         "slew_rate": {
           "name": "Velocità di variazione (W/sec)",

@@ -474,7 +474,8 @@ class ExportLimitRuntime:
         return self.pending is not None and "retry_of" in self.pending
 
     @property
-    def _pending_requested_at(self) -> str | None:
+    def pending_requested_at(self) -> str | None:
+        """Identify the exact request visible when a user selects an option."""
         if self.pending is None:
             return None
         return datetime.fromtimestamp(self.pending["started"], timezone.utc).isoformat()
@@ -496,7 +497,7 @@ class ExportLimitRuntime:
             "request_status": self.request_status,
             "pending": self.pending is not None,
             "retry_used": self._retry_used,
-            "pending_requested_at": self._pending_requested_at,
+            "pending_requested_at": self.pending_requested_at,
             "slew_rate": snapshot.slew if snapshot else None,
             "requested_slew_rate": self.pending.get("slew") if self.pending else None,
             "last_successful_readback": self.last_readback,
@@ -1075,22 +1076,22 @@ class ExportLimitRuntime:
 
     @asynccontextmanager
     async def _serialize_write(
-        self, watts: int | None, *, from_select: bool
+        self, *, from_select: bool, retry_pending_at: str | None
     ) -> AsyncIterator[None]:
         if from_select:
             self._require_enabled()
             self._require_write_admission()
             if (
                 self._applies_in_progress
-                or self.pending is not None
+                or (
+                    self.pending is not None
+                    and (retry_pending_at is None or self._lock.locked())
+                )
                 or self._unsent_cleanup_pending
             ):
                 fail("export_limit_pending")
         self._applies_in_progress += 1
         try:
-            if from_select:
-                self._select_preflight_enabled = watts is not None
-                self._publish(selection_only=True)
             async with self._lock:
                 yield
         finally:
@@ -1111,7 +1112,7 @@ class ExportLimitRuntime:
         if retry_pending_at is not None:
             pending["retry_of"] = retry_pending_at
             try:
-                # Cancellation must not leave an acknowledged retry reusable.
+                # Cancellation must not leave the previous timestamp reusable.
                 await async_finish_storage_operation(self._save_pending(pending))
             except asyncio.CancelledError:
                 self._publish()
@@ -1140,7 +1141,7 @@ class ExportLimitRuntime:
         pending = self.pending
         if (
             pending is None
-            or timestamp != self._pending_requested_at
+            or timestamp != self.pending_requested_at
             or pending["watts"] != watts
             or (slew_rate is not None and slew_rate != pending["slew"])
             or (
@@ -1150,8 +1151,7 @@ class ExportLimitRuntime:
         ):
             fail("export_limit_changed")
         if (
-            self._retry_used
-            or time.time() - pending["started"] < OBSERVATION_SECONDS
+            time.time() - pending["started"] < OBSERVATION_SECONDS
             or time.monotonic() < self._retry_at
         ):
             fail("export_limit_pending")
@@ -1174,7 +1174,9 @@ class ExportLimitRuntime:
             watts = validate_watts(watts)
         if slew_rate is not None:
             slew_rate = validate_slew_rate(slew_rate)
-        async with self._serialize_write(watts, from_select=from_select):
+        async with self._serialize_write(
+            from_select=from_select, retry_pending_at=retry_pending_at
+        ):
             self._require_enabled()
             await self._load()
             self._require_write_admission()
@@ -1182,6 +1184,9 @@ class ExportLimitRuntime:
                 self._require_retry_target(
                     retry_pending_at, watts, slew_rate, expected_gateway
                 )
+            if from_select:
+                self._select_preflight_enabled = watts is not None
+                self._publish(selection_only=True)
             await self._read_or_reject(
                 self._read(
                     require_gateway_identity=(

@@ -3863,7 +3863,7 @@
         },
         "retry_pending_at": {
           "name": "Čas požadavku k opakování",
-          "description": "Zkopírujte pending_requested_at ze senzoru limitu přetoků a po 10 minutách zopakujte stejný požadavek jednou."
+          "description": "Zkopírujte nejnovější hodnotu pending_requested_at ze senzoru limitu přetoků. Stejný požadavek zopakujte nejdříve 10 minut po posledním pokusu."
         },
         "slew_rate": {
           "name": "Rychlost změny (W/sec)",
@@ -3893,7 +3893,7 @@
         },
         "retry_pending_at": {
           "name": "Čas požadavku k opakování",
-          "description": "Zkopírujte pending_requested_at ze senzoru limitu přetoků a po 10 minutách zopakujte stejný požadavek jednou."
+          "description": "Zkopírujte nejnovější hodnotu pending_requested_at ze senzoru limitu přetoků. Stejný požadavek zopakujte nejdříve 10 minut po posledním pokusu."
         },
         "slew_rate": {
           "name": "Rychlost změny (W/sec)",

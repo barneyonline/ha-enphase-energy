@@ -3863,7 +3863,7 @@
         },
         "retry_pending_at": {
           "name": "Fecha y hora de la solicitud que se va a repetir",
-          "description": "Copia pending_requested_at del sensor de límite de exportación para repetir la misma solicitud una vez después de 10 minutos."
+          "description": "Copia el valor más reciente de pending_requested_at del sensor de límite de exportación. Espera al menos 10 minutos desde el último intento antes de repetir la misma solicitud."
         },
         "slew_rate": {
           "name": "Tasa de variación (W/sec)",
@@ -3893,7 +3893,7 @@
         },
         "retry_pending_at": {
           "name": "Fecha y hora de la solicitud que se va a repetir",
-          "description": "Copia pending_requested_at del sensor de límite de exportación para repetir la misma solicitud una vez después de 10 minutos."
+          "description": "Copia el valor más reciente de pending_requested_at del sensor de límite de exportación. Espera al menos 10 minutos desde el último intento antes de repetir la misma solicitud."
         },
         "slew_rate": {
           "name": "Tasa de variación (W/sec)",

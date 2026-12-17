@@ -177,12 +177,21 @@ action and watts. It reads fresh settings and the active gateway. A late match
 confirms the original without another submission. Otherwise the gateway and
 effective slew must match the pending request, and normal form and submission
 checks still apply. The runtime saves `retry_of` with the new pending timestamp
-before sending. This consumes the single retry across reloads and restarts,
-even if the connection fails or Enphase rejects the retry. The first request
-could still apply, so rejection of the retry cannot clear the pending record.
-The original repair and its dismissal survive the retry until confirmation.
-The sensor exposes `retry_used` while that reservation exists. Polls, selections
-and Planner calls without the timestamp never initiate a retry.
+before sending. Each reservation invalidates the previous timestamp and starts
+a new ten-minute wait, including across reloads and restarts. A longer provider
+cooldown takes precedence. A failed or rejected retry keeps the request open
+because an earlier attempt could still apply. The original repair and its
+dismissal survive until confirmation. The sensor's `retry_used` flag indicates
+a retry was reserved. Further retries require the latest timestamp.
+
+The Export Limit dropdown captures the current pending timestamp for a direct
+Home Assistant user selection (a user ID and no parent context). This also applies
+to a direct user call to `select.select_option`. The runtime checks that timestamp
+and the dropdown defaults against the pending request under the entry lock before
+showing the requested option. A busy entry rejects a pending retry. The same
+gateway, cooldown and late-confirmation checks apply as for the admin actions.
+Polls, selections without a direct user context and Planner calls without a
+timestamp never initiate a retry.
 
 The guided Export Limit menu uses one Enable Export Limit action for both zero
 and nonzero limits: 0 W requests no grid export, and a positive value sets the
