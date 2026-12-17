@@ -3863,7 +3863,7 @@
         },
         "retry_pending_at": {
           "name": "Korratava päringu ajatempel",
-          "description": "Kopeeri ekspordipiirangu andurilt pending_requested_at, et korrata sama päringut 10 minuti pärast."
+          "description": "Kopeeri ekspordipiirangu andurilt välja pending_requested_at uusim väärtus. Korda sama päringut kõige varem 10 minutit pärast viimast katset."
         },
         "slew_rate": {
           "name": "Muutumiskiirus (W/sec)",
@@ -3893,7 +3893,7 @@
         },
         "retry_pending_at": {
           "name": "Korratava päringu ajatempel",
-          "description": "Kopeeri ekspordipiirangu andurilt pending_requested_at, et korrata sama päringut 10 minuti pärast."
+          "description": "Kopeeri ekspordipiirangu andurilt välja pending_requested_at uusim väärtus. Korda sama päringut kõige varem 10 minutit pärast viimast katset."
         },
         "slew_rate": {
           "name": "Muutumiskiirus (W/sec)",

@@ -3863,7 +3863,7 @@
         },
         "retry_pending_at": {
           "name": "Kartojamos užklausos laiko žyma",
-          "description": "Nukopijuokite pending_requested_at iš eksporto ribos jutiklio, kad po 10 minučių galėtumėte pakartoti tą pačią užklausą."
+          "description": "Nukopijuokite naujausią eksporto ribos jutiklio atributo pending_requested_at reikšmę. Tą pačią užklausą kartokite praėjus bent 10 minučių nuo paskutinio bandymo."
         },
         "slew_rate": {
           "name": "Kitimo greitis (W/sec)",
@@ -3893,7 +3893,7 @@
         },
         "retry_pending_at": {
           "name": "Kartojamos užklausos laiko žyma",
-          "description": "Nukopijuokite pending_requested_at iš eksporto ribos jutiklio, kad po 10 minučių galėtumėte pakartoti tą pačią užklausą."
+          "description": "Nukopijuokite naujausią eksporto ribos jutiklio atributo pending_requested_at reikšmę. Tą pačią užklausą kartokite praėjus bent 10 minučių nuo paskutinio bandymo."
         },
         "slew_rate": {
           "name": "Kitimo greitis (W/sec)",

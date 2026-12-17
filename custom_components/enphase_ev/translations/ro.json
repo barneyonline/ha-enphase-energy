@@ -3863,7 +3863,7 @@
         },
         "retry_pending_at": {
           "name": "Data și ora cererii de repetat",
-          "description": "Copiați pending_requested_at din senzorul limitei de export pentru a repeta aceeași cerere după 10 minute."
+          "description": "Copiați cea mai recentă valoare a atributului pending_requested_at din senzorul limitei de export. Așteptați cel puțin 10 minute de la ultima încercare înainte de a repeta aceeași cerere."
         },
         "slew_rate": {
           "name": "Rata de variație (W/sec)",
@@ -3893,7 +3893,7 @@
         },
         "retry_pending_at": {
           "name": "Data și ora cererii de repetat",
-          "description": "Copiați pending_requested_at din senzorul limitei de export pentru a repeta aceeași cerere după 10 minute."
+          "description": "Copiați cea mai recentă valoare a atributului pending_requested_at din senzorul limitei de export. Așteptați cel puțin 10 minute de la ultima încercare înainte de a repeta aceeași cerere."
         },
         "slew_rate": {
           "name": "Rata de variație (W/sec)",

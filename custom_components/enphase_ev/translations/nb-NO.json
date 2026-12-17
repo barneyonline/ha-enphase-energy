@@ -3863,7 +3863,7 @@
         },
         "retry_pending_at": {
           "name": "Tidspunkt for forespørselen som skal gjentas",
-          "description": "Kopier pending_requested_at fra sensoren for eksportgrensen for å gjenta samme forespørsel etter 10 minutter."
+          "description": "Kopier den nyeste verdien av pending_requested_at fra sensoren for eksportgrensen. Vent minst 10 minutter etter siste forsøk før du gjentar samme forespørsel."
         },
         "slew_rate": {
           "name": "Endringshastighet (W/sec)",
@@ -3893,7 +3893,7 @@
         },
         "retry_pending_at": {
           "name": "Tidspunkt for forespørselen som skal gjentas",
-          "description": "Kopier pending_requested_at fra sensoren for eksportgrensen for å gjenta samme forespørsel etter 10 minutter."
+          "description": "Kopier den nyeste verdien av pending_requested_at fra sensoren for eksportgrensen. Vent minst 10 minutter etter siste forsøk før du gjentar samme forespørsel."
         },
         "slew_rate": {
           "name": "Endringshastighet (W/sec)",

@@ -3863,7 +3863,7 @@
         },
         "retry_pending_at": {
           "name": "Uudelleen lähetettävän pyynnön aikaleima",
-          "description": "Kopioi vientirajan anturista pending_requested_at, jotta voit lähettää saman pyynnön uudelleen 10 minuutin kuluttua."
+          "description": "Kopioi vientirajan anturin pending_requested_at-kentän uusin arvo. Lähetä sama pyyntö uudelleen aikaisintaan 10 minuutin kuluttua edellisestä yrityksestä."
         },
         "slew_rate": {
           "name": "Muutosnopeus (W/sec)",
@@ -3893,7 +3893,7 @@
         },
         "retry_pending_at": {
           "name": "Uudelleen lähetettävän pyynnön aikaleima",
-          "description": "Kopioi vientirajan anturista pending_requested_at, jotta voit lähettää saman pyynnön uudelleen 10 minuutin kuluttua."
+          "description": "Kopioi vientirajan anturin pending_requested_at-kentän uusin arvo. Lähetä sama pyyntö uudelleen aikaisintaan 10 minuutin kuluttua edellisestä yrityksestä."
         },
         "slew_rate": {
           "name": "Muutosnopeus (W/sec)",

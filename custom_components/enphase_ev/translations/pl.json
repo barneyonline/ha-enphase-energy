@@ -3863,7 +3863,7 @@
         },
         "retry_pending_at": {
           "name": "Znacznik czasu żądania do ponowienia",
-          "description": "Skopiuj pending_requested_at z czujnika limitu eksportu, aby po 10 minutach ponowić to samo żądanie."
+          "description": "Skopiuj najnowszą wartość pending_requested_at z czujnika limitu eksportu. Ponów to samo żądanie najwcześniej 10 minut po ostatniej próbie."
         },
         "slew_rate": {
           "name": "Szybkość zmiany (W/sec)",
@@ -3893,7 +3893,7 @@
         },
         "retry_pending_at": {
           "name": "Znacznik czasu żądania do ponowienia",
-          "description": "Skopiuj pending_requested_at z czujnika limitu eksportu, aby po 10 minutach ponowić to samo żądanie."
+          "description": "Skopiuj najnowszą wartość pending_requested_at z czujnika limitu eksportu. Ponów to samo żądanie najwcześniej 10 minut po ostatniej próbie."
         },
         "slew_rate": {
           "name": "Szybkość zmiany (W/sec)",

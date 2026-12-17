@@ -3863,7 +3863,7 @@
         },
         "retry_pending_at": {
           "name": "Atkārtojamā pieprasījuma laika zīmogs",
-          "description": "Kopējiet pending_requested_at no eksporta ierobežojuma sensora, lai pēc 10 minūtēm atkārtotu to pašu pieprasījumu."
+          "description": "Kopējiet jaunāko pending_requested_at vērtību no eksporta ierobežojuma sensora. Atkārtojiet to pašu pieprasījumu ne agrāk kā 10 minūtes pēc pēdējā mēģinājuma."
         },
         "slew_rate": {
           "name": "Izmaiņu ātrums (W/sec)",
@@ -3893,7 +3893,7 @@
         },
         "retry_pending_at": {
           "name": "Atkārtojamā pieprasījuma laika zīmogs",
-          "description": "Kopējiet pending_requested_at no eksporta ierobežojuma sensora, lai pēc 10 minūtēm atkārtotu to pašu pieprasījumu."
+          "description": "Kopējiet jaunāko pending_requested_at vērtību no eksporta ierobežojuma sensora. Atkārtojiet to pašu pieprasījumu ne agrāk kā 10 minūtes pēc pēdējā mēģinājuma."
         },
         "slew_rate": {
           "name": "Izmaiņu ātrums (W/sec)",
