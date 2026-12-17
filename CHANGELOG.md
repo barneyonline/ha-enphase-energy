@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+### 🐛 Bug fixes
+
+- Retry an unconfirmed **Export Limit** change from the IQ Gateway dropdown by selecting the same option again. The saved settings must match. Both the dropdown and admin actions allow repeated retries with a fresh gateway check and at least ten minutes between attempts. Longer Enphase cooldowns still apply.
+
 ## v5.8.3 - 2026-12-17
 
 ### Service monitoring

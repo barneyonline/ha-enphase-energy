@@ -3863,7 +3863,7 @@
         },
         "retry_pending_at": {
           "name": "Tijdstip van het te herhalen verzoek",
-          "description": "Kopieer pending_requested_at van de sensor voor de terugleverlimiet om hetzelfde verzoek na 10 minuten één keer te herhalen."
+          "description": "Kopieer de meest recente waarde van pending_requested_at van de sensor voor de terugleverlimiet. Wacht na de laatste poging minstens 10 minuten voordat je hetzelfde verzoek herhaalt."
         },
         "slew_rate": {
           "name": "Veranderingssnelheid (W/sec)",
@@ -3893,7 +3893,7 @@
         },
         "retry_pending_at": {
           "name": "Tijdstip van het te herhalen verzoek",
-          "description": "Kopieer pending_requested_at van de sensor voor de terugleverlimiet om hetzelfde verzoek na 10 minuten één keer te herhalen."
+          "description": "Kopieer de meest recente waarde van pending_requested_at van de sensor voor de terugleverlimiet. Wacht na de laatste poging minstens 10 minuten voordat je hetzelfde verzoek herhaalt."
         },
         "slew_rate": {
           "name": "Veranderingssnelheid (W/sec)",

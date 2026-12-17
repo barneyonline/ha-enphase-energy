@@ -3863,7 +3863,7 @@
         },
         "retry_pending_at": {
           "name": "Retry request timestamp",
-          "description": "Copy pending_requested_at from the Export Limit sensor to retry the same request once after 10 minutes."
+          "description": "Copy the latest pending_requested_at from the Export Limit sensor to retry the same request at least 10 minutes after the last attempt."
         },
         "slew_rate": {
           "name": "Slew rate (W/sec)",
@@ -3893,7 +3893,7 @@
         },
         "retry_pending_at": {
           "name": "Retry request timestamp",
-          "description": "Copy pending_requested_at from the Export Limit sensor to retry the same request once after 10 minutes."
+          "description": "Copy the latest pending_requested_at from the Export Limit sensor to retry the same request at least 10 minutes after the last attempt."
         },
         "slew_rate": {
           "name": "Slew rate (W/sec)",
