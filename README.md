@@ -276,8 +276,6 @@ Users migrating from the core Enphase Envoy integration can preserve compatible 
 
 </details>
 
-## Enphase cloud status
-
 Open **Service Status** in Home Assistant to check your site. **Cloud Reachable**
 can stay on while Enphase returns old readings or individual services fail.
 
@@ -301,11 +299,6 @@ If **Enable Degraded Service Repairs** is already on, a sustained outage raises
 a warning after 15 minutes. It clears on recovery. Check **Update Status** for
 unconfirmed changes before retrying a control. Recovery checks never resubmit
 an export limit.
-
-[Service Status History](https://github.com/barneyonline/ha-enphase-energy/wiki/Service-Status-History)
-shows the last 30 days of checks from one monitoring account. A green badge can
-coexist with a failure in an optional service. Check the endpoint table for the
-affected feature and see [how the monitor works](docs/service-status.md).
 
 [![Tests](https://img.shields.io/github/actions/workflow/status/barneyonline/ha-enphase-energy/tests.yml?branch=main&label=tests)](https://github.com/barneyonline/ha-enphase-energy/actions/workflows/tests.yml)
 [![codecov](https://codecov.io/gh/barneyonline/ha-enphase-energy/graph/badge.svg?token=ichJ6LKzFK)](https://codecov.io/gh/barneyonline/ha-enphase-energy)
