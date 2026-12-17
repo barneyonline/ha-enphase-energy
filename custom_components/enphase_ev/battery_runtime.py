@@ -1571,15 +1571,12 @@ class BatteryRuntime:
     def control_refresh_should_run(
         self, family: str, *, force: bool, pending: bool
     ) -> bool:
-        coord = self.coordinator
-        health = getattr(coord, "_endpoint_family_health", {}).get(family)
-        if (
-            not force
-            and getattr(health, "consecutive_failures", 0) > 0
-            and coord._endpoint_family_wait_active(family)
-        ):
-            return False
-        return self.health.endpoint_family_should_run(family, force=force or pending)
+        # Pending readback can skip a success cache, but only an explicit
+        # force or manual refresh can bypass a failure cooldown.
+        skip_cache = pending and not self.coordinator.endpoint_family_has_failures(
+            family
+        )
+        return self.health.endpoint_family_should_run(family, force=force or skip_cache)
 
     def control_readback_fast(self, group: str) -> bool:
         runtime = getattr(self.coordinator, "control_updates", None)

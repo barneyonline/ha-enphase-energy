@@ -258,6 +258,19 @@ charger roster is authoritative after reload. Other families wait for their own
 inventory confirmation. A failed charger cleanup retries on a subsequent
 coordinator publication with renewed ownership and membership checks.
 
+## Endpoint retry persistence
+
+For each endpoint family with a backoff schedule, the entry discovery snapshot
+stores the UTC retry deadline, failure count, support state and HTTP status
+(429 or 5xx) or a transport marker for timeouts and client connection errors.
+Setup converts unexpired deadlines to monotonic waits and keeps the failure
+count so another failure advances the schedule. Manual refresh can bypass
+the endpoint wait for ordinary polling. Grid Profile catalogue and write
+readback requests retain their separate admission rules, including provider
+retry deadlines. A successful read clears the saved retry. Authentication failures,
+permission denials and successful response cache lifetimes are excluded.
+Older Grid Profile retry snapshots remain readable.
+
 ## Coordinator And Refresh Flow
 
 The EV charger's persistent Default Charge Level comes from charger configuration
@@ -1118,7 +1131,7 @@ events response, or immediately from their registry records during a reload. A
 confirmed unenrolled response removes them; ambiguous enrollment keeps registered
 entities unavailable and never selects an eligible program speculatively.
 
-`discovery_snapshot.py` persists stable discovery metadata and the Grid Profile
+`discovery_snapshot.py` persists stable discovery metadata and the endpoint family
 retry records described above. Deadline changes trigger immediate saves. Cleanup
 flushes outstanding retry changes after cancelling background work. The manager
 observes a lightweight discovery revision on refresh completion. Unchanged telemetry does
@@ -1520,7 +1533,9 @@ channel, aggregation reuses its separately computed total and count.
 deadline as UTC, scoped to the config entry. The optional telemetry refresh
 restores it before making requests and rebuilds a process-local monotonic
 deadline. Reloads and restarts therefore cannot reset an active retry window.
-Expired records are ignored; no account credentials or telemetry are stored.
+A manual retry that receives no new 429 clears this separate deadline so a
+restart cannot reinstate it. Expired records are ignored. No account credentials
+or telemetry are stored.
 The existing Microinverter Connectivity Status sensor exposes power telemetry
 status and the next retry timestamp, including before any power entities exist.
 

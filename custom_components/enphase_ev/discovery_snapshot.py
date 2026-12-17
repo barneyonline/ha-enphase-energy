@@ -87,7 +87,7 @@ class DiscoverySnapshotManager:
             f"{DOMAIN}.discovery_snapshot.{entry_id}",
         )
         self._last_persisted_signature: str | None = None
-        self._persisted_grid_retry: object = None
+        self._persisted_endpoint_retry: object = None
         self._revision = 0
         self._persisted_revision = -1
         self._last_observed_key: object | None = None
@@ -114,7 +114,7 @@ class DiscoverySnapshotManager:
     def _mark_persisted(
         self, snapshot: dict[str, object], signature: str | None = None
     ) -> None:
-        self._persisted_grid_retry = snapshot.get("grid_profile_retry")
+        self._persisted_endpoint_retry = snapshot.get("endpoint_retry")
         self._last_persisted_signature = signature or self._snapshot_signature(snapshot)
 
     @staticmethod
@@ -173,7 +173,7 @@ class DiscoverySnapshotManager:
     def _discovery_key(self, *, reuse_inventory: bool = False) -> tuple[object, ...]:
         preferences = preferences_for(self.coordinator)
         return (
-            self.coordinator.grid_profile_retry_snapshot(),
+            self.coordinator.endpoint_retry_snapshot(),
             bool(preferences is not None and preferences.seen),
             tuple(self.coordinator.iter_serials()),
             tuple(getattr(self.coordinator, "_type_device_order", []) or []),
@@ -359,8 +359,8 @@ class DiscoverySnapshotManager:
         preferences = preferences_for(self.coordinator)
         if preferences is not None and preferences.seen:
             snapshot["ev_battery_preferences_seen"] = True
-        if retry := self.coordinator.grid_profile_retry_snapshot():
-            snapshot["grid_profile_retry"] = retry
+        if retry := self.coordinator.endpoint_retry_snapshot():
+            snapshot["endpoint_retry"] = retry
         return snapshot
 
     def apply(self, snapshot: object) -> None:
@@ -375,7 +375,10 @@ class DiscoverySnapshotManager:
             # Restore routing only; state and permissions still require fresh reads.
             preferences.seen = True
 
-        self.coordinator.restore_grid_profile_retry(snapshot.get("grid_profile_retry"))
+        self.coordinator.restore_endpoint_retry(
+            snapshot.get("endpoint_retry", snapshot.get("grid_profile_retry")),
+            legacy_grid_profile="endpoint_retry" not in snapshot,
+        )
         serial_order = snapshot.get("serial_order")
         if isinstance(serial_order, list):
             restored_serials: list[str] = []
@@ -526,9 +529,9 @@ class DiscoverySnapshotManager:
             # A cancelled executor write may still reach disk. Do not skip
             # the final save if a newer snapshot returned to the old state.
             self._last_persisted_signature = None
-            if snapshot.get("grid_profile_retry") != self._persisted_grid_retry:
+            if snapshot.get("endpoint_retry") != self._persisted_endpoint_retry:
                 # Even a return to the previous deadline now needs a final write.
-                self._persisted_grid_retry = _UNKNOWN_PERSISTED_RETRY
+                self._persisted_endpoint_retry = _UNKNOWN_PERSISTED_RETRY
             if self._pending_snapshot is None:
                 self._pending_snapshot = snapshot
                 self._pending_signature = signature
@@ -581,18 +584,18 @@ class DiscoverySnapshotManager:
         self._schedule_pending_save()
 
     @property
-    def grid_retry_save_pending(self) -> bool:
+    def endpoint_retry_save_pending(self) -> bool:
         """Return whether a deadline addition or removal needs immediate storage."""
         return (
             self._pending_snapshot is not None
-            and self._pending_snapshot.get("grid_profile_retry")
-            != self._persisted_grid_retry
+            and self._pending_snapshot.get("endpoint_retry")
+            != self._persisted_endpoint_retry
         )
 
     def _schedule_pending_save(self) -> None:
         if self._save_in_progress:
             return
-        immediate = self.grid_retry_save_pending
+        immediate = self.endpoint_retry_save_pending
         cancel = self.coordinator._discovery_snapshot_save_cancel
         if cancel is not None:
             if not immediate:

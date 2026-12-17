@@ -11,6 +11,7 @@ from custom_components.enphase_ev.const import OPT_MICROINVERTER_POWER_ENABLED
 from custom_components.enphase_ev.inverter_telemetry_cooldown import (
     FAMILY,
     _store,
+    async_clear_inverter_telemetry_cooldown,
     async_restore_inverter_telemetry_cooldown,
     async_save_inverter_telemetry_cooldown,
     inverter_telemetry_status_attributes,
@@ -35,6 +36,7 @@ async def test_saved_cooldown_restores_before_poll_across_new_coordinator(
     state = restored._endpoint_family_state(FAMILY)
     assert state.next_retry_utc == deadline
     assert state.last_status == 429
+    assert state.consecutive_failures == 1
     assert restored._endpoint_family_wait_active(FAMILY)
     assert not restored._endpoint_family_should_run(FAMILY)
     await async_restore_inverter_telemetry_cooldown(restored)
@@ -161,3 +163,12 @@ async def test_concurrent_restoration_waits_for_durable_deadline(coordinator_fac
     await asyncio.gather(first, second)
     store.async_load.assert_awaited_once()
     assert coord._endpoint_family_wait_active(FAMILY)
+
+
+async def test_manual_retry_clear_storage_error(coordinator_factory, caplog):
+    coord = coordinator_factory()
+    coord.__dict__["_inverter_telemetry_cooldown_store"] = SimpleNamespace(
+        async_remove=AsyncMock(side_effect=OSError())
+    )
+    await async_clear_inverter_telemetry_cooldown(coord)
+    assert "Unable to clear microinverter telemetry retry deadline" in caplog.text
