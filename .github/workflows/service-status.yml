@@ -15,7 +15,7 @@ concurrency:
 jobs:
   check:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 15
 
     steps:
       - name: Checkout
@@ -58,6 +58,9 @@ jobs:
           ENPHASE_PASSWORD: ${{ secrets.ENPHASE_PASSWORD }}
           ENPHASE_SITE_ID: ${{ secrets.ENPHASE_SITE_ID }}
           ENPHASE_SERIAL: ${{ secrets.ENPHASE_SERIAL }}
+          ENPHASE_GRID_COUNTRY: ${{ secrets.ENPHASE_GRID_COUNTRY }}
+          ENPHASE_GRID_STATE: ${{ secrets.ENPHASE_GRID_STATE }}
+          ENPHASE_GATEWAY_SERIAL: ${{ secrets.ENPHASE_GATEWAY_SERIAL }}
           ENPHASE_LOCALE: ${{ secrets.ENPHASE_LOCALE }}
         run: |
           set -euo pipefail

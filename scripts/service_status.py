@@ -2,13 +2,15 @@
 from __future__ import annotations
 
 import argparse
+import re
+from email.utils import parsedate_to_datetime
 import base64
 import json
 from pathlib import Path
 import os
 import sys
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from typing import Any
 import http.client
@@ -59,6 +61,8 @@ class EndpointSpec:
     affects_broad_outage: bool | None = None
     check_group: str | None = None
     check_mode: str = "all"  # "all" or "any"
+    optional: bool = False
+    enabled: bool = True
     ok_statuses: tuple[int, ...] = (200,)
 
 
@@ -507,6 +511,15 @@ def _endpoint_result(
 def _evaluate_status(results: list[dict[str, Any]]) -> tuple[str, dict[str, Any]]:
     groups: dict[str, dict[str, Any]] = {}
     for item in results:
+        if item.get("outcome") in {
+            "skipped",
+            "cooldown",
+            "rate limited",
+            "unenrolled",
+            "unsupported or missing",
+            "unavailable to account",
+        }:
+            continue
         key = item.get("check_group") or item.get("category") or item["name"]
         entry = groups.get(key)
         if not entry:
@@ -578,8 +591,8 @@ def _evaluate_status(results: list[dict[str, Any]]) -> tuple[str, dict[str, Any]
         "checks_ok": sum(1 for c in checks if c["ok"]),
         "checks_failed": sum(1 for c in checks if not c["ok"]),
         "endpoints_total": len(results),
-        "endpoints_ok": sum(1 for r in results if r["ok"]),
-        "endpoints_failed": sum(1 for r in results if not r["ok"]),
+        "endpoints_ok": sum(1 for r in results if r["ok"] is True),
+        "endpoints_failed": sum(1 for r in results if r["ok"] is False),
         "checks_failed_affecting": len(failed_affecting),
         "checks_failed_non_affecting": len(failed_checks) - len(failed_affecting),
         "checks_failed_broad_outage": len(failed_broad_outage_checks),
@@ -607,7 +620,7 @@ def _summary_from_checks_and_results(
         "checks_failed": sum(1 for check in checks if not check.get("ok")),
         "endpoints_total": len(results),
         "endpoints_ok": sum(1 for result in results if result.get("ok")),
-        "endpoints_failed": sum(1 for result in results if not result.get("ok")),
+        "endpoints_failed": sum(1 for result in results if result.get("ok") is False),
     }
 
 
@@ -654,6 +667,11 @@ def _history_sample_from_payload(payload: dict[str, Any]) -> dict[str, Any]:
         "status": str(payload.get("status") or "Down"),
         "checks_failed": checks_failed,
         "failed_check_names": failed_check_names,
+        "services": {
+            c["name"]: c["ok"]
+            for c in payload.get("checks", [])
+            if isinstance(c, dict) and c.get("name") and isinstance(c.get("ok"), bool)
+        },
     }
 
 
@@ -678,6 +696,19 @@ def _normalize_history_sample(sample: Any) -> dict[str, Any] | None:
         "status": status,
         "checks_failed": checks_failed,
         "failed_check_names": normalized_names,
+        **(
+            {
+                "services": {
+                    k: v
+                    for k, v in sample["services"].items()
+                    if isinstance(k, str)
+                    and re.fullmatch("[a-z0-9_]+", k)
+                    and isinstance(v, bool)
+                }
+            }
+            if isinstance(sample.get("services"), dict)
+            else {}
+        ),
     }
 
 
@@ -969,10 +1000,10 @@ def _render_wiki_page(
         f"- Last updated: `{_format_utc(checked_at)}`",
         f"- Failed checks in latest run: `{checks_failed}`",
         f"- Latest failed checks: {failed_names}",
-        f"- Retained hourly samples: `{len(history_samples)}`",
+        f"- Retained samples: `{len(history_samples)}`",
         f"- Incident windows in last 30 days: `{len(incidents)}`",
         "",
-        "This page is generated from hourly synthetic checks against Enphase cloud"
+        "This page is generated from synthetic checks scheduled every 30 minutes against Enphase cloud"
         " endpoints. It may miss incidents that begin and recover between checks.",
         "",
         "## Incident Timeline",
@@ -982,6 +1013,8 @@ def _render_wiki_page(
         "## Incident Summary",
         "",
         _render_incident_table(incidents),
+        "",
+        _service_report(history_samples, payload),
         "",
         "## Raw Artifacts",
         "",
@@ -1036,6 +1069,7 @@ def _write_outputs(
         "generated_at": str(payload.get("checked_at") or _iso_utc_now()),
         "retention_days": retention_days,
         "samples": history_samples,
+        "cooldowns": payload.get("cooldowns", {}),
     }
     incidents_payload = {
         "current_status": status,
@@ -1085,6 +1119,304 @@ def _finalize_outputs(
     return 0
 
 
+def _extra_specs(site, locale, headers, history_headers):
+    app = f"/app-api/{site}"
+    tariff = f"/service/tariff/tariff-ms/systems/{site}"
+    dashboard = "/service/system_dashboard/api_internal"
+    country = os.getenv("ENPHASE_GRID_COUNTRY")
+    state = os.getenv("ENPHASE_GRID_STATE")
+    gateway = os.getenv("ENPHASE_GATEWAY_SERIAL")
+
+    tariff_headers = dict(headers)
+    tariff_headers.pop("Authorization", None)
+    tariff_headers["Requestid"] = history_headers["requestid"]
+    if "username" in history_headers:
+        tariff_headers["Username"] = history_headers["username"]
+
+    def probe(name, group, path, *, body=None, auth=headers, enabled=True):
+        return EndpointSpec(
+            name,
+            "GET" if body is None else "POST",
+            BASE_URL + path,
+            "other",
+            group,
+            headers=tariff_headers if group == "tariff" else auth,
+            json_body=body,
+            affects_status=False,
+            affects_broad_outage=False,
+            optional=True,
+            enabled=enabled,
+        )
+
+    return [
+        probe(
+            "export_settings",
+            "export_limit",
+            f"/service/site-device/api/v1/{site}/site-device-settings",
+            body={},
+        ),
+        probe("export_summary", "export_limit", app + "/get_pel_details", auth={}),
+        probe(
+            "activation_devices",
+            "activation",
+            f"/service/activation_backend/api/gateway/v4/systems/{site}/devices/list",
+        ),
+        probe("tariff_billing", "tariff", tariff + "/billing-details"),
+        probe("tariff_current", "tariff", tariff + "/tariff?include-site-details=true"),
+        probe(
+            "tariff_rates",
+            "tariff",
+            tariff
+            + f"/tariffs?rateType=BUYBACK&date={datetime.now(timezone.utc).date()}&includeUtility=",
+        ),
+        probe(
+            "site_bootstrap",
+            "bootstrap",
+            app + "/data.json?app=1&device_status=non_retired&is_mobile=0",
+        ),
+        probe(
+            "dashboard_events",
+            "events",
+            dashboard
+            + f"/cs/sites/{site}/events?range=today&cassandra_toggle=false&filter_columns=serial_number,device_type,event_date,cleared_date,event_type,event_state,details,updated_at,alarm_id&serial_numbers=&type=table&event_state=default&per_page=1&page=1",
+        ),
+        probe(
+            "standing_alarms",
+            "alarms",
+            dashboard
+            + f"/dashboard/sites/{site}/alarms?range=today&filter_columns=id,severity,type,serial_num,description,first_set&type=table&per_page=1&page=1",
+        ),
+        probe(
+            "grid_outage",
+            "grid_outage",
+            app + "/off_grid_due_to_grid_outage",
+            auth=history_headers,
+        ),
+        probe(
+            "grid_profiles",
+            "grid_profiles",
+            f"/service/activation_backend_ms/api/v4/systems/{site}/grid_profiles_filtered",
+            body={"country": country, "state": state, "commonly_used": True},
+            enabled=bool(country and state),
+            auth={**headers, "Origin": BASE_URL},
+        ),
+        probe(
+            "array_inventory",
+            "arrays",
+            f"/service/builder/api/v3/systems/{site}/arrays",
+        ),
+        probe(
+            "panel_ratings",
+            "arrays",
+            f"/systems/{site}/details",
+            auth={"Accept": "text/html"},
+        ),
+        probe(
+            "phase_map",
+            "topology",
+            app + "/phase_map_multiple_envoy",
+            auth=history_headers,
+        ),
+        probe(
+            "livestream_authorizer",
+            "live_auth",
+            _with_query("/pv/aws_sigv4/livestream.json", {"serial_num": gateway}),
+            enabled=bool(gateway),
+        ),
+        probe(
+            "weather",
+            "weather",
+            _with_query(f"/systems/{site}/weather.json", {"locale": locale}),
+        ),
+    ]
+
+
+def _measure_vpp(site, headers, measure):
+    base = "https://gs.enphaseenergy.com"
+    enrollment = "/enrollment-mgr/api/v1/enrollment"
+
+    def probe(name, path, enabled=True):
+        spec = EndpointSpec(
+            name,
+            "GET",
+            base + path,
+            "other",
+            "vpp",
+            headers=headers,
+            affects_status=False,
+            affects_broad_outage=False,
+            optional=True,
+            enabled=enabled,
+        )
+
+        code, body = measure(spec)
+        return (
+            _parse_json(body)
+            if code == 200 and not _outcome(spec, code, body, None)
+            else None
+        )
+
+    lookup = probe("vpp_lookup", f"{enrollment}/enrolled/{site}")
+    identifier = lookup.get("data") if isinstance(lookup, dict) else None
+    details = probe("vpp_details", f"{enrollment}/{identifier}", _object_id(identifier))
+    data = details.get("data") if isinstance(details, dict) else None
+    program = data.get("program_id") if isinstance(data, dict) else None
+    probe(
+        "vpp_events",
+        f"/vpp-mgr/api/v1/events/get?site_id={site}&programId={program}&start_date=&end_date=&sort_by=&ascending=&time=",
+        _object_id(program),
+    )
+
+
+def _object_id(value: object) -> bool:
+    return isinstance(value, str) and bool(re.fullmatch("[a-fA-F0-9]{24}", value))
+
+
+def _outcome(
+    spec: EndpointSpec, status: int | None, body: bytes, error: str | None
+) -> str | None:
+    if status == 429:
+        return "rate limited"
+    if error == "cooldown":
+        return "cooldown"
+    if error == "skipped":
+        return "skipped"
+    if status in (401, 403, 404) and (spec.optional or status in spec.ok_statuses):
+        return "unavailable to account" if status != 404 else "unsupported or missing"
+    if status in (400, 422) and status in spec.ok_statuses:
+        return "unsupported or missing"
+    if status != 200:
+        return None
+    if spec.name == "panel_ratings":
+        if b"pv_module_model_" in body:
+            return None
+        return (
+            "unsupported or missing"
+            if b"<html" in body.lower() and b"password" not in body.lower()
+            else "invalid response"
+        )
+    data = _parse_json(body)
+    if isinstance(data, dict):
+        if (
+            (spec.name != "auth_login" and data.get("success") is False)
+            or data.get("error")
+            or data.get("errors")
+        ):
+            return "invalid response"
+        if spec.name == "vpp_lookup":
+            if "data" in data and data["data"] in ("", None):
+                return "unenrolled"
+            if not _object_id(data.get("data")):
+                return "invalid response"
+        if spec.name == "vpp_details" and not (
+            isinstance(data.get("data"), dict)
+            and _object_id(data["data"].get("program_id"))
+        ):
+            return "invalid response"
+        if spec.optional and not data:
+            return "invalid response"
+        return None
+    if isinstance(data, list) and spec.name not in {
+        "auth_login",
+        "site_bootstrap",
+        "array_inventory",
+        "phase_map",
+        "grid_outage",
+        "vpp_lookup",
+        "vpp_details",
+        "vpp_events",
+    }:
+        return None
+    if isinstance(data, bool) and spec.name in {
+        "site_show_livestream",
+        "battery_schedule_validation",
+    }:
+        return None
+    return "invalid response"
+
+
+def _retry_until(headers: dict[str, str], now: datetime) -> datetime:
+    value = next(
+        (str(v).strip() for k, v in headers.items() if k.lower() == "retry-after"), ""
+    )
+    try:
+        if value.isdecimal():
+            return now + timedelta(seconds=int(value))
+        return parsedate_to_datetime(value).astimezone(timezone.utc)
+    except (TypeError, ValueError, OverflowError):
+        return now + timedelta(minutes=30)
+
+
+def _service_report(samples: list[dict[str, Any]], payload: dict[str, Any]) -> str:
+    rows = [
+        "## Service availability",
+        "",
+        "Successes divided by measured samples. Skipped, inaccessible, unsupported and throttled probes are excluded. Older samples without service data are omitted.",
+        "",
+        "Service | Availability | Samples | Incidents | Last failure (UTC)",
+        "---|---:|---:|---:|---",
+    ]
+    names = sorted({key for s in samples for key in s.get("services", {})})
+    windows = []
+    for name in names:
+        observations = [
+            {
+                "checked_at": s["checked_at"],
+                "status": "Fully Operational" if s["services"][name] else "Degraded",
+            }
+            for s in samples
+            if name in s.get("services", {})
+        ]
+        incidents = _build_incidents(observations)
+        for event in incidents:
+            windows.append(
+                (event["started_at"], name, event["last_seen_at"], event["ended_at"])
+            )
+        passed = sum(o["status"] == "Fully Operational" for o in observations)
+        last = _format_utc(incidents[-1]["last_seen_at"]) if incidents else "—"
+        rows.append(
+            f"{name} | {passed/len(observations):.2%} | {len(observations)} | {len(incidents)} | {last}"
+        )
+    if windows:
+        rows.extend(
+            [
+                "",
+                "### Recent service incidents",
+                "",
+                "Up to 30 most recent incidents. A missing recovery time means recovery was not observed.",
+                "",
+                "Service | First failure (UTC) | Last failure (UTC) | Recovery (UTC)",
+                "---|---|---|---",
+            ]
+        )
+        for start, name, last_seen, end in sorted(windows, reverse=True)[:30]:
+            rows.append(
+                f"{name} | {_format_utc(start)} | {_format_utc(last_seen)} | {_format_utc(end) if end else '—'}"
+            )
+    rows.extend(
+        [
+            "",
+            "## Latest endpoint coverage",
+            "",
+            "Broad means the service contributes to the three-group outage threshold. Direct checks can change the badge alone.",
+            "",
+            "Service | Probe | Badge impact | Result",
+            "---|---|---|---",
+        ]
+    )
+    for ep in payload.get("endpoints", []):
+        impact = (
+            "Direct"
+            if ep["affects_status"]
+            else "Broad" if ep["affects_broad_outage"] else "Informational"
+        )
+        outcome = ep.get("outcome") or ("OK" if ep["ok"] else "Failed")
+        rows.append(
+            f"{ep['check_group']} | {ep['name']} | {impact} | {outcome} ({ep['status'] or '—'})"
+        )
+    return "\n".join(rows)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(
         description="Check Enphase Energy service endpoints."
@@ -1108,6 +1440,22 @@ def main() -> int:
 
     results: list[dict[str, Any]] = []
     started_at = _iso_utc_now()
+    previous = (
+        _read_json_file(Path(args.previous_history_file))
+        if args.previous_history_file
+        else None
+    )
+    saved = previous.get("cooldowns") if isinstance(previous, dict) else None
+    cooldowns = {}
+    if isinstance(saved, dict):
+        for key, value in saved.items():
+            until = _parse_iso_utc(value)
+            if (
+                until
+                and until > datetime.now(timezone.utc)
+                and re.fullmatch("[a-z0-9_]+", key)
+            ):
+                cooldowns[key] = until.isoformat()
 
     def _return_payload(status: str, **extra: Any) -> int:
         reason = extra.get("reason")
@@ -1118,7 +1466,10 @@ def main() -> int:
             checks=extra.pop("checks", None),
             reason=reason if isinstance(reason, str) else None,
         )
+        summary["endpoints_unmeasured"] = sum(r["ok"] is None for r in results)
+        summary["rate_limited"] = sum(r["status"] == 429 for r in results)
         payload = {
+            "cooldowns": cooldowns,
             "status": status,
             "checked_at": started_at,
             "summary": summary,
@@ -1148,28 +1499,54 @@ def main() -> int:
     jar = http.cookiejar.CookieJar()
     opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
 
+    def measure(spec: EndpointSpec) -> tuple[int | None, bytes]:
+        if not spec.enabled:
+            status, body, error = None, b"", "skipped"
+        elif spec.name in cooldowns:
+            status, body, error = None, b"", "cooldown"
+        else:
+            status, headers, body, error = _request(
+                opener,
+                spec.method,
+                spec.url,
+                headers=spec.headers,
+                form=spec.form,
+                json_body=spec.json_body,
+                timeout=args.timeout,
+            )
+            if status == 429:
+                cooldowns[spec.name] = _retry_until(
+                    headers, datetime.now(timezone.utc)
+                ).isoformat()
+        result = _endpoint_result(spec, status, error, site_id=site_id, serial=serial)
+        result["url"] = result["url"].split("?", 1)[0]
+        if spec.optional or spec.category == "hems":
+            result["url"] = "/" + spec.name
+            if error:
+                result["error"] = f"HTTP {status}" if status else "request unavailable"
+        outcome = _outcome(spec, status, body, error)
+        if outcome:
+            result.update(
+                outcome=outcome,
+                ok=False if outcome == "invalid response" else None,
+                error=outcome,
+            )
+        results.append(result)
+        return status, body
+
     login_spec = EndpointSpec(
         name="auth_login",
         method="POST",
         url=LOGIN_URL,
         group="other",
         category="auth",
+        headers={"Accept": "application/json, text/plain, */*"},
         form={"user[email]": email, "user[password]": password},
     )
-    status_code, _headers, body, error = _request(
-        opener,
-        login_spec.method,
-        login_spec.url,
-        headers={"Accept": "application/json, text/plain, */*"},
-        form=login_spec.form,
-        timeout=args.timeout,
-    )
-    results.append(
-        _endpoint_result(login_spec, status_code, error, site_id=site_id, serial=serial)
-    )
+    status_code, body = measure(login_spec)
     payload_json = _parse_json(body) or {}
 
-    if status_code != 200:
+    if status_code != 200 or not results[-1]["ok"]:
         return _return_payload("Down", reason="Login failed")
 
     if isinstance(payload_json, dict) and payload_json.get("requires_mfa"):
@@ -1183,13 +1560,11 @@ def main() -> int:
     if isinstance(payload_json, dict) and payload_json.get("success") is False:
         return _return_payload("Down", reason="Login rejected")
 
-    session_id = None
-    if isinstance(payload_json, dict):
-        session_id = (
-            payload_json.get("session_id")
-            or payload_json.get("sessionId")
-            or payload_json.get("session")
-        )
+    session_id = (
+        payload_json.get("session_id")
+        or payload_json.get("sessionId")
+        or payload_json.get("session")
+    )
 
     cookie_header = "; ".join(
         header
@@ -1210,22 +1585,11 @@ def main() -> int:
             url=f"{ENTREZ_URL}/tokens",
             group="other",
             category="auth",
+            headers={"Accept": "application/json"},
             json_body={"session_id": session_id, "email": email},
             ok_statuses=(200, 400, 404, 422, 429),
         )
-        status_code, _headers, body, error = _request(
-            opener,
-            token_spec.method,
-            token_spec.url,
-            headers={"Accept": "application/json"},
-            json_body=token_spec.json_body,
-            timeout=args.timeout,
-        )
-        results.append(
-            _endpoint_result(
-                token_spec, status_code, error, site_id=site_id, serial=serial
-            )
-        )
+        status_code, body = measure(token_spec)
         token_payload = _parse_json(body)
         if isinstance(token_payload, dict):
             token = (
@@ -1282,12 +1646,7 @@ def main() -> int:
             category="discovery",
             headers=dict(base_headers),
         )
-        status_code, _headers, body, error = _request(
-            opener, spec.method, spec.url, headers=spec.headers, timeout=args.timeout
-        )
-        results.append(
-            _endpoint_result(spec, status_code, error, site_id=site_id, serial=serial)
-        )
+        status_code, body = measure(spec)
         if status_code == 200 and not discovery_sites:
             discovery_sites = _normalize_sites(_parse_json(body))
 
@@ -1314,8 +1673,7 @@ def main() -> int:
         history_headers["e-auth-token"] = history_session_id
     else:
         history_headers.pop("e-auth-token", None)
-    if request_id:
-        history_headers["requestid"] = request_id
+    history_headers["requestid"] = request_id
     if user_id:
         history_headers["username"] = user_id
 
@@ -1330,18 +1688,7 @@ def main() -> int:
         category="discovery",
         headers=dict(base_headers),
     )
-    status_code, _headers, body, error = _request(
-        opener,
-        summary_spec.method,
-        summary_spec.url,
-        headers=summary_spec.headers,
-        timeout=args.timeout,
-    )
-    results.append(
-        _endpoint_result(
-            summary_spec, status_code, error, site_id=site_id, serial=serial
-        )
-    )
+    status_code, body = measure(summary_spec)
     if not serial and status_code == 200:
         chargers = _normalize_chargers(_parse_json(body))
         if chargers:
@@ -1355,18 +1702,7 @@ def main() -> int:
         category="evse_runtime",
         headers=dict(control_headers),
     )
-    status_code, _headers, body, error = _request(
-        opener,
-        status_spec.method,
-        status_spec.url,
-        headers=status_spec.headers,
-        timeout=args.timeout,
-    )
-    results.append(
-        _endpoint_result(
-            status_spec, status_code, error, site_id=site_id, serial=serial
-        )
-    )
+    status_code, body = measure(status_spec)
     if not serial and status_code == 200:
         payload = _parse_json(body)
         chargers = _normalize_chargers(
@@ -1374,15 +1710,6 @@ def main() -> int:
         )
         if chargers:
             serial = chargers[0]
-
-    if not serial:
-        status, details = _evaluate_status(results)
-        return _return_payload(
-            "Down",
-            reason="Serial discovery failed",
-            summary=details["summary"],
-            checks=details["checks"],
-        )
 
     today = datetime.now().strftime("%d-%m-%Y")
     now_utc = datetime.now(timezone.utc)
@@ -1821,6 +2148,7 @@ def main() -> int:
             json_body=[
                 {"key": "rfidSessionAuthentication"},
                 {"key": "sessionAuthentication"},
+                {"key": "DefaultChargeLevel"},
             ],
             ok_statuses=(200, 400, 401, 403, 404, 422),
         ),
@@ -1830,19 +2158,16 @@ def main() -> int:
     hems_devices_body: bytes | None = None
 
     for spec in safe_specs:
-        status_code, _headers, body, error = _request(
-            opener,
-            spec.method,
-            spec.url,
-            headers=spec.headers,
-            json_body=spec.json_body,
-            timeout=args.timeout,
-        )
-        results.append(
-            _endpoint_result(spec, status_code, error, site_id=site_id, serial=serial)
-        )
+        if not serial and (
+            spec.category == "evse_scheduler"
+            or spec.name in {"session_history", "auth_settings"}
+        ):
+            spec = replace(spec, enabled=False)
+        status_code, body = measure(spec)
         if spec.name == "system_dashboard_summary" and status_code in spec.ok_statuses:
-            hems_supported = _extract_summary_hems_flag(_parse_json(body))
+            flag = _extract_summary_hems_flag(_parse_json(body))
+            if flag is not None:
+                hems_supported = flag
         elif spec.name == "devices_inventory" and hems_supported is None:
             inventory_payload = _parse_json(body)
             inventory_text = (
@@ -1873,22 +2198,7 @@ def main() -> int:
             affects_status=False,
             ok_statuses=(200, 401, 403, 404),
         )
-        status_code, _headers, hems_devices_body, error = _request(
-            opener,
-            hems_devices_spec.method,
-            hems_devices_spec.url,
-            headers=hems_devices_spec.headers,
-            timeout=args.timeout,
-        )
-        results.append(
-            _endpoint_result(
-                hems_devices_spec,
-                status_code,
-                error,
-                site_id=site_id,
-                serial=serial,
-            )
-        )
+        status_code, hems_devices_body = measure(hems_devices_spec)
 
         hems_specs: list[EndpointSpec] = [
             EndpointSpec(
@@ -1989,20 +2299,26 @@ def main() -> int:
             )
 
         for spec in hems_specs:
-            status_code, _headers, _body, error = _request(
-                opener,
-                spec.method,
-                spec.url,
-                headers=spec.headers,
-                timeout=args.timeout,
-            )
-            results.append(
-                _endpoint_result(
-                    spec, status_code, error, site_id=site_id, serial=serial
-                )
-            )
+            status_code, body = measure(spec)
+
+    for spec in _extra_specs(site_id, locale, dashboard_headers, history_headers):
+        measure(spec)
+    gs_headers = {"Origin": BASE_URL, "Referer": BASE_URL + "/"}
+    if bearer:
+        gs_headers["Authorization"] = bearer
+    _measure_vpp(site_id, gs_headers, measure)
 
     status, details = _evaluate_status(results)
+    if status == "Fully Operational" and any(
+        r["affects_status"] and r.get("outcome") in {"rate limited", "cooldown"}
+        for r in results
+    ):
+        status = "Degraded"
+    if not serial and status != "Down":
+        status = "Degraded"
+        details["checks"].append(_build_synthetic_failure_check("serial_discovery"))
+        for key in ("checks_total", "checks_failed", "checks_failed_affecting"):
+            details["summary"][key] += 1
     return _return_payload(
         status,
         summary=details["summary"],

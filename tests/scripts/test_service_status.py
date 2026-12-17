@@ -1190,7 +1190,8 @@ def test_main_site_discovery_and_serial_discovery_failures(
             return 200, {}, b'{"data":[]}', None
         if url.endswith("/ev_chargers/status"):
             return 200, {}, b'{"evChargerData":[]}', None
-        raise AssertionError(f"Unexpected request: {method} {url}")
+        assert "//preference" not in url and "/sessions//" not in url
+        return _healthy_probe(url)
 
     monkeypatch.setattr(service_status_module, "_request", fake_request_serial)
 
@@ -1208,7 +1209,15 @@ def test_main_site_discovery_and_serial_discovery_failures(
 
     serial_payload = json.loads((tmp_path / "serial-out" / "history.json").read_text())
     assert result == 0
+    assert serial_payload["samples"][0]["services"]["export_limit"]
+    assert serial_payload["samples"][0]["status"] == "Degraded"
     assert serial_payload["samples"][0]["failed_check_names"] == ["serial_discovery"]
+
+
+def _healthy_probe(url):
+    if url.endswith("/details"):
+        return 200, {}, b'<select id="pv_module_model_1">', None
+    return 200, {}, b'{"data":null}', None
 
 
 def test_main_site_id_preseed_and_status_payload_serial_discovery(
@@ -1244,7 +1253,7 @@ def test_main_site_id_preseed_and_status_payload_serial_discovery(
             return 200, {}, b'{"data":[]}', None
         if url.endswith("/ev_chargers/status"):
             return 200, {}, b'{"evChargerData":[{"serial":"SERIAL"}]}', None
-        return 200, {}, b"{}", None
+        return _healthy_probe(url)
 
     monkeypatch.setattr(service_status_module, "_request", fake_request)
 
@@ -1316,7 +1325,7 @@ def test_main_success_generates_history_and_wiki(
             return 200, {}, b'{"evChargerData":[{"serial":"SERIAL"}]}', None
         if "auth_settings" in url or "ev_charger_config" in url:
             return 500, {}, b"{}", "HTTP 500"
-        return 200, {}, b"{}", None
+        return _healthy_probe(url)
 
     monkeypatch.setattr(service_status_module, "_request", fake_request)
 
@@ -1382,7 +1391,7 @@ def test_main_remote_disconnected_continues_probes_and_generates_reports(
         requested_urls.append(url)
         if url.endswith("/SITE/SERIAL/preference"):
             raise http.client.RemoteDisconnected(error_message)
-        payload = {}
+        payload = {"data": None}
         if url == service_status_module.LOGIN_URL:
             payload = {"session_id": "session-1", "success": True}
         elif url == f"{service_status_module.ENTREZ_URL}/tokens":
@@ -1391,7 +1400,11 @@ def test_main_remote_disconnected_continues_probes_and_generates_reports(
         response.__enter__.return_value = response
         response.getcode.return_value = 200
         response.headers = {}
-        response.read.return_value = json.dumps(payload).encode("utf-8")
+        response.read.return_value = (
+            _healthy_probe(url)[2]
+            if url.endswith("/details")
+            else json.dumps(payload).encode("utf-8")
+        )
         return response
 
     opener = MagicMock()
@@ -1412,10 +1425,15 @@ def test_main_remote_disconnected_continues_probes_and_generates_reports(
     assert failed["ok"] is False
     assert failed["status"] is None
     assert failed["error"] == error_message
-    assert [e["name"] for e in endpoints if not e["ok"]] == ["scheduler_charge_mode"]
-    assert endpoints[-1]["name"] == "auth_settings"
-    assert endpoints[-1]["ok"] is True
-    assert len(requested_urls) == len(set(requested_urls)) == len(endpoints)
+    assert [e["name"] for e in endpoints if e["ok"] is False] == [
+        "scheduler_charge_mode"
+    ]
+    assert any(e["name"] == "auth_settings" and e["ok"] for e in endpoints)
+    assert (
+        len(requested_urls)
+        == len(set(requested_urls))
+        == sum(e.get("outcome") != "skipped" for e in endpoints)
+    )
     assert status_payload["status"] == "Degraded"
     assert status_payload["summary"]["checks_failed"] == 1
     history = json.loads((output_dir / "history.json").read_text())
@@ -1465,7 +1483,7 @@ def test_main_treats_optional_probe_4xx_responses_as_operational(
             return 403, {}, b"{}", "HTTP 403"
         if "ev_charger_config" in url:
             return 404, {}, b"{}", "HTTP 404"
-        return 200, {}, b"{}", None
+        return _healthy_probe(url)
 
     monkeypatch.setattr(service_status_module, "_request", fake_request)
 
@@ -1535,7 +1553,7 @@ def test_main_checks_hems_endpoints_when_inventory_reports_hems(
                 ).encode("utf-8"),
                 None,
             )
-        return 200, {}, b"{}", None
+        return _healthy_probe(url)
 
     monkeypatch.setattr(service_status_module, "_request", fake_request)
 
@@ -1563,3 +1581,168 @@ def test_main_checks_hems_endpoints_when_inventory_reports_hems(
     assert "iq_er_events" in endpoint_names
     assert any("hems_consumption_lifetime" in url for url in seen_urls)
     assert any("energy-consumption" in url for url in seen_urls)
+
+
+def test_extended_monitor(service_status_module, tmp_path, monkeypatch):
+    m = service_status_module
+    for key, value in {
+        "EMAIL": "test",
+        "PASSWORD": "secret",
+        "SITE_ID": "SITE",
+        "SERIAL": "SERIAL",
+        "GRID_COUNTRY": "AU",
+        "GRID_STATE": "VIC",
+        "GATEWAY_SERIAL": "privategateway",
+    }.items():
+        monkeypatch.setenv("ENPHASE_" + key, value)
+    calls = []
+
+    def request(opener, method, url, **kwargs):
+        calls.append(url)
+        if url == m.LOGIN_URL:
+            return 200, {}, b'{"session_id":"secret"}', None
+        if url.endswith("/tokens"):
+            return 200, {}, b'{"token":"secret"}', None
+        if "gs.enphaseenergy" in url:
+            assert kwargs["headers"]["Authorization"] == "secret"
+            assert "Cookie" not in kwargs["headers"]
+            if "/enrolled/" in url:
+                return 200, {}, json.dumps({"data": "a" * 24}).encode(), None
+            if "/enrollment/" in url:
+                return (
+                    200,
+                    {},
+                    json.dumps({"data": {"program_id": "b" * 24}}).encode(),
+                    None,
+                )
+            assert "programId=" + "b" * 24 in url
+        if "site-device-settings" in url:
+            assert method == "POST" and kwargs["json_body"] == {}
+            return 200, {}, b"<html>login</html>", None
+        if "grid_profiles_filtered" in url:
+            assert kwargs["json_body"] == {
+                "country": "AU",
+                "state": "VIC",
+                "commonly_used": True,
+            }
+        if "weather.json" in url:
+            return 429, {"retry-after": "7200"}, b"", "HTTP 429"
+        if "ev_charger_config" in url:
+            assert {"key": "DefaultChargeLevel"} in kwargs["json_body"]
+        return _healthy_probe(url)
+
+    monkeypatch.setattr(m, "_request", request)
+    args = ["monitor", "--output-dir", str(tmp_path)]
+    monkeypatch.setattr(sys, "argv", args)
+    assert m.main() == 0
+    status = json.loads((tmp_path / "status.json").read_text())
+    assert status["status"] == "Fully Operational"
+    assert status["summary"]["rate_limited"] == 1
+    assert status["summary"]["checks_failed_broad_outage"] == 0
+    assert status["summary"]["endpoints_failed"] == 1
+    assert any("privategateway" in url for url in calls)
+    assert any("programId=" in url for url in calls)
+    for file in tmp_path.rglob("*"):
+        if file.is_file():
+            for private in ["privategateway", "a" * 24, "b" * 24, "secret"]:
+                assert private not in file.read_text()
+    wiki = (tmp_path / "wiki" / "Service-Status-History.md").read_text()
+    assert "export_limit | 0.00% | 1 | 1" in wiki
+    assert "weather | weather | Informational | rate limited" in wiki
+    calls.clear()
+    args.extend(["--previous-history-file", str(tmp_path / "history.json")])
+    assert m.main() == 0
+    assert not any("weather.json" in u for u in calls)
+    assert "cooldown" in (tmp_path / "wiki" / "Service-Status-History.md").read_text()
+
+
+def test_monitor_validation(service_status_module):
+    m = service_status_module
+    now = m.datetime(2026, 1, 1, tzinfo=m.timezone.utc)
+    assert m._retry_until({}, now) == now + m.timedelta(minutes=30)
+    assert m._retry_until(
+        {"Retry-After": "Thu, 01 Jan 2026 01:00:00 GMT"}, now
+    ) == now + m.timedelta(hours=1)
+    for name, body, expected in [
+        ("site_bootstrap", b"[]", "invalid response"),
+        ("weather", b"{}", "invalid response"),
+        ("weather", b'{"error":"login"}', "invalid response"),
+        ("panel_ratings", b"<html>", "unsupported or missing"),
+        ("panel_ratings", b"bad", "invalid response"),
+        ("vpp_lookup", b'{"data":"../"}', "invalid response"),
+        ("vpp_details", b'{"data":{}}', "invalid response"),
+        ("site_show_livestream", b"false", None),
+        ("dashboard_events", b"[]", None),
+    ]:
+        spec = m.EndpointSpec(name, "GET", "url", "other", "test", optional=True)
+        assert m._outcome(spec, 200, body, None) == expected
+
+
+def test_sparse_monitor_inputs(service_status_module, tmp_path):
+    m = service_status_module
+    assert m._jwt_user_id(_jwt({"data": {}})) is None
+    assert m._jwt_session_id(_jwt({"data": {}})) is None
+    assert m._cookie_map("=bad") == {}
+    assert not m._normalize_sites([{}])
+    assert not m._normalize_chargers([{}])
+    assert (
+        m._first_device_uid([{"type": "pump", "uid": " "}], type_tokens=("pump",))
+        is None
+    )
+    path = tmp_path / "history.json"
+    path.write_text("[{}]")
+    assert not m._load_history_samples(str(path))
+    samples = m._build_history_samples(
+        [{}],
+        {"checked_at": "2026-12-10T00:00:00Z", "status": "Degraded"},
+        retention_days=1,
+    )
+    samples.append(
+        {"checked_at": "2026-12-10T00:30:00Z", "status": "Fully Operational"}
+    )
+    assert "30m" in m._render_incident_table(m._build_incidents(samples))
+
+
+@pytest.mark.parametrize("offline", [True, False])
+def test_partial_discovery_with_expired_cooldown(
+    service_status_module, tmp_path, monkeypatch, offline
+):
+    m = service_status_module
+    for key, value in {
+        "EMAIL": "test",
+        "PASSWORD": "secret",
+        "SITE_ID": "SITE",
+        "SERIAL": "",
+        "LOCALE": " ",
+    }.items():
+        monkeypatch.setenv("ENPHASE_" + key, value)
+    path = tmp_path / "history.json"
+    path.write_text('{"cooldowns":{"weather":"2020-01-01T00:00:00Z"}}')
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "monitor",
+            "--output-dir",
+            str(tmp_path),
+            "--previous-history-file",
+            str(path),
+        ],
+    )
+
+    def request(opener, method, url, **kwargs):
+        if url == m.LOGIN_URL:
+            return 200, {}, b'{"session_id":"test"}', None
+        if offline and (url.endswith("/tokens") or url == m.SITE_SEARCH_URL):
+            return 503, {}, b"", "HTTP 503"
+        if url.endswith("/SITE/summary"):
+            return 200, {}, b'{"is_hems":true}', None
+        if url.endswith("/ev_chargers/status"):
+            return 429, {}, b"", "HTTP 429"
+        return _healthy_probe(url)
+
+    monkeypatch.setattr(m, "_request", request)
+    assert m.main() == 0
+    status = json.loads((tmp_path / "status.json").read_text())
+    assert "weather" not in status["cooldowns"]
+    assert any(e["name"] == "hems_devices" for e in status["endpoints"])
