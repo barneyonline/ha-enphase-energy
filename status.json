@@ -1,5 +1,5 @@
 {
-  "checked_at": "2026-12-16T18:39:12.629028Z",
+  "checked_at": "2026-12-17T00:44:01.626419Z",
   "checks": [
     {
       "affects": true,
@@ -23,7 +23,7 @@
       ],
       "group": "other",
       "name": "discovery",
-      "ok": false
+      "ok": true
     },
     {
       "affects": true,
@@ -34,7 +34,7 @@
       ],
       "group": "main",
       "name": "evse_runtime",
-      "ok": false
+      "ok": true
     },
     {
       "affects": true,
@@ -47,7 +47,7 @@
       ],
       "group": "degraded",
       "name": "evse_scheduler",
-      "ok": false
+      "ok": true
     },
     {
       "affects": true,
@@ -59,7 +59,7 @@
       ],
       "group": "degraded",
       "name": "session_history",
-      "ok": false
+      "ok": true
     },
     {
       "affects": true,
@@ -106,7 +106,7 @@
       ],
       "group": "degraded",
       "name": "evse_management",
-      "ok": false
+      "ok": true
     },
     {
       "affects": false,
@@ -122,7 +122,7 @@
       ],
       "group": "degraded",
       "name": "battery_config",
-      "ok": false
+      "ok": true
     },
     {
       "affects": false,
@@ -144,7 +144,7 @@
       ],
       "group": "degraded",
       "name": "system_dashboard",
-      "ok": false
+      "ok": true
     },
     {
       "affects": false,
@@ -168,7 +168,7 @@
       ],
       "group": "degraded",
       "name": "system_dashboard_details",
-      "ok": false
+      "ok": true
     },
     {
       "affects": false,
@@ -195,7 +195,7 @@
       ],
       "group": "degraded",
       "name": "microinverters",
-      "ok": false
+      "ok": true
     },
     {
       "affects": true,
@@ -206,7 +206,7 @@
       ],
       "group": "degraded",
       "name": "evse_control",
-      "ok": false
+      "ok": true
     }
   ],
   "endpoints": [
@@ -258,12 +258,12 @@
       "category": "discovery",
       "check_group": "discovery",
       "check_mode": "all",
-      "error": "The read operation timed out",
+      "error": null,
       "group": "other",
       "method": "GET",
       "name": "charger_summary_v2",
-      "ok": false,
-      "status": null,
+      "ok": true,
+      "status": 200,
       "url": "/service/evse_controller/api/v2/{site_id}/ev_chargers/summary?filter_retired=true"
     },
     {
@@ -272,12 +272,12 @@
       "category": "evse_runtime",
       "check_group": "evse_runtime",
       "check_mode": "all",
-      "error": "The read operation timed out",
+      "error": null,
       "group": "main",
       "method": "GET",
       "name": "charger_status",
-      "ok": false,
-      "status": null,
+      "ok": true,
+      "status": 200,
       "url": "/service/evse_controller/{site_id}/ev_chargers/status"
     },
     {
@@ -286,12 +286,12 @@
       "category": "evse_scheduler",
       "check_group": "evse_scheduler",
       "check_mode": "all",
-      "error": "HTTP 503",
+      "error": null,
       "group": "degraded",
       "method": "GET",
       "name": "scheduler_charge_mode",
-      "ok": false,
-      "status": 503,
+      "ok": true,
+      "status": 400,
       "url": "/service/evse_scheduler/api/v1/iqevc/charging-mode/{site_id}/{serial}/preference"
     },
     {
@@ -300,12 +300,12 @@
       "category": "evse_scheduler",
       "check_group": "evse_scheduler",
       "check_mode": "all",
-      "error": "HTTP 503",
+      "error": null,
       "group": "degraded",
       "method": "GET",
       "name": "scheduler_green_settings",
-      "ok": false,
-      "status": 503,
+      "ok": true,
+      "status": 400,
       "url": "/service/evse_scheduler/api/v1/iqevc/charging-mode/GREEN_CHARGING/{site_id}/{serial}/settings"
     },
     {
@@ -314,12 +314,12 @@
       "category": "evse_scheduler",
       "check_group": "evse_scheduler",
       "check_mode": "all",
-      "error": "HTTP 503",
+      "error": null,
       "group": "degraded",
       "method": "GET",
       "name": "scheduler_schedules",
-      "ok": false,
-      "status": 503,
+      "ok": true,
+      "status": 400,
       "url": "/service/evse_scheduler/api/v1/iqevc/charging-mode/SCHEDULED_CHARGING/{site_id}/{serial}/schedules"
     },
     {
@@ -328,13 +328,13 @@
       "category": "session_history",
       "check_group": "session_history",
       "check_mode": "all",
-      "error": "HTTP 500",
+      "error": null,
       "group": "degraded",
       "method": "GET",
       "name": "session_history_criteria",
-      "ok": false,
-      "status": 500,
-      "url": "/service/enho_historical_events_ms/{site_id}/filter_criteria?source=evse&requestId=0f60e4a5-2a39-4a3f-8059-263a3ad1be2b&username=2999024"
+      "ok": true,
+      "status": 200,
+      "url": "/service/enho_historical_events_ms/{site_id}/filter_criteria?source=evse&requestId=fd7f25a9-f0f7-4cc1-a753-8ad07980ea1b&username=2999024"
     },
     {
       "affects_broad_outage": true,
@@ -342,12 +342,12 @@
       "category": "session_history",
       "check_group": "session_history",
       "check_mode": "all",
-      "error": "HTTP 500",
+      "error": null,
       "group": "degraded",
       "method": "POST",
       "name": "session_history",
-      "ok": false,
-      "status": 500,
+      "ok": true,
+      "status": 404,
       "url": "/service/enho_historical_events_ms/{site_id}/sessions/{serial}/history"
     },
     {
@@ -404,7 +404,7 @@
       "name": "evse_timeseries_daily_energy",
       "ok": true,
       "status": 200,
-      "url": "/service/timeseries/evse/timeseries/daily_energy?site_id={site_id}&source=evse&requestId=0f60e4a5-2a39-4a3f-8059-263a3ad1be2b&start_date=2026-12-16&username=2999024"
+      "url": "/service/timeseries/evse/timeseries/daily_energy?site_id={site_id}&source=evse&requestId=fd7f25a9-f0f7-4cc1-a753-8ad07980ea1b&start_date=2026-12-17&username=2999024"
     },
     {
       "affects_broad_outage": true,
@@ -418,7 +418,7 @@
       "name": "evse_timeseries_lifetime_energy",
       "ok": true,
       "status": 200,
-      "url": "/service/timeseries/evse/timeseries/lifetime_energy?site_id={site_id}&source=evse&requestId=0f60e4a5-2a39-4a3f-8059-263a3ad1be2b&username=2999024"
+      "url": "/service/timeseries/evse/timeseries/lifetime_energy?site_id={site_id}&source=evse&requestId=fd7f25a9-f0f7-4cc1-a753-8ad07980ea1b&username=2999024"
     },
     {
       "affects_broad_outage": true,
@@ -426,12 +426,12 @@
       "category": "evse_management",
       "check_group": "evse_management",
       "check_mode": "all",
-      "error": "HTTP 503",
+      "error": null,
       "group": "degraded",
       "method": "GET",
       "name": "evse_fw_details",
-      "ok": false,
-      "status": 503,
+      "ok": true,
+      "status": 200,
       "url": "/service/evse_management/fwDetails/{site_id}"
     },
     {
@@ -440,12 +440,12 @@
       "category": "evse_management",
       "check_group": "evse_management",
       "check_mode": "all",
-      "error": "The read operation timed out",
+      "error": null,
       "group": "degraded",
       "method": "GET",
       "name": "evse_feature_flags",
-      "ok": false,
-      "status": null,
+      "ok": true,
+      "status": 200,
       "url": "/service/evse_management/api/v1/config/feature-flags?site_id={site_id}"
     },
     {
@@ -482,12 +482,12 @@
       "category": "battery_config",
       "check_group": "battery_config",
       "check_mode": "all",
-      "error": "HTTP 500",
+      "error": null,
       "group": "degraded",
       "method": "GET",
       "name": "battery_settings",
-      "ok": false,
-      "status": 500,
+      "ok": true,
+      "status": 200,
       "url": "/service/batteryConfig/api/v1/batterySettings/{site_id}?userId=2999024&source=enho"
     },
     {
@@ -552,12 +552,12 @@
       "category": "system_dashboard",
       "check_group": "system_dashboard",
       "check_mode": "all",
-      "error": "HTTP 406",
+      "error": null,
       "group": "degraded",
       "method": "GET",
       "name": "system_dashboard_summary",
-      "ok": false,
-      "status": 406,
+      "ok": true,
+      "status": 200,
       "url": "/service/system_dashboard/api_internal/cs/sites/{site_id}/summary"
     },
     {
@@ -594,12 +594,12 @@
       "category": "system_dashboard",
       "check_group": "system_dashboard_details",
       "check_mode": "any",
-      "error": "HTTP 406",
+      "error": null,
       "group": "degraded",
       "method": "GET",
       "name": "devices_details_modern",
-      "ok": false,
-      "status": 406,
+      "ok": true,
+      "status": 200,
       "url": "/service/system_dashboard/api_internal/dashboard/sites/{site_id}/devices_details?type=inverters"
     },
     {
@@ -608,12 +608,12 @@
       "category": "system_dashboard",
       "check_group": "system_dashboard_details",
       "check_mode": "any",
-      "error": "HTTP 406",
+      "error": null,
       "group": "degraded",
       "method": "GET",
       "name": "devices_details_legacy",
-      "ok": false,
-      "status": 406,
+      "ok": true,
+      "status": 200,
       "url": "/pv/systems/{site_id}/system_dashboard/devices_details?type=inverters"
     },
     {
@@ -636,12 +636,12 @@
       "category": "battery_runtime",
       "check_group": "battery_runtime",
       "check_mode": "all",
-      "error": "HTTP 406",
+      "error": null,
       "group": "degraded",
       "method": "GET",
       "name": "battery_backup_history",
-      "ok": false,
-      "status": 406,
+      "ok": true,
+      "status": 200,
       "url": "/app-api/{site_id}/battery_backup_history.json"
     },
     {
@@ -650,12 +650,12 @@
       "category": "battery_runtime",
       "check_group": "battery_runtime",
       "check_mode": "all",
-      "error": "HTTP 406",
+      "error": null,
       "group": "degraded",
       "method": "GET",
       "name": "battery_status",
-      "ok": false,
-      "status": 406,
+      "ok": true,
+      "status": 200,
       "url": "/pv/settings/{site_id}/battery_status.json"
     },
     {
@@ -664,12 +664,12 @@
       "category": "battery_runtime",
       "check_group": "battery_runtime",
       "check_mode": "all",
-      "error": "HTTP 406",
+      "error": "HTTP 500",
       "group": "degraded",
       "method": "GET",
       "name": "dry_contacts",
       "ok": false,
-      "status": 406,
+      "status": 500,
       "url": "/pv/settings/{site_id}/dry_contacts"
     },
     {
@@ -692,12 +692,12 @@
       "category": "microinverters",
       "check_group": "microinverters",
       "check_mode": "all",
-      "error": "HTTP 406",
+      "error": null,
       "group": "degraded",
       "method": "GET",
       "name": "inverter_status",
-      "ok": false,
-      "status": 406,
+      "ok": true,
+      "status": 200,
       "url": "/systems/{site_id}/inverter_status_x.json"
     },
     {
@@ -706,13 +706,13 @@
       "category": "microinverters",
       "check_group": "microinverters",
       "check_mode": "all",
-      "error": "HTTP 406",
+      "error": null,
       "group": "degraded",
       "method": "GET",
       "name": "inverter_production",
-      "ok": false,
-      "status": 406,
-      "url": "/systems/{site_id}/inverter_data_x/energy.json?start_date=2026-12-15&end_date=2026-12-16"
+      "ok": true,
+      "status": 200,
+      "url": "/systems/{site_id}/inverter_data_x/energy.json?start_date=2026-12-16&end_date=2026-12-17"
     },
     {
       "affects_broad_outage": true,
@@ -720,25 +720,25 @@
       "category": "evse_control",
       "check_group": "evse_control",
       "check_mode": "all",
-      "error": "HTTP 406",
+      "error": null,
       "group": "degraded",
       "method": "POST",
       "name": "auth_settings",
-      "ok": false,
-      "status": 406,
+      "ok": true,
+      "status": 404,
       "url": "/service/evse_controller/api/v1/{site_id}/ev_chargers/{serial}/ev_charger_config"
     }
   ],
-  "status": "Down",
+  "status": "Fully Operational",
   "summary": {
-    "checks_failed": 11,
-    "checks_failed_affecting": 5,
-    "checks_failed_broad_outage": 11,
-    "checks_failed_non_affecting": 6,
-    "checks_ok": 6,
+    "checks_failed": 1,
+    "checks_failed_affecting": 0,
+    "checks_failed_broad_outage": 1,
+    "checks_failed_non_affecting": 1,
+    "checks_ok": 16,
     "checks_total": 17,
-    "endpoints_failed": 19,
-    "endpoints_ok": 18,
+    "endpoints_failed": 1,
+    "endpoints_ok": 36,
     "endpoints_total": 37
   }
 }
