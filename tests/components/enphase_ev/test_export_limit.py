@@ -1869,7 +1869,9 @@ async def test_export_limit_select(runtime, hass):
         await entity.async_select_option("invalid")
     with patch.object(runtime, "async_apply", new_callable=AsyncMock) as apply:
         await entity.async_select_option("enable_limit")
-        apply.assert_awaited_with(0, confirm=True, slew_rate=None, from_select=True)
+        apply.assert_awaited_with(
+            0, confirm=True, slew_rate=None, from_select=True, retry_pending_at=None
+        )
         hass.config_entries.async_update_entry(
             coord.config_entry,
             options={
@@ -1879,14 +1881,18 @@ async def test_export_limit_select(runtime, hass):
             },
         )
         await entity.async_select_option("enable_limit")
-        apply.assert_awaited_with(2000, confirm=True, slew_rate=80, from_select=True)
+        apply.assert_awaited_with(
+            2000, confirm=True, slew_rate=80, from_select=True, retry_pending_at=None
+        )
         assert entity.extra_state_attributes == {
             "default_limit_watts": 2000,
             "default_slew_rate": 80,
             "slew_rate_source": "saved_override",
         }
         await entity.async_select_option("disable_limit")
-        apply.assert_awaited_with(None, confirm=True, slew_rate=None, from_select=True)
+        apply.assert_awaited_with(
+            None, confirm=True, slew_rate=None, from_select=True, retry_pending_at=None
+        )
 
 
 @pytest.mark.parametrize(
@@ -5533,6 +5539,115 @@ def loaded_enphase_export_entry(runtime):
     object.__setattr__(entry, "state", ConfigEntryState.LOADED)
     yield entry
     object.__setattr__(entry, "state", previous)
+
+
+@pytest.mark.parametrize("watts", [0, 1500, None])
+async def test_export_limit_dropdown_retries_same_request(
+    runtime, hass, select_component, enphase_retry_clock, watts
+):
+    from homeassistant.core import Context
+    from custom_components.enphase_ev.select import ExportLimitSelect
+    from custom_components.enphase_ev.sensor_control_updates import (
+        EnphaseDeviceUpdateStatusSensor,
+    )
+
+    coord = runtime.coordinator
+    coord.async_add_listener = MagicMock(return_value=lambda: None)
+    coord.inventory_view = SimpleNamespace(type_identifier=lambda key: key)
+    coord.control_updates = SimpleNamespace(attributes=dict)
+    coord.grid_profile_runtime = SimpleNamespace(pending_profile_id=None)
+    status = EnphaseDeviceUpdateStatusSensor(coord, "envoy")
+    entry = coord.config_entry
+    hass.config_entries.async_update_entry(
+        entry, options={**entry.options, OPT_EXPORT_LIMIT_DEFAULT_WATTS: watts or 0}
+    )
+    _, fields = _zero_slew_form(runtime, enabled=watts is None)
+    original = await runtime.async_apply(watts, confirm=True)
+    entity = ExportLimitSelect(coord)
+    entity.entity_id = "select.export_limit_retry"
+    select_component._platforms["select"].config_entry = entry
+    await select_component.async_add_entities([entity])
+    user = await hass.auth.async_create_user("Gateway operator")
+    target = "disable_limit" if watts is None else "enable_limit"
+    previous = "enable_limit" if watts is None else "disable_limit"
+
+    async def choose(option=target, *, context=None):
+        await hass.services.async_call(
+            "select",
+            "select_option",
+            {"entity_id": entity.entity_id, "option": option},
+            blocking=True,
+            context=context or Context(user_id=user.id),
+        )
+
+    enphase_retry_clock.now += 599
+    with pytest.raises(ServiceValidationError):
+        await choose()
+    enphase_retry_clock.now += 1
+    await runtime.async_refresh()
+    assert status.native_value == "unconfirmed"
+    async with runtime._lock:
+        with pytest.raises(ServiceValidationError):
+            await asyncio.wait_for(choose(), timeout=2)
+    assert hass.states.get(entity.entity_id).state == previous
+    for context in (Context(), Context(user_id=user.id, parent_id="automation")):
+        with pytest.raises(ServiceValidationError):
+            await choose(context=context)
+    with pytest.raises(ServiceValidationError):
+        await choose(previous)
+    if watts is not None:
+        saved = dict(entry.options)
+        for key, value in (
+            (OPT_EXPORT_LIMIT_DEFAULT_WATTS, 1200),
+            (OPT_EXPORT_LIMIT_SLEW_RATE, 80),
+        ):
+            hass.config_entries.async_update_entry(entry, options={**saved, key: value})
+            with pytest.raises(ServiceValidationError):
+                await choose()
+        hass.config_entries.async_update_entry(entry, options=saved)
+    coord.client.async_set_export_limit.assert_awaited_once()
+
+    coord.client.async_get_export_limit_settings.side_effect = (
+        aiohttp.ClientResponseError(
+            None, (), status=429, headers={"Retry-After": "1200"}
+        )
+    )
+    with pytest.raises(ServiceValidationError):
+        await choose()
+    assert not entity.available
+    coord.client.async_get_export_limit_settings.side_effect = None
+    enphase_retry_clock.now += 1199
+    # A successful manual refresh restores the dropdown, not write permission.
+    await runtime.async_refresh()
+    assert entity.available
+    with pytest.raises(ServiceValidationError):
+        await choose()
+    assert status.native_value == "unconfirmed"
+    enphase_retry_clock.now += 1
+    await choose()
+    assert hass.states.get(entity.entity_id).state == target
+    assert status.native_value == "pending"
+    assert (
+        runtime.attributes()["pending_requested_at"] != original["pending_requested_at"]
+    )
+    assert runtime.attributes()["retry_used"] is True
+    with pytest.raises(ServiceValidationError):
+        await choose()
+    enphase_retry_clock.now += 600
+    await runtime.async_refresh()
+    assert hass.states.get(entity.entity_id).state == previous
+    coord.client.async_get_export_limit_settings.return_value = (
+        _confirmed_export_settings(watts)
+    )
+    await choose()
+    assert status.native_value == "idle"
+    assert runtime.request_status == "confirmed"
+    assert runtime.pending is None
+    assert hass.states.get(entity.entity_id).state == target
+    assert (
+        coord.client.async_set_export_limit.await_args_list
+        == [call(fields, watts, 6980, before_write=ANY)] * 2
+    )
 
 
 @pytest.mark.parametrize("watts", [0, 1500, None])

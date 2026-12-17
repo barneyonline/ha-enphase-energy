@@ -386,7 +386,15 @@ class ExportLimitSelect(CoordinatorEntity, SelectEntity):  # type: ignore[misc]
             fail("export_limit_invalid")
         entry = self._coord.config_entry
         options = entry.options if entry is not None else {}
-        await self._coord.export_limit_runtime.async_apply(
+        runtime = self._coord.export_limit_runtime
+        # Only a direct user selection can opt into retrying a pending write.
+        context = self._context
+        retry_pending_at = (
+            runtime.pending_requested_at
+            if context and context.user_id and context.parent_id is None
+            else None
+        )
+        await runtime.async_apply(
             (
                 options.get(OPT_EXPORT_LIMIT_DEFAULT_WATTS, 0)
                 if option == "enable_limit"
@@ -399,6 +407,7 @@ class ExportLimitSelect(CoordinatorEntity, SelectEntity):  # type: ignore[misc]
                 else None
             ),
             from_select=True,
+            retry_pending_at=retry_pending_at,
         )
 
 

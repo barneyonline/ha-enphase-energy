@@ -182,8 +182,16 @@ a new ten-minute wait, including across reloads and restarts. A longer provider
 cooldown takes precedence. A failed or rejected retry keeps the request open
 because an earlier attempt could still apply. The original repair and its
 dismissal survive until confirmation. The sensor's `retry_used` flag indicates
-a retry was reserved. Further retries require the latest timestamp. Polls, selections
-and Planner calls without the timestamp never initiate a retry.
+a retry was reserved. Further retries require the latest timestamp.
+
+The Export Limit dropdown captures the current pending timestamp for a direct
+Home Assistant user selection (a user ID and no parent context). This also applies
+to a direct user call to `select.select_option`. The runtime checks that timestamp
+and the dropdown defaults against the pending request under the entry lock before
+showing the requested option. A busy entry rejects a pending retry. The same
+gateway, cooldown and late-confirmation checks apply as for the admin actions.
+Polls, selections without a direct user context and Planner calls without a
+timestamp never initiate a retry.
 
 The guided Export Limit menu uses one Enable Export Limit action for both zero
 and nonzero limits: 0 W requests no grid export, and a positive value sets the
