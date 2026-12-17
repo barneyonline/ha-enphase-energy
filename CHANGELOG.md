@@ -4,9 +4,11 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+## v5.8.3 - 2026-12-17
+
 ### Service monitoring
 
-- Show availability, recent incidents and individual probe results for Enphase cloud services. Site checks continue when charger discovery fails, and rate-limited probes honour retry delays.
+- Show availability, recent incidents and individual probe results for Enphase cloud services. Site checks continue when charger discovery fails, and rate-limited probes honour retry delays. (#1085)
 
 ### 🐛 Bug fixes
 
