@@ -59,6 +59,7 @@ CHARGER_SWITCH_UNIQUE_SUFFIXES = (
     "_charging_switch",
     "_storm_guard_evse_charge",
     "_green_battery",
+    "_automatic_phase_switching",
     "_app_authentication",
 )
 CHARGER_BUTTON_UNIQUE_SUFFIXES = (

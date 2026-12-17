@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+### Added
+
+- Supported three-phase IQ EV Chargers now have an Automatic Phase Switching switch. It shows the confirmed setting while Update Status tracks changes.
+
 ### Fixed
 
 - IQ Gateway firmware now shows up to date when Enphase explicitly confirms it and the catalog has no applicable release.

@@ -268,6 +268,9 @@
     "charge_from_grid_toggle_not_applied": {
       "message": "Enphase ei rakendanud võrgust laadimise lülitit."
     },
+    "phase_switching_unavailable": {
+      "message": "Automaatne faaside vahetamine pole saadaval."
+    },
     "power_match_unavailable": {
       "message": "PowerMatchi seade pole saadaval."
     },
@@ -2750,6 +2753,9 @@
       },
       "app_authentication": {
         "name": "Auth rakenduse kaudu"
+      },
+      "automatic_phase_switching": {
+        "name": "Automaatne faaside vahetamine"
       },
       "storm_guard": {
         "name": "Tormivalvur"

@@ -268,6 +268,9 @@
     "charge_from_grid_toggle_not_applied": {
       "message": "Bryteren for lading fra nettet ble ikke brukt av Enphase."
     },
+    "phase_switching_unavailable": {
+      "message": "Automatisk fasebytte er ikke tilgjengelig."
+    },
     "power_match_unavailable": {
       "message": "PowerMatch-innstillingen er ikke tilgjengelig."
     },
@@ -2750,6 +2753,9 @@
       },
       "app_authentication": {
         "name": "Auth via app"
+      },
+      "automatic_phase_switching": {
+        "name": "Automatisk fasebytte"
       },
       "storm_guard": {
         "name": "Stormvakt"

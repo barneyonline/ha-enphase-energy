@@ -268,6 +268,9 @@
     "charge_from_grid_toggle_not_applied": {
       "message": "Az Enphase nem alkalmazta a hálózatról töltés kapcsolóállapotát."
     },
+    "phase_switching_unavailable": {
+      "message": "Az automatikus fázisváltás nem érhető el."
+    },
     "power_match_unavailable": {
       "message": "A PowerMatch beállítás nem érhető el."
     },
@@ -2750,6 +2753,9 @@
       },
       "app_authentication": {
         "name": "Hitelesítés az alkalmazáson keresztül"
+      },
+      "automatic_phase_switching": {
+        "name": "Automatikus fázisváltás"
       },
       "storm_guard": {
         "name": "Viharőr"

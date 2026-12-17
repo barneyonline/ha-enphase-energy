@@ -767,7 +767,6 @@ Observed response (anonymized):
 
 Notes:
 - `sessionAuthentication` controls "Auth via App"; `rfidSessionAuthentication` controls RFID auth.
-- `phase_switch_config` appears to expose the charger's phase-switching mode; observed read values include `"3"`, and earlier captures used `"auto"`.
 - `ConnectorLock` can be requested through the same config read endpoint; the observed value was `null`.
 - `DefaultChargeLevel` was observed as `null` before update, which appears to indicate unset/disabled state. After writing `30`, the service returned `"30"` as a string with `status=2` and `reqValue=null`.
 - Implementation: Home Assistant exposes the Default Charge Level number entity only when this config read returns the `DefaultChargeLevel` key for that charger. Existing charge-level feature flags are treated as advisory because firmware/cloud rollout can differ across otherwise similar chargers.
@@ -778,6 +777,70 @@ Notes:
 - Observed web captures succeeded with session cookies, XSRF cookies, `e-auth-token`, and sometimes an `Authorization: Bearer <token>` overlay. Treat the auth requirements here as UI-path dependent.
 - Implementation: config reads first use normal today JSON headers plus the control `Authorization` overlay. If that returns `Unauthorized` or `403` while bearer auth was present, the client retries the same POST with both `Authorization` and `e-auth-token` explicitly suppressed.
 - Privacy: real captures include site IDs, charger serial numbers, cookies, JWTs, names, and email addresses. Redact all such values when preserving examples.
+
+#### Automatic phase switching
+
+[Oliver's Enlighten web portal captures in discussion #814](https://github.com/barneyonline/ha-enphase-energy/discussions/814#discussioncomment-20478856) show that both operations send a single setting to the same endpoint. Site and charger identifiers are redacted. The values are JSON strings in both directions.
+
+```http
+PUT https://enlighten.enphaseenergy.com/service/evse_controller/api/v1/<site_id>/ev_chargers/<sn>/ev_charger_config
+```
+
+##### Disable automatic phase switching
+
+Request body
+
+```json
+[{"key": "phase_switch_config", "value": "3"}]
+```
+
+Response (HTTP 200 OK)
+
+```json
+{
+  "meta": {"serverTimeStamp": 1797493610680, "rowCount": 1},
+  "data": [
+    {"key": "phase_switch_config", "value": "3", "reqValue": null, "status": 2}
+  ],
+  "error": {}
+}
+```
+
+##### Enable automatic phase switching
+
+Request body
+
+```json
+[{"key": "phase_switch_config", "value": "auto"}]
+```
+
+Response (HTTP 200 OK)
+
+```json
+{
+  "meta": {"serverTimeStamp": 1797493903338, "rowCount": 1},
+  "data": [
+    {"key": "phase_switch_config", "value": "auto", "reqValue": null, "status": 2}
+  ],
+  "error": {}
+}
+```
+
+##### Configuration readback
+
+[Oliver's separate read-only comparison](https://github.com/barneyonline/ha-enphase-energy/discussions/814#discussioncomment-20422990) returned these rows from `charger_config` with the switch off and on respectively. These are separate reads. The original report did not include the HTTP envelopes or measure the delay after each PUT.
+
+```json
+[{"key": "phase_switch_config", "value": "3", "reqValue": null, "status": 1}]
+```
+
+```json
+[{"key": "phase_switch_config", "value": "auto", "reqValue": null, "status": 1}]
+```
+
+The portal took time to apply each change. The integration interprets status 2 as acknowledgement and waits for a fresh, matching status 1 read with no pending request before changing the displayed setting. These meanings are inferred from observations. Enphase has not confirmed the status definitions. **Update Status** tracks progress.
+
+Both `evse_phase_switching` and `phase_config_support` stayed true across the tests. Home Assistant requires both flags and a fresh settled value of `"3"` or `"auto"`. The charger summary must also report `phaseCount: 3`. The active `phaseMode` can change during a session. The charger decides when to switch phases. These captures establish the configuration setting only and provide no evidence for forcing single-phase operation.
 
 ### 2.6 Session History (Filter Criteria)
 ```

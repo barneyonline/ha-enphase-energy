@@ -268,6 +268,9 @@
     "charge_from_grid_toggle_not_applied": {
       "message": "Enphase nepritaikė įkrovimo iš tinklo perjungimo."
     },
+    "phase_switching_unavailable": {
+      "message": "Automatinis fazių perjungimas nepasiekiamas."
+    },
     "power_match_unavailable": {
       "message": "„PowerMatch“ nustatymas nepasiekiamas."
     },
@@ -2750,6 +2753,9 @@
       },
       "app_authentication": {
         "name": "Auth per App"
+      },
+      "automatic_phase_switching": {
+        "name": "Automatinis fazių perjungimas"
       },
       "storm_guard": {
         "name": "Audros sargyba"

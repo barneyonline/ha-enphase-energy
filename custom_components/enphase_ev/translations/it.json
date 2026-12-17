@@ -268,6 +268,9 @@
     "charge_from_grid_toggle_not_applied": {
       "message": "Enphase non ha applicato l'attivazione o disattivazione della ricarica dalla rete."
     },
+    "phase_switching_unavailable": {
+      "message": "La commutazione automatica delle fasi non è disponibile."
+    },
     "power_match_unavailable": {
       "message": "L'impostazione PowerMatch non è disponibile."
     },
@@ -2750,6 +2753,9 @@
       },
       "app_authentication": {
         "name": "Autenticazione tramite app"
+      },
+      "automatic_phase_switching": {
+        "name": "Commutazione automatica delle fasi"
       },
       "storm_guard": {
         "name": "Guardia Tempesta"

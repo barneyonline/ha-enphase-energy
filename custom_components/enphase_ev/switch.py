@@ -304,6 +304,7 @@ async def async_setup_entry(
     known_serials: set[str] = set()
     known_storm_guard: set[str] = set()
     known_green_battery: set[str] = set()
+    known_phase: set[str] = set()
     known_app_auth: set[str] = set()
     known_evse_schedule_days: set[tuple[str, str]] = set()
 
@@ -491,6 +492,12 @@ async def async_setup_entry(
                 if not sn:
                     continue
                 data = data_source.get(sn) or {}
+                if (
+                    sn not in known_phase
+                    and coord.evse_runtime.automatic_phase_switching(sn) is not None
+                ):
+                    entities.append(AutomaticPhaseSwitchingSwitch(coord, sn))
+                    known_phase.add(sn)
                 app_supported = data.get("app_auth_supported")
                 # An unavailable settings endpoint does not withdraw support.
                 if app_supported is not False:
@@ -521,6 +528,7 @@ async def async_setup_entry(
         known_serials.update(serials)
         known_storm_guard.intersection_update(retain_storm_guard)
         known_green_battery.intersection_update(retain_green_battery)
+        known_phase.intersection_update(current_serials)
         known_app_auth.intersection_update(retain_app_auth)
         known_evse_schedule_days.intersection_update(
             {
@@ -537,6 +545,10 @@ async def async_setup_entry(
         )
         active_unique_ids.update(
             f"{DOMAIN}_{sn}_green_battery" for sn in retain_green_battery
+        )
+        # Preserve the registry entry while optional config and flags warm up.
+        active_unique_ids.update(
+            f"{DOMAIN}_{sn}_automatic_phase_switching" for sn in current_serials
         )
         active_unique_ids.update(
             f"{DOMAIN}_{sn}_app_authentication" for sn in retain_app_auth
@@ -1279,6 +1291,50 @@ class GreenBatterySwitch(EnphaseBaseEntity, SwitchEntity):  # type: ignore[misc]
             self._sn, enabled=False
         )
         _write_state_if_available(self)
+
+
+class AutomaticPhaseSwitchingSwitch(EnphaseBaseEntity, SwitchEntity):  # type: ignore[misc]
+    """Allow the charger to select phases automatically."""
+
+    _requires_fresh_charger_status = True
+    _attr_has_entity_name = True
+    _attr_entity_category = EntityCategory.CONFIG
+    _attr_translation_key = "automatic_phase_switching"
+
+    def __init__(self, coord: EnphaseCoordinator, sn: str) -> None:
+        super().__init__(coord, sn)
+        self._attr_unique_id = f"{DOMAIN}_{sn}_automatic_phase_switching"
+
+    @property
+    def available(self) -> bool:
+        runtime = self._coord.evse_runtime
+        return super().available and (
+            runtime.automatic_phase_switching(self._sn) is not None
+            or (
+                runtime.phase_switching_supported(self._sn)
+                and runtime.control_pending("automatic_phase_switching", self._sn)
+            )
+        )
+
+    @property
+    def is_on(self) -> bool | None:
+        return current_control_value(
+            self._coord,
+            "automatic_phase_switching",
+            "enabled",
+            self._coord.evse_runtime.automatic_phase_switching(self._sn),
+            self._sn,
+        )
+
+    async def async_turn_on(self, **kwargs: Any) -> None:
+        await self._coord.evse_runtime.async_set_automatic_phase_switching(
+            self._sn, enabled=True
+        )
+
+    async def async_turn_off(self, **kwargs: Any) -> None:
+        await self._coord.evse_runtime.async_set_automatic_phase_switching(
+            self._sn, enabled=False
+        )
 
 
 class AppAuthenticationSwitch(ChargerAuthEntity, SwitchEntity):  # type: ignore[misc]

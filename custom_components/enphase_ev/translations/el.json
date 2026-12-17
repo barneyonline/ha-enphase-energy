@@ -268,6 +268,9 @@
     "charge_from_grid_toggle_not_applied": {
       "message": "Η εναλλαγή φόρτισης από το δίκτυο δεν εφαρμόστηκε από το Enphase."
     },
+    "phase_switching_unavailable": {
+      "message": "Η αυτόματη εναλλαγή φάσεων δεν είναι διαθέσιμη."
+    },
     "power_match_unavailable": {
       "message": "Η ρύθμιση PowerMatch δεν είναι διαθέσιμη."
     },
@@ -2750,6 +2753,9 @@
       },
       "app_authentication": {
         "name": "Έλεγχος μέσω εφαρμογής"
+      },
+      "automatic_phase_switching": {
+        "name": "Αυτόματη εναλλαγή φάσεων"
       },
       "storm_guard": {
         "name": "Φρουρά καταιγίδων"

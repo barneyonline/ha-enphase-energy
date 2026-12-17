@@ -2210,6 +2210,14 @@ class EnphaseEVClient(MqttStreamSurface):
 
         return await api_evse_surface.set_app_authentication(self, sn, enabled=enabled)
 
+    async def set_automatic_phase_switching(
+        self, sn: str, *, enabled: bool
+    ) -> JsonDict:
+        """Change automatic phase switching on a supported three-phase charger."""
+        return await api_evse_surface.set_automatic_phase_switching(
+            self, sn, enabled=enabled
+        )
+
     async def set_default_charge_level(self, sn: str, amps: int) -> JsonDict:
         "Set the charger's stored default charge level."
 
