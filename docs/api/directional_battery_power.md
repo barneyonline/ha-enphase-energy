@@ -28,7 +28,9 @@ Over five minutes this gives 600 W from solar and 0 W from the grid.
 The same rule applies to discharge. Each corrected pair must match the
 direct change to within 0.000000001 Wh. Neither direct total may fall and
 at least one must advance. The integration checks corrections between
-short reports as well as across the calculation window.
+short reports as well as across the calculation window. A verified short
+transfer updates the dropout protection immediately. On restart, a window
+with a partial correction starts again from a fresh baseline.
 
 Other corrections restart the calculation. During a plausible revision,
 the last measured readings keep their original timestamps and expiry.
@@ -67,7 +69,10 @@ window must have complete, reconciled counters. A changed historical record
 still needs confirmation before a new window begins.
 
 In downloaded diagnostics, `site_energy.meta.directional_power_last_revision`
-records the most recent same-day counter decrease observed since setup.
+records the latest decrease between comparable same-day reports with
+advancing timestamps accepted for power validation since setup. A trusted
+restart checkpoint can supply the previous counters. A repeated timestamp
+with changed counters instead produces `same_clock_revision`.
 `reported_at_utc` identifies the Enphase report and `decreases_wh` lists
 the affected counters and the amount each fell. The `action` is
 `net_reallocation` when the calculation removes a transfer or `reset_window`

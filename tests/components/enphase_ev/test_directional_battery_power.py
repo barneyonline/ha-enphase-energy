@@ -2100,3 +2100,100 @@ def test_falling_direct_total_cannot_be_offset_by_another_pair(replay):
     assert power.interval is None
     assert power.last_revision["decreases_wh"] == {"charge": 1}
     assert power.last_revision["action"] == "reset_window"
+
+
+@pytest.mark.parametrize("correction_at_end", [True, False])
+def test_corrected_pair_requires_exact_full_window(replay, correction_at_end):
+    replay(0)
+    if correction_at_end:
+        replay(150, grid=1020, charge=3021)
+    else:
+        replay(150, grid=999, solar=2011)
+    power = replay(300, grid=1019, solar=2031, charge=3051)
+    assert power.interval is None
+    assert power.last_revision["action"] == "reset_window"
+
+
+def test_restart_before_first_window_reports_decreased_counters(replay):
+    saved = replay(0).recovery_checkpoint(_START)
+    power = replay(300, grid=900, startup=saved, power=DirectionalBatteryPower(300))
+    assert power.interval is None
+    assert power.last_revision == {
+        "reported_at_utc": (_START + timedelta(minutes=5)).isoformat(),
+        "action": "reset_window",
+        "decreases_wh": {"charge": 100, "grid_battery": 100},
+    }
+
+
+def test_partial_reallocation_does_not_restore_unverified_window(replay):
+    replay(0)
+    assert replay(300, grid=1050).display_baseline is not None
+    partial = replay(450, grid=1049, solar=2021)
+    assert partial.display_baseline is None
+    assert partial.interval.reported_at == _START + timedelta(seconds=300)
+    assert replay(600, grid=1049, solar=2051).display_baseline is not None
+
+
+def _resume_power(power, seconds, restart):
+    if not restart:
+        return power, None
+    saved = power.recovery_checkpoint(_START + timedelta(seconds=seconds))
+    return DirectionalBatteryPower(300), saved
+
+
+@pytest.mark.parametrize("restart", [False, True])
+def test_short_transfer_protects_against_false_recovery(replay, restart):
+    replay(0)
+    power = replay(150, grid=999, solar=2026)
+    power, saved = _resume_power(power, 150, restart)
+    replay(300, grid=999, solar=2021, power=power, startup=saved)
+    assert replay(600, grid=999, solar=2026, power=power).interval is None
+    assert (
+        replay(900, grid=999, solar=2031, power=power).interval.watts["solar_battery"]
+        == 60
+    )
+
+
+def test_unmatched_rounding_revision_requires_new_verified_interval(replay):
+    replay(0)
+    assert replay(300, grid=999, charge=3000).interval is None
+    power = replay(600, grid=999, charge=3000)
+    assert power.interval.watts == dict.fromkeys(_FIELDS, 0)
+    assert power.interval.reported_at == _START + timedelta(seconds=600)
+
+
+@pytest.mark.parametrize("restart", [False, True])
+@pytest.mark.parametrize("delay", [0, 150, 300, 600])
+def test_direct_recovery_transfer_is_not_new_energy(replay, restart, delay):
+    replay(0)
+    power = replay(300, charge=2900)
+    if delay:
+        power = replay(300 + delay, charge=2900)
+    power, saved = _resume_power(power, 300 + delay, restart)
+    previous = power.interval
+    replay(
+        600 + delay,
+        grid=999,
+        solar=2101,
+        charge=3000,
+        power=power,
+        startup=saved,
+    )
+    assert power.interval == previous
+    assert (
+        replay(
+            900 + delay, grid=999, solar=2151, charge=3050, power=power
+        ).interval.watts["solar_battery"]
+        == 600
+    )
+
+
+def test_idle_meter_correction_does_not_block_other_direction(replay):
+    replay(0)
+    replay(300, charge=2999)
+    for step in range(1, 8):
+        power = replay(
+            300 + step * 300, charge=2999, home=3000 + step * 51, export=4000 - step
+        )
+        assert power.interval.watts["battery_home"] == 600
+        assert power.average.watts["battery_home"] == 600
