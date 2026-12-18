@@ -8,6 +8,7 @@ from homeassistant.components.sensor import SensorDeviceClass, SensorEntity
 from homeassistant.helpers.entity import EntityCategory
 
 from .const import DOMAIN
+from .ev_battery_preferences import EV_BATTERY_PREFERENCE_CONTROL
 from .coordinator import EnphaseCoordinator
 from .entity import EnphaseBaseEntity
 from .export_limit_runtime import ExportLimitRuntime
@@ -133,7 +134,7 @@ class EnphaseDeviceUpdateStatusSensor(EnphaseSiteSensorEntity):
 
 
 class EnphaseChargerUpdateStatusSensor(EnphaseBaseEntity, SensorEntity):  # type: ignore[misc]
-    """Show one charger's updates, including its shared Storm Guard setting."""
+    """Show one charger's updates, including shared site settings."""
 
     _attr_translation_key = "update_status"
     _attr_entity_category = EntityCategory.DIAGNOSTIC
@@ -155,10 +156,11 @@ class EnphaseChargerUpdateStatusSensor(EnphaseBaseEntity, SensorEntity):  # type
     @property
     def extra_state_attributes(self) -> dict[str, object]:
         updates = self._coord.control_updates.attributes(self._sn)
-        # Enphase exposes this setting site-wide, but its switches are chargers.
-        storm = self._coord.control_updates.attributes().get("storm_evse")
-        if storm is not None:
-            updates["storm_evse"] = storm
+        # Enphase exposes these settings site-wide on charger switches.
+        shared = self._coord.control_updates.attributes()
+        for control in ("storm_evse", EV_BATTERY_PREFERENCE_CONTROL):
+            if control in shared:
+                updates[control] = shared[control]
         return {"updates": updates}
 
     @property

@@ -23,8 +23,9 @@ from .battery_schedule_editor import (
     DAY_ORDER,
     battery_scheduler_enabled,
 )
-from .control_updates import control_request_status, current_control_value
+from .control_updates import control_request_status
 from .const import DOMAIN
+from .ev_battery_preferences import EV_BATTERY_PREFERENCE_CONTROL
 from .entity import (
     battery_write_access_explicitly_denied as _battery_write_access_explicitly_denied,
 )
@@ -70,13 +71,25 @@ def _write_state_if_available(entity: SwitchEntity) -> None:
     entity.async_write_ha_state()
 
 
-def _effective_storm_guard_state(coord: EnphaseCoordinator) -> str | None:
-    """Return the confirmed Storm Guard state while writes settle."""
+def _switch_value(
+    coord: EnphaseCoordinator,
+    control: str,
+    fallback: bool | None,
+    serial: str | None = None,
+) -> bool | None:
+    """Show a pending toggle without changing confirmed telemetry or companion values."""
+    tracker = getattr(coord, "control_updates", None)
+    if tracker is None:
+        return fallback
+    return cast(bool | None, tracker.switch_value(control, serial, fallback))
 
-    enabled = current_control_value(
+
+def _effective_storm_guard_state(coord: EnphaseCoordinator) -> str | None:
+    """Return the displayed Storm Guard setting."""
+
+    enabled = _switch_value(
         coord,
         "storm_guard",
-        "enabled",
         getattr(coord, "storm_guard_state", None) == "enabled",
     )
     return "enabled" if enabled else "disabled"
@@ -770,10 +783,9 @@ class SavingsUseBatteryAfterPeakSwitch(CoordinatorEntity, SwitchEntity):  # type
     @property
     def is_on(self) -> bool:
         return bool(
-            current_control_value(
+            _switch_value(
                 self._coord,
                 "savings_use_battery_after_peak",
-                "enabled",
                 self._coord.savings_use_battery_after_peak,
             )
         )
@@ -820,10 +832,9 @@ class ChargeFromGridSwitch(CoordinatorEntity, SwitchEntity):  # type: ignore[mis
         if managed is not None:
             return managed
         return bool(
-            current_control_value(
+            _switch_value(
                 self._coord,
                 "charge_from_grid",
-                "enabled",
                 self._coord.battery_charge_from_grid_enabled,
             )
         )
@@ -874,10 +885,9 @@ class PowerMatchSwitch(CoordinatorEntity, SwitchEntity):  # type: ignore[misc]
     @property
     def is_on(self) -> bool:
         return (
-            current_control_value(
+            _switch_value(
                 self._coord,
                 "power_match",
-                "enabled",
                 self._coord.battery_power_match_enabled,
             )
             is True
@@ -937,10 +947,9 @@ class ChargeFromGridScheduleSwitch(CoordinatorEntity, SwitchEntity):  # type: ig
         if managed is not None:
             return managed
         return bool(
-            current_control_value(
+            _switch_value(
                 self._coord,
                 "cfg_schedule",
-                "enabled",
                 self._coord.battery_charge_from_grid_schedule_enabled,
             )
         )
@@ -1025,10 +1034,9 @@ class _BaseBatteryScheduleSwitch(CoordinatorEntity, SwitchEntity):  # type: igno
         if managed is not None:
             return managed
         return bool(
-            current_control_value(
+            _switch_value(
                 self._coord,
                 f"{self._schedule_family}_schedule",
-                "enabled",
                 getattr(self._coord, self._enabled_attr, None),
             )
         )
@@ -1192,9 +1200,7 @@ class ChargingSwitch(EnphaseBaseEntity, RestoreEntity, SwitchEntity):  # type: i
         actual = getattr(self._coord, "_last_actual_charging", {}).get(
             self._sn, self.data.get("charging")
         )
-        return bool(
-            current_control_value(self._coord, "charging", "enabled", actual, self._sn)
-        )
+        return bool(_switch_value(self._coord, "charging", actual, self._sn))
 
     async def async_turn_on(self, **kwargs: Any) -> None:
         try:
@@ -1259,16 +1265,20 @@ class GreenBatterySwitch(EnphaseBaseEntity, SwitchEntity):  # type: ignore[misc]
 
     @property
     def is_on(self) -> bool:
-        if (
-            self._coord.battery_ev_preferences_discovered
-            or self._coord.battery_ai_optimisation_active
-        ):
+        if self._coord.battery_ai_optimisation_active:
             return self._coord.battery_ev_charge_enabled
+        if self._coord.battery_ev_preferences_discovered:
+            return bool(
+                _switch_value(
+                    self._coord,
+                    EV_BATTERY_PREFERENCE_CONTROL,
+                    self._coord.battery_ev_charge_enabled,
+                )
+            )
         return bool(
-            current_control_value(
+            _switch_value(
                 self._coord,
                 "green_battery",
-                "enabled",
                 self.data.get("green_battery_enabled"),
                 self._sn,
             )
@@ -1318,10 +1328,9 @@ class AutomaticPhaseSwitchingSwitch(EnphaseBaseEntity, SwitchEntity):  # type: i
 
     @property
     def is_on(self) -> bool | None:
-        return current_control_value(
+        return _switch_value(
             self._coord,
             "automatic_phase_switching",
-            "enabled",
             self._coord.evse_runtime.automatic_phase_switching(self._sn),
             self._sn,
         )
@@ -1357,10 +1366,9 @@ class AppAuthenticationSwitch(ChargerAuthEntity, SwitchEntity):  # type: ignore[
     @property
     def is_on(self) -> bool:
         return bool(
-            current_control_value(
+            _switch_value(
                 self._coord,
                 "app_authentication",
-                "enabled",
                 self.data.get("app_auth_enabled"),
                 self._sn,
             )
@@ -1430,7 +1438,7 @@ class StormGuardEvseSwitch(EnphaseBaseEntity, SwitchEntity):  # type: ignore[mis
         value = self._coord.storm_evse_enabled
         if value is None:
             value = self.data.get("storm_evse_enabled")
-        return bool(current_control_value(self._coord, "storm_evse", "enabled", value))
+        return bool(_switch_value(self._coord, "storm_evse", value))
 
     async def async_turn_on(self, **kwargs: Any) -> None:
         await self._coord.async_set_storm_evse_enabled(True, serial=self._sn)

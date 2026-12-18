@@ -659,7 +659,7 @@ def test_fresh_feedback_must_match_the_requested_fields(requested, observed, mat
 
 
 @pytest.mark.asyncio
-async def test_green_battery_pending_keeps_confirmed_switch_and_forces_fresh_get(
+async def test_green_battery_pending_shows_requested_switch_and_forces_fresh_get(
     coordinator_factory,
 ):
     coord = coordinator_factory(serials=["EV1"])
@@ -673,7 +673,7 @@ async def test_green_battery_pending_keeps_confirmed_switch_and_forces_fresh_get
     coord.async_request_refresh = AsyncMock()
     await coord.evse_runtime.async_set_green_battery_setting("EV1", enabled=True)
     switch = GreenBatterySwitch(coord, "EV1")
-    assert switch.available and not switch.is_on
+    assert switch.available and switch.is_on
     assert coord.control_updates.status("EV1") == "pending"
     assert coord.evse_runtime.green_battery_lookup_candidates(["EV1"]) == ["EV1"]
     with pytest.raises(ServiceValidationError):
@@ -683,6 +683,11 @@ async def test_green_battery_pending_keeps_confirmed_switch_and_forces_fresh_get
     ]
     await coord.evse_runtime.async_get_green_battery_setting("EV1")
     assert coord.control_updates.status("EV1") == "idle"
+    assert switch.is_on
+    coord.client.green_charging_settings.return_value[0]["enabled"] = False
+    coord._green_battery_cache.clear()
+    await coord.evse_runtime.async_get_green_battery_setting("EV1")
+    assert not switch.is_on
 
 
 @pytest.mark.asyncio
@@ -698,8 +703,10 @@ async def test_stop_remains_available_when_start_is_pending(coordinator_factory)
     coord.async_request_refresh = AsyncMock()
     await coord.async_start_charging("EV1", allow_unplugged=True)
     assert coord.control_updates.status("EV1") == "pending"
-    assert not ChargingSwitch(coord, "EV1").is_on
+    assert ChargingSwitch(coord, "EV1").is_on
+    assert coord._last_actual_charging["EV1"] is False
     await coord.async_stop_charging("EV1", allow_unplugged=True)
+    assert not ChargingSwitch(coord, "EV1").is_on
     coord.client.stop_charging.assert_awaited_once()
     assert coord.control_updates.updates[("charging", "EV1")].requested == {
         "enabled": False
@@ -1003,6 +1010,9 @@ async def test_pending_settings_bypass_fresh_caches_and_respect_backoff(
         assert runtime.auth_settings_lookup_candidates(["EV1"]) == ["EV1"]
         await runtime.async_get_auth_settings("EV1")
         coord.client.charger_auth_settings.assert_awaited_once()
+        from custom_components.enphase_ev.switch import AppAuthenticationSwitch
+
+        assert AppAuthenticationSwitch(coord, "EV1").is_on
     else:
         coord._charger_config_cache["EV1"] = (
             {DEFAULT_CHARGE_LEVEL_SETTING: 16},
@@ -1070,6 +1080,8 @@ async def test_parallel_task_cannot_inherit_a_guard_bypass(tracker):
     assert entered.is_set()
     assert ("toggle", "EV2") in runtime.updates
     assert ("reserve", None) not in runtime.updates
+    runtime.cancel_group("shared")
+    assert await Commands().inner(False) is False
 
 
 def test_profile_pending_does_not_change_companion_availability_or_bounds(
@@ -2993,3 +3005,156 @@ def test_explicit_acknowledgement_resolves_only_the_submitted_control(tracker):
     assert update.observed is None
     assert runtime.pending("example") is False
     assert current_control_value(coord, "example", "enabled", True) is True
+
+
+def test_unavailable_switch_readback_does_not_invent_a_position(tracker):
+    _, runtime, _ = tracker
+    key = ("app_authentication", "EV1")
+    update = runtime.begin(*key, {"enabled": False}, {"enabled": None})
+    runtime.finish(key, update, failed=True)
+    assert runtime.switch_value(*key, None) is None
+
+
+async def test_pending_auth_request_is_not_confirmation(coordinator_factory):
+    from custom_components.enphase_ev.const import AUTH_APP_SETTING
+    from custom_components.enphase_ev.switch import AppAuthenticationSwitch
+
+    coord = coordinator_factory(serials=["EV1"])
+    runtime = coord.evse_runtime
+    runtime.set_app_auth_cache("EV1", False)
+    coord.client.set_app_authentication = AsyncMock()
+    coord.async_request_refresh = AsyncMock()
+    switch = AppAuthenticationSwitch(coord, "EV1")
+    await switch.async_turn_on()
+    coord.client.charger_auth_settings = AsyncMock()
+    for row in (
+        {"value": None, "reqValue": "enabled", "status": 2},
+        {"value": "disabled", "status": 1},
+        {"value": "enabled", "status": 2},
+    ):
+        coord.client.charger_auth_settings.return_value = [
+            {"key": AUTH_APP_SETTING, **row}
+        ]
+        await runtime.async_get_auth_settings("EV1")
+        assert coord.control_updates.status("EV1") == "pending"
+        assert switch.is_on
+    coord.client.charger_auth_settings.return_value = [
+        {"key": AUTH_APP_SETTING, "value": "enabled", "status": 1}
+    ]
+    await runtime.async_get_auth_settings("EV1")
+    assert coord.control_updates.status("EV1") == "idle"
+    assert switch.is_on
+
+
+@pytest.mark.parametrize(
+    ("app", "rfid", "required"),
+    [(None, False, None), (None, True, True), (False, None, None), (True, None, True)],
+)
+async def test_unsettled_auth_preserves_independent_feedback_without_cache(
+    coordinator_factory, app, rfid, required
+):
+    from custom_components.enphase_ev.const import AUTH_APP_SETTING, AUTH_RFID_SETTING
+    from custom_components.enphase_ev.evse_runtime import apply_evse_settings_payload
+
+    coord = coordinator_factory(serials=["EV1"])
+    coord._auth_settings_cache.clear()
+    app_row = {"reqValue": "enabled"} if app is None else {"value": app}
+    rfid_row = (
+        {"value": None, "reqValue": "disabled", "status": 2}
+        if rfid is None
+        else {"value": rfid}
+    )
+    coord.client.charger_auth_settings = AsyncMock(
+        return_value=[
+            {"key": AUTH_APP_SETTING, **app_row},
+            {"key": AUTH_RFID_SETTING, **rfid_row},
+        ]
+    )
+    settings = await coord.evse_runtime.async_get_auth_settings("EV1")
+    assert settings == (app, rfid, True, True)
+    assert ("EV1" in coord._auth_settings_cache) is (app is not None)
+    row = {}
+    apply_evse_settings_payload(row, auth=settings)
+    assert row["auth_required"] is required
+
+
+async def test_auth_recovery_shows_fresh_rfid_without_reviving_app_writes(
+    coordinator_factory,
+):
+    from custom_components.enphase_ev.const import AUTH_APP_SETTING, AUTH_RFID_SETTING
+    from custom_components.enphase_ev.evse_runtime import apply_evse_settings_payload
+    from custom_components.enphase_ev.sensor import EnphaseChargerAuthenticationSensor
+
+    coord = coordinator_factory(serials=["EV1"])
+    runtime = coord.evse_runtime
+    runtime.set_app_auth_cache("EV1", False)
+    coord.client.set_app_authentication = AsyncMock()
+    coord.async_request_refresh = AsyncMock()
+    await runtime.async_set_app_authentication("EV1", enabled=True)
+    coord.client.charger_auth_settings = AsyncMock(
+        side_effect=[
+            TimeoutError(),
+            [
+                {"key": AUTH_APP_SETTING, "reqValue": "enabled", "status": 2},
+                {"key": AUTH_RFID_SETTING, "value": "enabled", "status": 1},
+            ],
+        ]
+    )
+    assert await runtime.async_get_auth_settings("EV1") is None
+    sensor = EnphaseChargerAuthenticationSensor(coord, "EV1")
+    assert sensor.native_value == "disabled"
+    settings = await runtime.async_get_auth_settings("EV1")
+    apply_evse_settings_payload(coord.data["EV1"], auth=settings)
+    assert sensor.native_value == "enabled"
+    assert not runtime.app_auth_control_ready("EV1")
+    assert coord.control_updates.status("EV1") == "pending"
+    assert coord.control_updates.attributes("EV1")["app_authentication"][
+        "confirmed"
+    ] == {"enabled": False}
+    coord.control_updates.cleanup()
+
+
+async def test_pending_app_keeps_latest_rfid_on_next_timeout(coordinator_factory):
+    from custom_components.enphase_ev.const import AUTH_APP_SETTING, AUTH_RFID_SETTING
+    from .conftest import seed_charger_auth
+
+    coord = coordinator_factory(serials=["EV1"])
+    runtime = coord.evse_runtime
+    stamp = time.monotonic() - 60
+    seed_charger_auth(coord, "EV1", app=False, rfid=False, observed_at=stamp)
+    coord.client.set_app_authentication = AsyncMock()
+    coord.async_request_refresh = AsyncMock()
+    await runtime.async_set_app_authentication("EV1", enabled=True)
+    coord.client.charger_auth_settings = AsyncMock(
+        side_effect=[
+            [
+                {"key": AUTH_APP_SETTING, "value": "disabled", "reqValue": "enabled"},
+                {"key": AUTH_RFID_SETTING, "value": "enabled"},
+            ],
+            TimeoutError(),
+        ]
+    )
+    assert await runtime.async_get_auth_settings("EV1") == (False, True, True, True)
+    assert coord._auth_settings_cache["EV1"][-1] == stamp
+    assert await runtime.async_get_auth_settings("EV1") is None
+    assert runtime.auth_display_fallback("EV1").settings["auth_required"] is True
+    assert coord.control_updates.status("EV1") == "pending"
+    coord.control_updates.cleanup()
+
+
+async def test_auth_read_predating_write_cannot_overwrite_cache(coordinator_factory):
+    from custom_components.enphase_ev.const import AUTH_APP_SETTING
+
+    coord = coordinator_factory(serials=["EV1"])
+
+    async def delayed(*args):
+        coord.control_updates.begin(
+            "app_authentication", "EV1", {"enabled": True}, {"enabled": False}
+        )
+        return [{"key": AUTH_APP_SETTING, "value": "enabled"}]
+
+    coord.client.charger_auth_settings = AsyncMock(side_effect=delayed)
+    assert await coord.evse_runtime.async_get_auth_settings("EV1") is None
+    assert "EV1" not in coord._auth_settings_cache
+    assert coord.control_updates.status("EV1") == "pending"
+    coord.control_updates.cleanup()
