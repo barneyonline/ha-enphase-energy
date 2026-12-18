@@ -47,7 +47,7 @@ class ControlUpdate:
     started: float
     status: str = "pending"
     submitting: bool = True
-    show_requested_option: bool = True
+    show_requested_value: bool = True
     enphase_reported_success: bool = False
     observed: dict[str, object] | None = None
     cancel_timeout: Callable[[], None] | None = None
@@ -145,9 +145,9 @@ class ControlUpdates:
         if self.updates.get(key) is not update:
             return
         if not update.submitting:
-            if failed and update.status == "pending" and update.show_requested_option:
+            if failed and update.status == "pending" and update.show_requested_value:
                 # The command was accepted, but its caller stopped before readback.
-                update.show_requested_option = False
+                update.show_requested_value = False
                 self.publish()
             return
         update.submitting = False
@@ -306,15 +306,37 @@ class ControlUpdates:
         self, control: str, field: str, serial: str | None = None
     ) -> str | None:
         """Return a requested option while its confirmation is pending."""
+        requested = self._pending_requested_value(control, field, serial)
+        return requested if isinstance(requested, str) else None
+
+    def switch_value(
+        self, control: str, serial: str | None, fallback: bool | None
+    ) -> bool | None:
+        """Display the requested position until the switch's own write settles."""
+        requested = self._pending_requested_value(control, "enabled", serial)
+        if isinstance(requested, bool):
+            return requested
+        # EVSE settings can confirm and publish before the coordinator replaces
+        # its charger row. Use the latest observed setting across that boundary.
+        key = (control, serial)
+        if control in ("green_battery", "app_authentication") and key in self.updates:
+            observed = self.values[key].get("enabled")
+            if isinstance(observed, bool):
+                return observed
+        return cast(bool | None, self.value(control, "enabled", fallback, serial))
+
+    def _pending_requested_value(
+        self, control: str, field: str, serial: str | None = None
+    ) -> object:
+        """Expose only the active request's own field to editable entities."""
         update = self.updates.get((control, serial))
         if (
             update is None
             or update.status != "pending"
-            or not update.show_requested_option
+            or not update.show_requested_value
         ):
             return None
-        requested = update.requested.get(field)
-        return requested if isinstance(requested, str) else None
+        return update.requested.get(field)
 
     def attributes(self, serial: str | None = None) -> dict[str, object]:
         return {

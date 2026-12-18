@@ -644,6 +644,12 @@ Runtime managers keep endpoint-family behavior out of the main coordinator:
   their own control updates are pending. Their read-only sensors continue to
   show confirmed values. A failed, cancelled, or unconfirmed update returns
   the select to the confirmed value.
+- Writable Enphase switches display their own pending boolean request. Shared
+  Storm Guard EV charging and site battery-to-EV settings use site ownership
+  across chargers. Legacy Green Charging settings remain per charger. The
+  switch display never supplies readback evidence for telemetry or companion
+  settings. Failed, cancelled and timed-out requests release the display
+  override. Local schedule drafts, Live Power and AI-managed values bypass it.
 - `control_updates.py` tracks command progress separately from entity state and
   availability. `control_values.py` defines readback contracts. Runtime command
   decorators cover entity actions and services at the same boundary; related

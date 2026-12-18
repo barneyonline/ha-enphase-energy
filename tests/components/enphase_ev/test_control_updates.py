@@ -659,7 +659,7 @@ def test_fresh_feedback_must_match_the_requested_fields(requested, observed, mat
 
 
 @pytest.mark.asyncio
-async def test_green_battery_pending_keeps_confirmed_switch_and_forces_fresh_get(
+async def test_green_battery_pending_shows_requested_switch_and_forces_fresh_get(
     coordinator_factory,
 ):
     coord = coordinator_factory(serials=["EV1"])
@@ -673,7 +673,7 @@ async def test_green_battery_pending_keeps_confirmed_switch_and_forces_fresh_get
     coord.async_request_refresh = AsyncMock()
     await coord.evse_runtime.async_set_green_battery_setting("EV1", enabled=True)
     switch = GreenBatterySwitch(coord, "EV1")
-    assert switch.available and not switch.is_on
+    assert switch.available and switch.is_on
     assert coord.control_updates.status("EV1") == "pending"
     assert coord.evse_runtime.green_battery_lookup_candidates(["EV1"]) == ["EV1"]
     with pytest.raises(ServiceValidationError):
@@ -683,6 +683,11 @@ async def test_green_battery_pending_keeps_confirmed_switch_and_forces_fresh_get
     ]
     await coord.evse_runtime.async_get_green_battery_setting("EV1")
     assert coord.control_updates.status("EV1") == "idle"
+    assert switch.is_on
+    coord.client.green_charging_settings.return_value[0]["enabled"] = False
+    coord._green_battery_cache.clear()
+    await coord.evse_runtime.async_get_green_battery_setting("EV1")
+    assert not switch.is_on
 
 
 @pytest.mark.asyncio
@@ -698,8 +703,10 @@ async def test_stop_remains_available_when_start_is_pending(coordinator_factory)
     coord.async_request_refresh = AsyncMock()
     await coord.async_start_charging("EV1", allow_unplugged=True)
     assert coord.control_updates.status("EV1") == "pending"
-    assert not ChargingSwitch(coord, "EV1").is_on
+    assert ChargingSwitch(coord, "EV1").is_on
+    assert coord._last_actual_charging["EV1"] is False
     await coord.async_stop_charging("EV1", allow_unplugged=True)
+    assert not ChargingSwitch(coord, "EV1").is_on
     coord.client.stop_charging.assert_awaited_once()
     assert coord.control_updates.updates[("charging", "EV1")].requested == {
         "enabled": False
@@ -1003,6 +1010,9 @@ async def test_pending_settings_bypass_fresh_caches_and_respect_backoff(
         assert runtime.auth_settings_lookup_candidates(["EV1"]) == ["EV1"]
         await runtime.async_get_auth_settings("EV1")
         coord.client.charger_auth_settings.assert_awaited_once()
+        from custom_components.enphase_ev.switch import AppAuthenticationSwitch
+
+        assert AppAuthenticationSwitch(coord, "EV1").is_on
     else:
         coord._charger_config_cache["EV1"] = (
             {DEFAULT_CHARGE_LEVEL_SETTING: 16},
@@ -1070,6 +1080,8 @@ async def test_parallel_task_cannot_inherit_a_guard_bypass(tracker):
     assert entered.is_set()
     assert ("toggle", "EV2") in runtime.updates
     assert ("reserve", None) not in runtime.updates
+    runtime.cancel_group("shared")
+    assert await Commands().inner(False) is False
 
 
 def test_profile_pending_does_not_change_companion_availability_or_bounds(
@@ -2993,3 +3005,11 @@ def test_explicit_acknowledgement_resolves_only_the_submitted_control(tracker):
     assert update.observed is None
     assert runtime.pending("example") is False
     assert current_control_value(coord, "example", "enabled", True) is True
+
+
+def test_unavailable_switch_readback_does_not_invent_a_position(tracker):
+    _, runtime, _ = tracker
+    key = ("app_authentication", "EV1")
+    update = runtime.begin(*key, {"enabled": False}, {"enabled": None})
+    runtime.finish(key, update, failed=True)
+    assert runtime.switch_value(*key, None) is None

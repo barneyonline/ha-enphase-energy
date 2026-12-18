@@ -34,6 +34,7 @@ from custom_components.enphase_ev.switch import (
     _migrate_storm_guard_evse_entity_id,
     _reenable_integration_disabled_entity,
     AppAuthenticationSwitch,
+    AutomaticPhaseSwitchingSwitch,
     BatteryScheduleEditorDaySwitch,
     ChargeFromGridScheduleSwitch,
     ChargeFromGridSwitch,
@@ -1257,12 +1258,10 @@ async def test_async_setup_entry_reenables_integration_disabled_evse_day_switche
         f"enphase_ev_{RANDOM_SERIAL}_schedule_edit_mon",
         config_entry=config_entry,
     )
-    disabler = getattr(er, "RegistryEntryDisabler", None)
-    if disabler is not None:
-        ent_reg.async_update_entity(
-            reg_entry.entity_id,
-            disabled_by=disabler.INTEGRATION,
-        )
+    ent_reg.async_update_entity(
+        reg_entry.entity_id,
+        disabled_by=er.RegistryEntryDisabler.INTEGRATION,
+    )
 
     await async_setup_entry(hass, config_entry, lambda *_args, **_kwargs: None)
 
@@ -1672,8 +1671,7 @@ async def test_green_battery_switch_turn_on_off(coordinator_factory) -> None:
     assert RANDOM_SERIAL not in coord._green_battery_cache
     assert coord._green_battery_pending[RANDOM_SERIAL][0] is True
 
-    if getattr(coord, "control_updates", None):
-        coord.control_updates.cleanup()
+    coord.control_updates.cleanup()
     await sw.async_turn_off()
     assert coord.evse_runtime.async_set_green_battery_setting.await_count == 2
     coord.evse_runtime.async_set_green_battery_setting.assert_awaited_with(
@@ -1775,8 +1773,7 @@ async def test_app_auth_switch_turn_on_off(coordinator_factory) -> None:
     assert coord._auth_settings_cache[RANDOM_SERIAL] == observed
     assert coord._app_auth_pending[RANDOM_SERIAL][0] is True
 
-    if getattr(coord, "control_updates", None):
-        coord.control_updates.cleanup()
+    coord.control_updates.cleanup()
     await sw.async_turn_off()
     assert coord.evse_runtime.async_set_app_authentication.await_count == 2
     coord.evse_runtime.async_set_app_authentication.assert_awaited_with(
@@ -2357,7 +2354,7 @@ async def test_restrict_discharge_request_status_is_independent_of_schedule_stat
     runtime.finish(key, request)
 
     assert entity.extra_state_attributes["control_update_status"] == "pending"
-    assert entity.is_on is False
+    assert entity.is_on is True
     assert entity.extra_state_attributes["schedule_pending"] is False
 
     coord._battery_rbd_schedule_enabled = True
@@ -2797,3 +2794,67 @@ async def test_auth_switch_expires_and_recovers_unchanged(
         coord.publish_enrichment(dict(coord.data), only_when_changed=True)
         assert hass.states.get(switch.entity_id).state == "on"
         assert switch._cancel_auth_expiry is not None
+
+
+@pytest.mark.parametrize(
+    ("entity_type", "control", "serial"),
+    [
+        (ChargingSwitch, "charging", RANDOM_SERIAL),
+        (AutomaticPhaseSwitchingSwitch, "automatic_phase_switching", RANDOM_SERIAL),
+        (AppAuthenticationSwitch, "app_authentication", RANDOM_SERIAL),
+        (GreenBatterySwitch, "green_battery", RANDOM_SERIAL),
+        (StormGuardEvseSwitch, "storm_evse", None),
+        (StormGuardSwitch, "storm_guard", None),
+        (SavingsUseBatteryAfterPeakSwitch, "savings_use_battery_after_peak", None),
+        (ChargeFromGridSwitch, "charge_from_grid", None),
+        (PowerMatchSwitch, "power_match", None),
+        (ChargeFromGridScheduleSwitch, "cfg_schedule", None),
+        (DischargeToGridScheduleSwitch, "dtg_schedule", None),
+        (RestrictBatteryDischargeScheduleSwitch, "rbd_schedule", None),
+    ],
+)
+@pytest.mark.parametrize("target", [True, False])
+async def test_switch_shows_only_its_own_pending_toggle(
+    coordinator_factory, entity_type, control, serial, target, monkeypatch
+):
+    callbacks = []
+
+    def schedule(hass, delay, callback):
+        callbacks.append(callback)
+        return lambda: None
+
+    monkeypatch.setattr(
+        "custom_components.enphase_ev.control_updates.async_call_later", schedule
+    )
+    coord = coordinator_factory()
+    entity = (
+        entity_type(coord, RANDOM_SERIAL)
+        if serial or control == "storm_evse"
+        else entity_type(coord)
+    )
+    tracker = coord.control_updates
+    key = (control, serial)
+    actual = {"enabled": not target}
+    requested = {"enabled": target}
+    update = tracker.begin(*key, requested, actual)
+    assert entity.is_on is target
+    tracker.finish(key, update)
+    tracker.observe(*key, actual, tracker.read_tokens())
+    assert entity.is_on is target
+    assert tracker.attributes(serial)[control]["confirmed"] == actual
+    callbacks[0](None)
+    assert entity.is_on is not target
+    assert tracker.status(serial) == "unconfirmed"
+    tracker.observe(*key, requested, tracker.read_tokens())
+    assert update.status == "confirmed"
+    retry = tracker.begin(*key, requested, actual)
+    assert entity.is_on is target
+    tracker.finish(key, retry, failed=True)
+    assert entity.is_on is not target
+    tracker.cleanup()
+
+
+def test_switch_without_tracker_uses_reported_setting(coordinator_factory):
+    coord = coordinator_factory({"app_auth_enabled": True})
+    coord.control_updates = None
+    assert AppAuthenticationSwitch(coord, RANDOM_SERIAL).is_on
