@@ -225,7 +225,8 @@ def build_endpoint_family_policies() -> dict[str, EndpointFamilyPolicy]:
         ),
         "inventory_topology": EndpointFamilyPolicy(
             retry_first_disconnect_early=True,
-            success_ttl_s=21600.0,
+            # The inventory runtime owns the ten-minute cache for gateway reports.
+            success_ttl_s=None,
             failure_backoff_schedule_s=(1800.0, 3600.0, 7200.0, 21600.0),
             max_backoff_s=21600.0,
             optional=True,

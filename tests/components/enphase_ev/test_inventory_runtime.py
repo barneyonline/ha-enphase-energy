@@ -4023,6 +4023,14 @@ async def test_inventory_runtime_refresh_system_dashboard_records_endpoint_failu
     assert health.consecutive_failures == 1
     assert health.cooldown_active is True
 
+    # An expired dashboard cache must not bypass the endpoint cooldown.
+    runtime._system_dashboard_cache_until = None  # noqa: SLF001
+    coord.client.devices_tree.reset_mock()
+    coord.client.devices_details.reset_mock()
+    await runtime._async_refresh_system_dashboard()  # noqa: SLF001
+    coord.client.devices_tree.assert_not_awaited()
+    coord.client.devices_details.assert_not_awaited()
+
 
 @pytest.mark.asyncio
 async def test_inventory_runtime_refresh_system_dashboard_respects_cache_and_details_error_branch(
