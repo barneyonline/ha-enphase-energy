@@ -994,11 +994,13 @@ Home Assistant retains the registry entries and their original enablement settin
 Directional battery power shares the lifetime read and validates it against an
 in-memory source history. The calculator checks all four source-precision
 partial-day counters against the direct charge and discharge deltas for the
-same report window. A reconciled revision of the current battery bucket on an
-advancing source clock resets both calculations and seeds a fresh baseline.
-The group keeps its last verified readings during recovery, with their
-original timestamps and expiry deadline. The next estimate uses only a
-complete, reconciled window after the revision.
+same report window. When one direction decreases and its partner rises,
+the calculator removes the transfer if the pair's net change matches the
+direct meter delta to floating-point precision. Neither direct meter may
+decrease and at least one must advance. The rolling average accumulates
+verified increments so a transfer cannot inflate a later estimate.
+Other revisions restart the window. During a plausible correction the
+group keeps its last verified readings until their original expiry.
 The power baseline is independent of the saved cumulative energy baseline.
 Missing, stale, or inconsistent current-day counters break the group's
 calculation history. Unreported days before battery activity

@@ -2032,3 +2032,71 @@ async def test_missing_energy_history_does_not_hide_power_or_its_own_diagnostic(
     assert manager.site_energy_meta["directional_battery_issue"] == {
         "reason": "energy_history_unavailable"
     }
+
+
+async def test_routing_corrections_with_historical_gap(
+    coordinator_factory, monkeypatch
+):
+    """Keep real solar advances visible through repeated charge reallocations."""
+    manager, send = _battery_report_replay(coordinator_factory, monkeypatch)
+    power = manager.directional_battery_power
+    for step in range(9):
+        await send(
+            step * 5,
+            {
+                "grid_battery": [500, None, 100 - step],
+                "solar_battery": [0, 0, 51 * step],
+                "charge": [500, 200, 100 + 50 * step],
+            },
+        )
+        if step:
+            assert power.interval.reported_at == _START + timedelta(minutes=step * 5)
+            assert power.interval.watts == dict(
+                zip(_FIELDS, (0, 600, 0, 0), strict=True)
+            )
+            assert power.average.watts == power.interval.watts
+    assert power.average.window_seconds == 900
+    assert manager.site_energy_meta["directional_battery_issue"]["day"] == "2026-09-04"
+    assert manager.site_energy_meta["directional_power_last_revision"] == {
+        "reported_at_utc": (_START + timedelta(minutes=40)).isoformat(),
+        "decreases_wh": {"grid_battery": 1},
+        "action": "net_reallocation",
+    }
+
+
+def test_reallocation_does_not_inflate_next_average(replay):
+    replay(0)
+    replay(300, grid=1050)
+    power = replay(600, grid=1100, home=3002, export=3998)
+    assert power.interval.watts == dict(zip(_FIELDS, (600, 0, 0, 0), strict=True))
+    power = replay(900, grid=1150, home=3002, export=4008)
+    assert power.average.watts == dict(zip(_FIELDS, (600, 0, 0, 40), strict=True))
+    assert power.average.window_seconds == 900
+
+
+def test_short_reallocation_accumulates_to_complete_window(replay):
+    replay(0)
+    assert replay(150, grid=999, solar=2026).interval is None
+    power = replay(300, grid=999, solar=2051)
+    assert power.interval.watts["solar_battery"] == 600
+    assert power.interval.watts["grid_battery"] == 0
+
+
+@pytest.mark.parametrize("charge", [3050, 3051])
+def test_intermediate_revision_requires_direct_agreement(replay, charge):
+    replay(0)
+    replay(150, grid=1020)
+    power = replay(300, grid=1019, solar=2031, charge=charge)
+    if charge == 3050:
+        assert power.interval.watts["solar_battery"] == 372
+    else:
+        assert power.interval is None
+        assert power.last_revision["action"] == "reset_window"
+
+
+def test_falling_direct_total_cannot_be_offset_by_another_pair(replay):
+    replay(0)
+    power = replay(300, charge=2999, home=3010)
+    assert power.interval is None
+    assert power.last_revision["decreases_wh"] == {"charge": 1}
+    assert power.last_revision["action"] == "reset_window"

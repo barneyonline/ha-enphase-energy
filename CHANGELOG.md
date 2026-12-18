@@ -6,6 +6,7 @@ All notable changes to this project will be documented in this file.
 
 ### 🐛 Bug fixes
 
+- Fixed IQ Battery power readings expiring when Enphase repeatedly moves energy between directions while the charge or discharge total advances. Diagnostics now identify which counters decreased and how the integration handled the correction.
 - Fixed a false Degraded status that could appear 30 minutes after a successful IQ Gateway inventory read. The integration now checks for updated gateway reports every 10 minutes during normal polling.
 
 ## v5.8.5 - 2026-12-18

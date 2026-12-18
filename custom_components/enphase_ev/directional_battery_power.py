@@ -72,6 +72,7 @@ class DirectionalBatteryPower:
 
     def __init__(self, minimum_window_seconds: float) -> None:
         self._minimum_window_seconds = minimum_window_seconds
+        self.last_revision: dict[str, object] | None = None
         self._baseline: DirectionalBatteryPowerReport | None = None
         self._last_report: DirectionalBatteryPowerReport | None = None
         self._source_cursor: datetime | None = None
@@ -390,11 +391,20 @@ class DirectionalBatteryPower:
         self._recovery_scope = scope
         if source_signature is not None:
             self._observed_signatures.append(source_signature)
-        revised = (
-            previous is not None
-            and previous.scope == scope
-            and any(value < previous.wh[field] for field, value in report.wh.items())
-        )
+        decreases: dict[str, float] = {}
+        if previous is not None and previous.scope == scope:
+            decreases = {
+                field: previous.wh[field] - value
+                for field, value in report.wh.items()
+                if value < previous.wh[field]
+            }
+        revised = bool(decreases)
+        if revised:
+            self.last_revision = {
+                "reported_at_utc": report.reported_at.isoformat(),
+                "decreases_wh": decreases,
+                "action": "reset_window",
+            }
         retain_for_revision = (
             self._retaining_for_revision or revised
         ) and self._can_retain_revision(report, previous)
@@ -414,19 +424,37 @@ class DirectionalBatteryPower:
             >= CLOUD_TELEMETRY_STALE_AFTER_S
             or (received_at - baseline.reported_at).total_seconds()
             >= CLOUD_TELEMETRY_STALE_AFTER_S
-            or revised
         ):
             self._reset_window(retain_for_revision=retain_for_revision)
             self._baseline = report
             return None
 
         seconds = (report.reported_at - baseline.reported_at).total_seconds()
-        if seconds < self._minimum_window_seconds:
-            self._baseline = baseline
-            return None
         deltas = {
             field: value - baseline.wh[field] for field, value in report.wh.items()
         }
+        # A short report may revise a counter that is still above the window
+        # baseline. Require evidence of reallocation at that step as well.
+        if revised or any(delta < 0 for delta in deltas.values()):
+            assert previous is not None and self.last_revision is not None
+            if not _net_reallocation(deltas) or (
+                revised
+                and previous is not baseline
+                and not _net_reallocation(
+                    {
+                        field: value - previous.wh[field]
+                        for field, value in report.wh.items()
+                    }
+                )
+            ):
+                self.last_revision = {**self.last_revision, "action": "reset_window"}
+                self._reset_window(retain_for_revision=retain_for_revision)
+                self._baseline = report
+                return None
+            self.last_revision = {**self.last_revision, "action": "net_reallocation"}
+        if seconds < self._minimum_window_seconds:
+            self._baseline = baseline
+            return None
         watts: dict[str, int] = {}
         for aggregate, fields in _AGGREGATE_PAIRS.items():
             pair_watts = _pair_watts(deltas, seconds, aggregate, fields)
@@ -480,10 +508,15 @@ class DirectionalBatteryPower:
             if not average.samples:
                 average.add(
                     baseline.reported_at.timestamp(),
-                    baseline.wh[field],
+                    0.0,
                     "source",
                 )
-            average.add(report.reported_at.timestamp(), report.wh[field], "source")
+            # Integrate verified increments so transfers never enter the average.
+            average.add(
+                report.reported_at.timestamp(),
+                average.samples[-1][1] + deltas[field],
+                "source",
+            )
             value = average.value()
             assert value is not None
             averaged_watts[field], window = value
@@ -667,6 +700,27 @@ def _confirm_pair_revision(
         if not _counter_advances_are_plausible(deltas, elapsed, fields, totals):
             return reference
     return _pair_reference(report, aggregate, fields)
+
+
+def _net_reallocation(deltas: dict[str, float]) -> bool:
+    """Remove transfers only when a direct meter independently proves the net."""
+    if not any(deltas[key] > 0 for key in _AGGREGATE_PAIRS):
+        return False
+    for aggregate, (left, right) in _AGGREGATE_PAIRS.items():
+        direct = deltas[aggregate]
+        if direct < 0:
+            return False
+        if min(deltas[left], deltas[right]) < 0:
+            if not math.isclose(
+                deltas[left] + deltas[right], direct, rel_tol=0, abs_tol=1e-9
+            ):
+                return False
+            # Only the growing side can contain new energy. Keep raw counters
+            # intact for checkpointing and the next report.
+            falling, growing = (left, right) if deltas[left] < 0 else (right, left)
+            deltas[falling] = 0.0
+            deltas[growing] = direct
+    return True
 
 
 def _pair_watts(

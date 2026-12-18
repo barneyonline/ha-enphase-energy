@@ -1671,6 +1671,12 @@ async def test_config_entry_diagnostics_includes_site_energy(
             ),
         },
         site_energy_meta={
+            "directional_power_last_revision": {
+                "reported_at_utc": "2024-01-02T00:00:00+00:00",
+                "action": "reset_window",
+                "decreases_wh": {"battery_grid": 2},
+                "site_id": RANDOM_SITE_ID,
+            },
             "directional_battery_issue": {
                 "reason": "pair_mismatch",
                 "field": "charge",
@@ -1708,6 +1714,10 @@ async def test_config_entry_diagnostics_includes_site_energy(
     assert site_energy["flows"]["grid_import"]["interval_minutes"] == 60
     assert site_energy["flows"]["legacy_flow"]["interval_minutes"] == 30
     assert site_energy["meta"]["last_report_date"].startswith("2024-01-03")
+    revision = site_energy["meta"]["directional_power_last_revision"]
+    assert revision["decreases_wh"] == {"battery_grid": 2}
+    assert revision["action"] == "reset_window"
+    assert revision["site_id"] != RANDOM_SITE_ID
     issue = site_energy["meta"]["directional_battery_issue"]
     assert issue["reason"] == "pair_mismatch"
     assert issue["field"] == "charge"
