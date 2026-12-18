@@ -1,5 +1,5 @@
 {
-  "checked_at": "2026-12-17T22:39:48.003910Z",
+  "checked_at": "2026-12-18T01:56:19.195349Z",
   "checks": [
     {
       "affects": true,
@@ -239,7 +239,7 @@
       ],
       "group": "other",
       "name": "bootstrap",
-      "ok": true
+      "ok": false
     },
     {
       "affects": false,
@@ -261,7 +261,7 @@
       ],
       "group": "other",
       "name": "alarms",
-      "ok": true
+      "ok": false
     },
     {
       "affects": false,
@@ -272,7 +272,7 @@
       ],
       "group": "other",
       "name": "grid_outage",
-      "ok": true
+      "ok": false
     },
     {
       "affects": false,
@@ -294,7 +294,7 @@
       ],
       "group": "other",
       "name": "weather",
-      "ok": true
+      "ok": false
     }
   ],
   "cooldowns": {},
@@ -929,12 +929,12 @@
       "category": "bootstrap",
       "check_group": "bootstrap",
       "check_mode": "all",
-      "error": null,
+      "error": "HTTP 406",
       "group": "other",
       "method": "GET",
       "name": "site_bootstrap",
-      "ok": true,
-      "status": 200,
+      "ok": false,
+      "status": 406,
       "url": "/site_bootstrap"
     },
     {
@@ -957,12 +957,12 @@
       "category": "alarms",
       "check_group": "alarms",
       "check_mode": "all",
-      "error": null,
+      "error": "HTTP 406",
       "group": "other",
       "method": "GET",
       "name": "standing_alarms",
-      "ok": true,
-      "status": 200,
+      "ok": false,
+      "status": 406,
       "url": "/standing_alarms"
     },
     {
@@ -971,12 +971,12 @@
       "category": "grid_outage",
       "check_group": "grid_outage",
       "check_mode": "all",
-      "error": null,
+      "error": "HTTP 406",
       "group": "other",
       "method": "GET",
       "name": "grid_outage",
-      "ok": true,
-      "status": 200,
+      "ok": false,
+      "status": 406,
       "url": "/grid_outage"
     },
     {
@@ -1043,12 +1043,12 @@
       "category": "weather",
       "check_group": "weather",
       "check_mode": "all",
-      "error": null,
+      "error": "HTTP 406",
       "group": "other",
       "method": "GET",
       "name": "weather",
-      "ok": true,
-      "status": 200,
+      "ok": false,
+      "status": 406,
       "url": "/weather"
     },
     {
@@ -1099,14 +1099,14 @@
   ],
   "status": "Fully Operational",
   "summary": {
-    "checks_failed": 1,
+    "checks_failed": 5,
     "checks_failed_affecting": 0,
     "checks_failed_broad_outage": 0,
-    "checks_failed_non_affecting": 1,
-    "checks_ok": 24,
+    "checks_failed_non_affecting": 5,
+    "checks_ok": 20,
     "checks_total": 25,
-    "endpoints_failed": 3,
-    "endpoints_ok": 42,
+    "endpoints_failed": 7,
+    "endpoints_ok": 38,
     "endpoints_total": 56,
     "endpoints_unmeasured": 11,
     "rate_limited": 0
