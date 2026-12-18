@@ -370,7 +370,13 @@ normal paths. For new transport failures, HTTP 429 and HTTP 5xx errors the share
 endpoint policy caps the local delay at 15 minutes before applying provider
 deadlines. The event read budget is eight seconds per refresh task.
 
-Service Status uses a 30-minute measurement age threshold. Solar checks start
+Service Status uses a 30-minute measurement age threshold. The inventory runtime
+caches device reports for 10 minutes. The shared inventory topology policy
+enforces failure cooldowns and leaves successful read caching to the runtime.
+A successful read with an unchanged gateway report still ages from the original
+report time. The gateway phase map retains its separate six-hour cache.
+
+Solar checks start
 after 30 minutes above the horizon. A working MQTT power feed makes the idle
 cloud power fallback irrelevant to that check. Only verified cumulative energy
 is retained on expired reports. Inverter power expires at the earlier of the
