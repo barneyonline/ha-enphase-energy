@@ -108,11 +108,17 @@ class EnergyPowerAverage:
         self, baseline: float, timestamp: float, delta_kwh: float, method: str
     ) -> AverageUpdate:
         """Accumulate and validate an advancing consumption-energy delta."""
+        self.accumulate_verified_increment(baseline, timestamp, delta_kwh)
+        return self._validate_average(method)
+
+    def accumulate_verified_increment(
+        self, baseline: float, timestamp: float, increment: float
+    ) -> None:
+        """Accumulate a verified increment in the configured energy unit."""
         if not self.samples or self.samples[-1][0] != baseline:
             self.clear()
             self.add(baseline, 0.0, "source")
-        self.add(timestamp, self.samples[-1][1] + delta_kwh, "source")
-        return self._validate_average(method)
+        self.add(timestamp, self.samples[-1][1] + increment, "source")
 
     def _validate_average(self, method: str) -> AverageUpdate:
         if self._extreme_validator.pending_count:

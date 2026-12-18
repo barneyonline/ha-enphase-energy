@@ -1800,6 +1800,8 @@ class EnergyManager:
             self.site_energy = flows
             if self._directional_battery.power_history_pending:
                 meta["directional_battery_confirmation_pending"] = True
+            if power is not None and power.last_revision is not None:
+                meta["directional_power_last_revision"] = power.last_revision
             if report_issue:
                 meta["directional_battery_issue"] = report_issue.as_dict()
             self._directional_energy_issue = energy_issue
