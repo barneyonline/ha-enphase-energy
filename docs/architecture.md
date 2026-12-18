@@ -10,7 +10,10 @@ Charger Authentication tracks failed reads per charger. During a transient
 failure its sensor can display the last settings with `readback_stale` for
 up to ten minutes from acquisition. The App Authentication switch requires
 a known setting from the last five minutes. The integration checks it again
-before dispatch and blocks changes until a failed read recovers.
+before dispatch and blocks changes until a failed read recovers. Pending app
+settings cannot confirm a write or renew a cached reading. Authentication is
+enabled if any supported method is enabled. It is disabled only when all
+supported methods are confirmed off and unknown when evidence is incomplete.
 
 Home Assistant 2026.12.0 and Python 3.14 are the minimum supported versions.
 Service routing expands Home Assistant targets and exclusions before resolving
@@ -644,6 +647,12 @@ Runtime managers keep endpoint-family behavior out of the main coordinator:
   their own control updates are pending. Their read-only sensors continue to
   show confirmed values. A failed, cancelled, or unconfirmed update returns
   the select to the confirmed value.
+- Writable Enphase switches display their own pending boolean request. Shared
+  Storm Guard EV charging and site battery-to-EV settings use site ownership
+  across chargers. Legacy Green Charging settings remain per charger. The
+  switch display never supplies readback evidence for telemetry or companion
+  settings. Failed, cancelled and timed-out requests release the display
+  override. Local schedule drafts, Live Power and AI-managed values bypass it.
 - `control_updates.py` tracks command progress separately from entity state and
   availability. `control_values.py` defines readback contracts. Runtime command
   decorators cover entity actions and services at the same boundary; related
@@ -747,8 +756,8 @@ Runtime managers keep endpoint-family behavior out of the main coordinator:
   Grid Mode, installer Grid Profile, and Export Limit; battery
   reserve/settings/schedules belong to the battery system. The inventory model
   groups system controllers with gateways, so they share that device’s sensor.
-  Each charger includes only its serial-scoped
-  controls plus the shared Storm Guard EV charging setting. Setup removes the
+  Each charger reports its own controls and two shared settings where supported,
+  Storm Guard EV charging and the site battery-to-EV preference. Setup removes the
   retired central Control Update Status entity and prunes charger diagnostics
   with the other charger entities. Charger diagnostics retain local progress
   through telemetry refresh failures after a successful read. Tariff progress

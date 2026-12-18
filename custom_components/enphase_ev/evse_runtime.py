@@ -249,16 +249,13 @@ def apply_evse_settings_payload(
         else:
             payload.pop("green_battery_enabled", None)
     if auth is not None:
-        app_enabled, rfid_enabled, app_supported, rfid_supported = auth
-        values = [value for value in (app_enabled, rfid_enabled) if value is not None]
+        settings = AuthSettings(*auth)
         payload.update(
-            app_auth_enabled=app_enabled,
-            rfid_auth_enabled=rfid_enabled,
-            app_auth_supported=app_supported,
-            rfid_auth_supported=rfid_supported,
-            auth_required=(
-                any(values) if values and (app_supported or rfid_supported) else None
-            ),
+            app_auth_enabled=settings.app_enabled,
+            rfid_auth_enabled=settings.rfid_enabled,
+            app_auth_supported=settings.app_supported,
+            rfid_auth_supported=settings.rfid_supported,
+            auth_required=settings.required,
         )
     if config is not None:
         if PHASE_SWITCH_CONFIG_SETTING in config:
@@ -325,6 +322,21 @@ class AuthSettings(NamedTuple):
     rfid_enabled: bool | None
     app_supported: bool
     rfid_supported: bool
+
+    @property
+    def required(self) -> bool | None:
+        """A single enabled method suffices. All supported methods must confirm off."""
+        values = [
+            value
+            for value, supported in (
+                (self.app_enabled, self.app_supported),
+                (self.rfid_enabled, self.rfid_supported),
+            )
+            if supported
+        ]
+        if any(values):
+            return True
+        return False if values and None not in values else None
 
 
 @dataclass(frozen=True, slots=True)
@@ -2409,7 +2421,6 @@ class EvseRuntime:
         else:
             self.state._auth_read_failures[sn] = "invalid"
 
-    @control_readback("evse:app_authentication")
     async def async_get_auth_settings(
         self, sn: str
     ) -> tuple[bool | None, bool | None, bool, bool] | None:
@@ -2423,6 +2434,7 @@ class EvseRuntime:
             # installs keep working.
             recent = self._auth_observation(sn, time.monotonic())
             return recent.values if recent else None
+        tokens = coord.control_updates.read_tokens()
         try:
             settings = await coord.client.charger_auth_settings(sn)
         except Exception as err:
@@ -2431,6 +2443,7 @@ class EvseRuntime:
         app_enabled: bool | None = None
         rfid_enabled: bool | None = None
         app_supported = False
+        app_pending = False
         rfid_supported = False
 
         def _coerce(value: object) -> bool | None:
@@ -2470,30 +2483,49 @@ class EvseRuntime:
                 if not isinstance(item, dict):
                     continue
                 key: object = item.get("key")
+                pending = item.get("reqValue") is not None or item.get("status", 1) != 1
                 raw = item.get("value")
-                if raw is None:
-                    raw = item.get("reqValue")
                 if raw is None and ("value" in item or "reqValue" in item):
                     raw = False
+                enabled = None if pending else _coerce(raw)
                 if key == AUTH_APP_SETTING:
+                    app_pending = app_pending or pending
                     app_supported = True
-                    app_enabled = _coerce(raw)
+                    app_enabled = enabled
                 elif key == AUTH_RFID_SETTING:
                     rfid_supported = True
-                    rfid_enabled = _coerce(raw)
+                    rfid_enabled = enabled
         if not app_supported and not rfid_supported:
             self.state._auth_read_failures[sn] = "invalid"
             return None
+        # An earlier lookup must not replace a newer command's feedback.
+        if not coord.control_updates.read_is_current(
+            ("app_authentication", sn), tokens
+        ):
+            return None
+        if app_pending:
+            cached = self._fresh_auth_settings(sn, time.monotonic())
+            app_enabled = cached.app_enabled if cached else None
         self.state._auth_read_failures.pop(sn, None)
         coord.mark_auth_settings_available()
-        self.state._auth_settings_cache[sn] = (
-            app_enabled,
-            rfid_enabled,
-            app_supported,
-            rfid_supported,
-            now,
+        settings_row = AuthSettings(
+            app_enabled, rfid_enabled, app_supported, rfid_supported
         )
-        return app_enabled, rfid_enabled, app_supported, rfid_supported
+        cache = self.state._auth_settings_cache
+        if app_pending:
+            # Keep independent RFID feedback for outage fallback without
+            # renewing app write authority or confirming the requested value.
+            if cached is None:
+                cache.pop(sn, None)
+            else:
+                cache[sn] = (*settings_row, cache[sn][-1])
+            return settings_row
+        cache[sn] = (*settings_row, now)
+        if app_enabled is not None:
+            coord.control_updates.observe(
+                "app_authentication", sn, {"enabled": app_enabled}, tokens
+            )
+        return settings_row
 
     def _charger_config_pending(self, sn: str) -> bool:
         return self.control_pending("default_charge_level", sn) or self.control_pending(

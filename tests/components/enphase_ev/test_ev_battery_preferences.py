@@ -1694,3 +1694,90 @@ def test_reload_handoff_preserves_ownership_without_state(coordinator_factory):
     assert restored.battery_runtime.ev_preferences.value is None
     assert restored.battery_runtime.ev_preferences.supported is None
     old.discovery_snapshot.cancel_pending_save()
+
+
+@pytest.mark.parametrize("outcome", ["success", "failure", "retired"])
+async def test_shared_toggle_progress(coordinator_factory, outcome):
+    from custom_components.enphase_ev.sensor_control_updates import (
+        EnphaseChargerUpdateStatusSensor,
+    )
+
+    coord = coordinator_factory()
+    coord.battery_state._battery_user_is_owner = True
+    coord.battery_state._battery_system_task = False
+    prefs = coord.battery_runtime.ev_preferences
+    prefs.observe(payload(True))
+    switch = GreenBatterySwitch(coord, RANDOM_SERIAL)
+    other = GreenBatterySwitch(coord, "second")
+    status = EnphaseChargerUpdateStatusSensor(coord, "second")
+    coord.client.battery_settings_details = AsyncMock(
+        side_effect=[payload(True), payload(False)]
+    )
+
+    async def write(*, enabled, limit):
+        assert enabled is False and limit == 90
+        assert not switch.is_on and not other.is_on
+        assert prefs.displayed_enabled
+        assert status.native_value == "pending"
+        if outcome == "failure":
+            raise TimeoutError
+        if outcome == "retired":
+            coord.mark_runtime_stopped()
+        return {"type": "iqevse-battery-preference", "data": {"message": "success"}}
+
+    coord.client.set_ev_battery_preference = AsyncMock(side_effect=write)
+    if outcome == "failure":
+        with pytest.raises(TimeoutError):
+            await switch.async_turn_off()
+        assert status.native_value == "failed"
+        assert not switch.available
+        prefs.observe(payload(True))
+        assert switch.is_on
+        prefs.observe(payload(False))
+        assert not switch.is_on
+        progress = status.extra_state_attributes["updates"]["ev_battery_preference"]
+        assert progress["confirmed"] == {"enabled": False}
+        assert progress["status"] == "failed"
+    else:
+        await switch.async_turn_off()
+        assert status.native_value == "idle"
+        if outcome == "success":
+            assert not switch.is_on and not other.is_on
+            assert not prefs.displayed_enabled
+    coord.control_updates.cleanup()
+
+
+@pytest.mark.parametrize(
+    "entity_type",
+    [
+        GreenBatterySwitch,
+        ChargeFromGridSwitch,
+        ChargeFromGridScheduleSwitch,
+        DischargeToGridScheduleSwitch,
+        RestrictBatteryDischargeScheduleSwitch,
+    ],
+)
+async def test_pending_ai_rejects_toggle_without_publishing_intent(
+    coordinator_factory, entity_type
+):
+    coord = coordinator_factory()
+    coord.battery_state._battery_user_is_owner = True
+    coord.battery_runtime.ev_preferences.observe(payload())
+    coord.battery_state._battery_pending_profile = "ai_optimisation"
+    assert not coord.battery_ai_optimisation_active
+    switch = (
+        entity_type(coord, RANDOM_SERIAL)
+        if entity_type is GreenBatterySwitch
+        else entity_type(coord)
+    )
+    assert switch.extra_state_attributes["read_only"]
+    original = switch.is_on
+    published = []
+    remove = coord.async_add_listener(lambda: published.append(switch.is_on))
+    try:
+        with pytest.raises(ServiceValidationError):
+            await (switch.async_turn_off() if original else switch.async_turn_on())
+        assert all(value == original for value in published)
+        assert not coord.control_updates.attributes()
+    finally:
+        remove()

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from http import HTTPStatus
 import time
@@ -18,6 +20,8 @@ from .api_client.common import (
     evse_write_readback_scope,
 )
 from .api_client.errors import EnlightenReadSuperseded
+
+EV_BATTERY_PREFERENCE_CONTROL = "ev_battery_preference"
 
 if TYPE_CHECKING:
     from .battery_runtime import BatteryRuntime
@@ -78,6 +82,12 @@ class EVBatteryPreferences:
     def _observe_settings_data(self, data: dict[str, object] | None) -> None:
         fields = _ev_preference_fields(data)
         self.value = _parse_ev_preference(fields)
+        tracker = getattr(self.runtime.coordinator, "control_updates", None)
+        if self.value is not None and tracker is not None:
+            # A late settings read can change the confirmed value after a failed write.
+            tracker.record_confirmed_values(
+                (EV_BATTERY_PREFERENCE_CONTROL, None), {"enabled": self.value.enabled}
+            )
         if data is None:
             return
         flag = data.get("isUseBatteryForEVSESupported")
@@ -187,12 +197,37 @@ class EVBatteryPreferences:
             return None
         return self.value
 
+    @asynccontextmanager
+    async def _write_scope(self, enabled: bool | None) -> AsyncIterator[None]:
+        """Serialize paired settings and publish switch intent only for toggles."""
+        async with self._lock:
+            self.runtime.assert_ai_managed_settings_writable()
+            coord = self.runtime.coordinator
+            tracker = getattr(coord, "control_updates", None)
+            if enabled is None or tracker is None or not coord.runtime_active:
+                yield
+                return
+            key = (EV_BATTERY_PREFERENCE_CONTROL, None)
+            update = tracker.begin(
+                *key,
+                {"enabled": enabled},
+                {"enabled": self.value.enabled if self.value else None},
+            )
+            verified = False
+            try:
+                yield
+                verified = coord.runtime_active
+            finally:
+                if tracker.is_submitting(key, update):
+                    tracker.finish(
+                        key, update, failed=not verified, acknowledged=verified
+                    )
+
     async def async_update(
         self, *, enabled: bool | None = None, limit: float | None = None
     ) -> None:
         """Read companions inside the lock and expose only authoritative state."""
-        async with self._lock:
-            self.runtime.assert_ai_managed_settings_writable()
+        async with self._write_scope(enabled):
             coord = self.runtime.coordinator
             try:
                 with evse_write_readback_scope(require_capability=False):

@@ -85,7 +85,7 @@ async def test_discover_and_confirm_phase_switch(
         SN, enabled=True
     )
     coord.async_request_refresh.assert_awaited_once()
-    assert switch.is_on is False
+    assert switch.is_on is True
     with pytest.raises(ServiceValidationError):
         await switch.async_turn_off()
     for response in (
@@ -97,7 +97,7 @@ async def test_discover_and_confirm_phase_switch(
         coord.client.charger_config.return_value = response
         await read(coord)
         assert coord.control_updates.status(SN) == "pending"
-        assert switch.is_on is False
+        assert switch.is_on is True
     coord.client.charger_config.return_value = [phase("auto")]
     await read(coord)
     assert coord.control_updates.status(SN) == "idle"
@@ -105,7 +105,7 @@ async def test_discover_and_confirm_phase_switch(
     coord.client.set_automatic_phase_switching.return_value = {"data": [phase("3", 2)]}
     await switch.async_turn_off()
     coord.client.set_automatic_phase_switching.assert_awaited_with(SN, enabled=False)
-    assert switch.is_on
+    assert switch.is_on is False
     coord.client.charger_config.return_value = [phase("3")]
     await read(coord)
     assert switch.is_on is False
@@ -163,7 +163,7 @@ async def test_response_started_before_phase_acknowledgement(charger):
     await switch.async_turn_on()
     charger.client.charger_config.side_effect = delayed
     assert await charger.evse_runtime.async_get_charger_config(SN, keys=[KEY]) is None
-    assert switch.is_on is False
+    assert switch.is_on is True
     assert charger.control_updates.status(SN) == "pending"
     charger.control_updates.cleanup()
 
@@ -173,7 +173,7 @@ async def test_stuck_request_resumes_normal_config_polling(charger):
     await switch.async_turn_on()
     charger.client.charger_config.return_value = [phase("auto", 2)]
     await read(charger)
-    assert switch.available and switch.is_on is False
+    assert switch.available and switch.is_on is True
     update = charger.control_updates.updates[("automatic_phase_switching", SN)]
     update.status = "unconfirmed"
     assert not switch.available
@@ -270,12 +270,12 @@ async def test_phase_read_during_submission_preserves_other_settings(charger):
         assert await charger.evse_runtime.async_get_charger_config(
             SN, keys=[KEY, DEFAULT_CHARGE_LEVEL_SETTING]
         ) == {DEFAULT_CHARGE_LEVEL_SETTING: 16}
-        assert switch.is_on is False
+        assert switch.is_on is True
         return {"data": [phase("auto", 2)]}
 
     charger.client.set_automatic_phase_switching.side_effect = submit
     await switch.async_turn_on()
-    assert switch.is_on is False
+    assert switch.is_on is True
     assert charger.control_updates.status(SN) == "pending"
     await read(charger)
     assert switch.is_on is True
@@ -303,7 +303,7 @@ async def test_ambiguous_phase_rows_do_not_confirm_or_replace_state(charger):
     await switch.async_turn_on()
     charger.client.charger_config.return_value = [phase("3"), phase("auto")]
     assert await read(charger) == {SN: {}}
-    assert switch.is_on is False
+    assert switch.is_on is True
     assert charger.control_updates.status(SN) == "pending"
     charger.control_updates.cleanup()
 
@@ -315,3 +315,25 @@ async def test_phase_readiness_tracks_incoming_wiring(charger):
         charger.publish_enrichment({SN: {**charger.data[SN], "phase_count": count}})
         assert (key in charger.integration_snapshot.evse_control_readiness) is available
         assert switch.available is available
+
+
+async def test_phase_switch_publishes_before_write_and_stays_on(
+    hass, charger, charger_auth_entity
+):
+    mount, _ = charger_auth_entity
+    switch = await read_switch(charger)
+
+    async def submit(*args, **kwargs):
+        assert hass.states.get(switch.entity_id).state == "on"
+        return {"data": [phase("auto", 2)]}
+
+    charger.client.set_automatic_phase_switching.side_effect = submit
+    async with mount("switch", switch):
+        assert hass.states.get(switch.entity_id).state == "off"
+        await switch.async_turn_on()
+        for row in (dict(phase("3", 2), reqValue="auto"), phase("3"), phase("auto")):
+            charger.client.charger_config.return_value = [row]
+            await read(charger)
+            charger.async_update_listeners()
+            assert hass.states.get(switch.entity_id).state == "on"
+        assert charger.control_updates.status(SN) == "idle"
