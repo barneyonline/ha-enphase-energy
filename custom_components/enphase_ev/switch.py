@@ -25,6 +25,7 @@ from .battery_schedule_editor import (
 )
 from .control_updates import control_request_status
 from .const import DOMAIN
+from .ev_battery_preferences import EV_BATTERY_PREFERENCE_CONTROL
 from .entity import (
     battery_write_access_explicitly_denied as _battery_write_access_explicitly_denied,
 )
@@ -1270,7 +1271,7 @@ class GreenBatterySwitch(EnphaseBaseEntity, SwitchEntity):  # type: ignore[misc]
             return bool(
                 _switch_value(
                     self._coord,
-                    "ev_battery_preference",
+                    EV_BATTERY_PREFERENCE_CONTROL,
                     self._coord.battery_ev_charge_enabled,
                 )
             )

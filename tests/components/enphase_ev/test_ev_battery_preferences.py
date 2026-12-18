@@ -1745,3 +1745,39 @@ async def test_shared_toggle_progress(coordinator_factory, outcome):
             assert not switch.is_on and not other.is_on
             assert not prefs.displayed_enabled
     coord.control_updates.cleanup()
+
+
+@pytest.mark.parametrize(
+    "entity_type",
+    [
+        GreenBatterySwitch,
+        ChargeFromGridSwitch,
+        ChargeFromGridScheduleSwitch,
+        DischargeToGridScheduleSwitch,
+        RestrictBatteryDischargeScheduleSwitch,
+    ],
+)
+async def test_pending_ai_rejects_toggle_without_publishing_intent(
+    coordinator_factory, entity_type
+):
+    coord = coordinator_factory()
+    coord.battery_state._battery_user_is_owner = True
+    coord.battery_runtime.ev_preferences.observe(payload())
+    coord.battery_state._battery_pending_profile = "ai_optimisation"
+    assert not coord.battery_ai_optimisation_active
+    switch = (
+        entity_type(coord, RANDOM_SERIAL)
+        if entity_type is GreenBatterySwitch
+        else entity_type(coord)
+    )
+    assert switch.extra_state_attributes["read_only"]
+    original = switch.is_on
+    published = []
+    remove = coord.async_add_listener(lambda: published.append(switch.is_on))
+    try:
+        with pytest.raises(ServiceValidationError):
+            await (switch.async_turn_off() if original else switch.async_turn_on())
+        assert all(value == original for value in published)
+        assert not coord.control_updates.attributes()
+    finally:
+        remove()

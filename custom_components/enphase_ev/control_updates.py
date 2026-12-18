@@ -28,6 +28,9 @@ from .scalar_helpers import mapping_or_empty
 if TYPE_CHECKING:
     from .evse_runtime import EvseRuntime
 
+_AI_MANAGED_GRID_SWITCHES = frozenset(
+    {"charge_from_grid", "cfg_schedule", "dtg_schedule", "rbd_schedule"}
+)
 CONFIRMATION_WINDOW_S = 600.0
 FAILURE_DISPLAY_S = 600.0
 _P = ParamSpec("_P")
@@ -569,6 +572,16 @@ def tracked_control(
                 runtime is None
                 or not getattr(coord, "runtime_active", True)
                 or active == (runtime, task, group_key, serial)
+            ):
+                return await invoke()
+            # A pending AI profile can make grid toggles read-only before the
+            # displayed profile changes. Let the setter reject the command
+            # with its own validation error without publishing a switch intent.
+            if (
+                control in _AI_MANAGED_GRID_SWITCHES
+                and "enabled" in arguments
+                and getattr(coord, "battery_ai_optimisation_blocks_writes", False)
+                is True
             ):
                 return await invoke()
             requested = requested_control_values(

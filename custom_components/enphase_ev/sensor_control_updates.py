@@ -8,6 +8,7 @@ from homeassistant.components.sensor import SensorDeviceClass, SensorEntity
 from homeassistant.helpers.entity import EntityCategory
 
 from .const import DOMAIN
+from .ev_battery_preferences import EV_BATTERY_PREFERENCE_CONTROL
 from .coordinator import EnphaseCoordinator
 from .entity import EnphaseBaseEntity
 from .export_limit_runtime import ExportLimitRuntime
@@ -157,7 +158,7 @@ class EnphaseChargerUpdateStatusSensor(EnphaseBaseEntity, SensorEntity):  # type
         updates = self._coord.control_updates.attributes(self._sn)
         # Enphase exposes these settings site-wide on charger switches.
         shared = self._coord.control_updates.attributes()
-        for control in ("storm_evse", "ev_battery_preference"):
+        for control in ("storm_evse", EV_BATTERY_PREFERENCE_CONTROL):
             if control in shared:
                 updates[control] = shared[control]
         return {"updates": updates}

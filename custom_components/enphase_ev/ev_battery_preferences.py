@@ -21,6 +21,8 @@ from .api_client.common import (
 )
 from .api_client.errors import EnlightenReadSuperseded
 
+EV_BATTERY_PREFERENCE_CONTROL = "ev_battery_preference"
+
 if TYPE_CHECKING:
     from .battery_runtime import BatteryRuntime
 
@@ -81,10 +83,11 @@ class EVBatteryPreferences:
         fields = _ev_preference_fields(data)
         self.value = _parse_ev_preference(fields)
         tracker = getattr(self.runtime.coordinator, "control_updates", None)
-        key = ("ev_battery_preference", None)
-        if self.value is not None and tracker is not None and key in tracker.updates:
+        if self.value is not None and tracker is not None:
             # A late settings read can change the confirmed value after a failed write.
-            tracker.record_confirmed_values(key, {"enabled": self.value.enabled})
+            tracker.record_confirmed_values(
+                (EV_BATTERY_PREFERENCE_CONTROL, None), {"enabled": self.value.enabled}
+            )
         if data is None:
             return
         flag = data.get("isUseBatteryForEVSESupported")
@@ -198,12 +201,13 @@ class EVBatteryPreferences:
     async def _write_scope(self, enabled: bool | None) -> AsyncIterator[None]:
         """Serialize paired settings and publish switch intent only for toggles."""
         async with self._lock:
+            self.runtime.assert_ai_managed_settings_writable()
             coord = self.runtime.coordinator
             tracker = getattr(coord, "control_updates", None)
             if enabled is None or tracker is None or not coord.runtime_active:
                 yield
                 return
-            key = ("ev_battery_preference", None)
+            key = (EV_BATTERY_PREFERENCE_CONTROL, None)
             update = tracker.begin(
                 *key,
                 {"enabled": enabled},
@@ -224,7 +228,6 @@ class EVBatteryPreferences:
     ) -> None:
         """Read companions inside the lock and expose only authoritative state."""
         async with self._write_scope(enabled):
-            self.runtime.assert_ai_managed_settings_writable()
             coord = self.runtime.coordinator
             try:
                 with evse_write_readback_scope(require_capability=False):
