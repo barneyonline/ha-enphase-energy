@@ -19,11 +19,21 @@ between Enphase report timestamps. For example, 50 Wh over 300 seconds is
 Daily bucket width describes the aggregation period and can contain several
 closer report timestamps for the current partial day. A valid interval with
 unchanged counters can report 0 W. After the integration publishes a reading,
-missing channels or an invalid interval make the group unavailable. A reconciled
-decrease in the current day's counters on an advancing report clock resets both
-calculations and seeds a new power baseline. During a verified revision, the last
-measured readings stay visible with their original timestamps. They expire at
-the normal deadline.
+missing channels or an invalid interval make the group unavailable.
+
+Enphase sometimes corrects the split between two directions. For example,
+if grid charging falls by 1 Wh and solar charging rises by 51 Wh while the
+charge meter advances by 50 Wh, only 50 Wh counts as new solar charging.
+Over five minutes this gives 600 W from solar and 0 W from the grid.
+The same rule applies to discharge. Each corrected pair must match the
+direct change to within 0.000000001 Wh. Neither direct total may fall and
+at least one must advance. The integration checks corrections between
+short reports as well as across the calculation window. A verified short
+transfer updates the dropout protection immediately. On restart, a window
+with a partial correction starts again from a fresh baseline.
+
+Other corrections restart the calculation. During a plausible revision,
+the last measured readings keep their original timestamps and expiry.
 Power updates after a full, reconciled window following the new baseline. The
 counters for one or both directions and their direct aggregate can fall during
 a cloud dropout, sometimes over successive reports. The group waits for both
@@ -58,7 +68,19 @@ can resume from a fresh window on the current local day. Both ends of the
 window must have complete, reconciled counters. A changed historical record
 still needs confirmation before a new window begins.
 
-In a downloaded diagnostic report, first check
+In downloaded diagnostics, `site_energy.meta.directional_power_last_revision`
+records the latest decrease between comparable same-day reports with
+advancing timestamps accepted for power validation since setup. A trusted
+restart checkpoint can supply the previous counters. A repeated timestamp
+with changed counters instead produces `same_clock_revision`.
+`reported_at_utc` identifies the Enphase report and `decreases_wh` lists
+the affected counters and the amount each fell. The `action` is
+`net_reallocation` when the calculation removes a transfer or `reset_window`
+when it must restart. A net reallocation still needs to pass the usual
+window and plausibility checks. This record can coexist with a historical
+gap and remains visible after recovery.
+
+For the latest fetch, first check
 `site_energy.fetch.directional_battery_issue` for a rejected fetch. A rejected
 fetch preserves metadata from the last accepted report. For that report,
 check `site_energy.meta.directional_battery_issue`. For example,

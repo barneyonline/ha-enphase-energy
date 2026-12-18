@@ -8,6 +8,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 import math
 from types import MappingProxyType
+from typing import Literal, TypedDict
 
 from .const import CLOUD_TELEMETRY_STALE_AFTER_S
 from .directional_battery_energy import (
@@ -67,11 +68,20 @@ class DirectionalBatteryPowerSnapshot:
         return self.readings.average if self.readings is not None else None
 
 
+class _CounterRevision(TypedDict):
+    reported_at_utc: str
+    decreases_wh: dict[str, float]
+    action: Literal["reset_window", "net_reallocation"]
+
+
 class DirectionalBatteryPower:
     """Derive watts from fresh, independently reconciled source intervals."""
 
     def __init__(self, minimum_window_seconds: float) -> None:
         self._minimum_window_seconds = minimum_window_seconds
+        self.last_revision: _CounterRevision | None = None
+        self._corrected_pairs: set[str] = set()
+        self._depressed_meters: set[str] = set()
         self._baseline: DirectionalBatteryPowerReport | None = None
         self._last_report: DirectionalBatteryPowerReport | None = None
         self._source_cursor: datetime | None = None
@@ -117,6 +127,9 @@ class DirectionalBatteryPower:
         if (
             readings is not None
             and baseline is not None
+            # A partial correction needs its validation history after restart.
+            and not self._depressed_meters
+            and not self._corrected_pairs
             and readings.interval.reported_at == baseline.reported_at
         ):
             return baseline
@@ -289,8 +302,23 @@ class DirectionalBatteryPower:
                 ),
             )
 
-    def _reset_window(self, *, retain_for_revision: bool = False) -> None:
-        self._baseline = None
+    def _set_baseline(self, baseline: DirectionalBatteryPowerReport | None) -> None:
+        """Remember meter drops across short reports and verified idle windows."""
+        self._baseline = baseline
+        self._depressed_meters = {
+            key
+            for key, reference in self._recovery_references.items()
+            if baseline is not None and baseline.wh[key] < reference.wh.get(key, 0.0)
+        }
+
+    def _reset_window(
+        self,
+        *,
+        retain_for_revision: bool = False,
+        baseline: DirectionalBatteryPowerReport | None = None,
+    ) -> None:
+        self._set_baseline(baseline)
+        self._corrected_pairs.clear()
         self._next_readings = None
         self._retaining_for_revision = retain_for_revision
         if not retain_for_revision:
@@ -370,14 +398,15 @@ class DirectionalBatteryPower:
             return None
         baseline = self._baseline
         previous = self._last_report or baseline
-        if (
-            baseline is None
-            and restart_baseline is not None
-            and restart_baseline.scope == scope
-            and previous is None
-        ):
+        if previous is None:
+            # A trusted recovery checkpoint can explain a decrease even before
+            # the first displayed window. It cannot by itself seed watts.
             previous = self._restored_previous(report, startup)
-            if previous is not None:
+            if (
+                previous is not None
+                and restart_baseline is not None
+                and restart_baseline.scope == scope
+            ):
                 baseline = restart_baseline
         self._source_cursor = report.reported_at
         self._last_report = report
@@ -390,11 +419,20 @@ class DirectionalBatteryPower:
         self._recovery_scope = scope
         if source_signature is not None:
             self._observed_signatures.append(source_signature)
-        revised = (
-            previous is not None
-            and previous.scope == scope
-            and any(value < previous.wh[field] for field, value in report.wh.items())
-        )
+        decreases: dict[str, float] = {}
+        if previous is not None and previous.scope == scope:
+            decreases = {
+                field: previous.wh[field] - value
+                for field, value in report.wh.items()
+                if value < previous.wh[field]
+            }
+        revised = bool(decreases)
+        if revised:
+            self.last_revision = {
+                "reported_at_utc": report.reported_at.isoformat(),
+                "decreases_wh": decreases,
+                "action": "reset_window",
+            }
         retain_for_revision = (
             self._retaining_for_revision or revised
         ) and self._can_retain_revision(report, previous)
@@ -414,19 +452,42 @@ class DirectionalBatteryPower:
             >= CLOUD_TELEMETRY_STALE_AFTER_S
             or (received_at - baseline.reported_at).total_seconds()
             >= CLOUD_TELEMETRY_STALE_AFTER_S
-            or revised
         ):
-            self._reset_window(retain_for_revision=retain_for_revision)
-            self._baseline = report
+            self._reset_window(retain_for_revision=retain_for_revision, baseline=report)
             return None
 
         seconds = (report.reported_at - baseline.reported_at).total_seconds()
+        corrected = {
+            key
+            for key, fields in _AGGREGATE_PAIRS.items()
+            if any(field in decreases for field in (key, *fields))
+        }
+        self._corrected_pairs.update(corrected)
+        deltas = _window_deltas(report, baseline, self._corrected_pairs)
+        if self._corrected_pairs:
+            assert previous is not None and self.last_revision is not None
+            # Check a correction against its immediate predecessor as well
+            # as the entire window, even if later growth masks the decrease.
+            if (
+                deltas is None
+                or any(deltas[key] > 0 for key in self._depressed_meters)
+                or (
+                    corrected
+                    and previous is not baseline
+                    and _window_deltas(report, previous, corrected) is None
+                )
+            ):
+                self.last_revision = {**self.last_revision, "action": "reset_window"}
+                self._reset_window(
+                    retain_for_revision=retain_for_revision, baseline=report
+                )
+                return None
+            self.last_revision = {**self.last_revision, "action": "net_reallocation"}
+        assert deltas is not None
         if seconds < self._minimum_window_seconds:
             self._baseline = baseline
             return None
-        deltas = {
-            field: value - baseline.wh[field] for field, value in report.wh.items()
-        }
+        self._corrected_pairs.clear()
         watts: dict[str, int] = {}
         for aggregate, fields in _AGGREGATE_PAIRS.items():
             pair_watts = _pair_watts(deltas, seconds, aggregate, fields)
@@ -434,7 +495,7 @@ class DirectionalBatteryPower:
                 self._reset_window()
                 return DirectionalBatteryIssue("window_mismatch", aggregate, day)
             watts.update(pair_watts)
-        self._baseline = report
+        self._set_baseline(report)
         self._retaining_for_revision = False
         self._revision_anchor = None
         validation = {
@@ -456,6 +517,9 @@ class DirectionalBatteryPower:
                 return DirectionalBatteryIssue("power_outlier", field, day)
 
         for aggregate, fields in _AGGREGATE_PAIRS.items():
+            # A quiet window below the trusted meter cannot lower its floor.
+            if aggregate in self._depressed_meters:
+                continue
             trusted = self._recovery_references[aggregate]
             confirmed = {
                 field for field in fields if validation[field].confirmed_extreme
@@ -477,13 +541,11 @@ class DirectionalBatteryPower:
         averaged_watts: dict[str, int] = {}
         window = seconds
         for field, average in self._averages.items():
-            if not average.samples:
-                average.add(
-                    baseline.reported_at.timestamp(),
-                    baseline.wh[field],
-                    "source",
-                )
-            average.add(report.reported_at.timestamp(), report.wh[field], "source")
+            average.accumulate_verified_increment(
+                baseline.reported_at.timestamp(),
+                report.reported_at.timestamp(),
+                deltas[field],
+            )
             value = average.value()
             assert value is not None
             averaged_watts[field], window = value
@@ -507,9 +569,10 @@ class DirectionalBatteryPower:
             return None
         wh: dict[str, float] = {}
         for aggregate in _AGGREGATE_PAIRS:
-            pair = startup.pairs[aggregate]
+            pair = startup.pairs.get(aggregate)
             if (
-                pair.held
+                pair is None
+                or pair.held
                 or pair.reported_at != startup.reported_at
                 or aggregate not in pair.wh
             ):
@@ -619,18 +682,22 @@ def _advance_pair_reference(
         and report.wh[aggregate] < reference.aggregate_floor_wh
     )
     deltas = {field: report.wh[field] - value for field, value in reference.wh.items()}
+    direction_decreased = any(deltas[field] < 0 for field in fields)
     held = (
         reference.held
         or below_aggregate_floor
-        or (
-            any(deltas[field] < 0 for field in fields)
-            and (aggregate not in deltas or deltas[aggregate] < 0)
-        )
+        or (direction_decreased and (aggregate not in deltas or deltas[aggregate] < 0))
     )
     elapsed = (report.reported_at - reference.reported_at).total_seconds()
     allowed_elapsed = power_recovery_elapsed(
         elapsed, reference.max_elapsed_seconds, minimum_window_seconds
     )
+    # Checkpoint a verified transfer even before the minimum window. Otherwise
+    # a dropout followed by a return to this report could look like new Wh.
+    if not held and direction_decreased:
+        net = _net_pair(deltas, aggregate)
+        if net is not None:
+            deltas.update(net)
     if not _counter_advances_are_plausible(deltas, allowed_elapsed, fields, totals):
         # The directional jump is visible even while the direct aggregate
         # lags. Retain this time allowance until the jump is resolved.
@@ -667,6 +734,39 @@ def _confirm_pair_revision(
         if not _counter_advances_are_plausible(deltas, elapsed, fields, totals):
             return reference
     return _pair_reference(report, aggregate, fields)
+
+
+def _window_deltas(
+    report: DirectionalBatteryPowerReport,
+    baseline: DirectionalBatteryPowerReport,
+    corrected: set[str],
+) -> dict[str, float] | None:
+    """Return new Wh only, excluding independently verified transfers."""
+    deltas = {field: value - baseline.wh[field] for field, value in report.wh.items()}
+    if not corrected:
+        return deltas
+    if not any(deltas[key] > 0 for key in _AGGREGATE_PAIRS):
+        return None
+    for aggregate in corrected:
+        net = _net_pair(deltas, aggregate)
+        if net is None:
+            return None
+        deltas.update(net)
+    return deltas
+
+
+def _net_pair(deltas: Mapping[str, float], aggregate: str) -> dict[str, float] | None:
+    """Return directional increases corroborated by the direct counter."""
+    left, right = _AGGREGATE_PAIRS[aggregate]
+    direct = deltas[aggregate]
+    if direct < 0 or not math.isclose(
+        deltas[left] + deltas[right], direct, rel_tol=0, abs_tol=1e-9
+    ):
+        return None
+    if min(deltas[left], deltas[right]) < 0:
+        falling, growing = (left, right) if deltas[left] < 0 else (right, left)
+        return {falling: 0.0, growing: direct}
+    return {left: deltas[left], right: deltas[right]}
 
 
 def _pair_watts(
