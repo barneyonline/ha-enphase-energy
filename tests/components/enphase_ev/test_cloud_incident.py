@@ -1,6 +1,7 @@
 """Outage, recovery and frozen source regressions."""
 
 import asyncio
+import time
 from datetime import timedelta
 from types import SimpleNamespace
 from dataclasses import replace
@@ -325,3 +326,68 @@ async def test_idle_fallback_does_not_block_recovery(coordinator_factory, monkey
     assert coord.cloud_incident.phase == "recovering"
     coord.observe_cloud_incident(coord.data)
     assert EnphaseSiteServiceStatusSensor(coord).native_value == "ok"
+
+
+async def test_gateway_inventory_refresh_prevents_false_degradation(
+    coordinator_factory, monkeypatch
+):
+    coord = coordinator_factory(serials=[])
+    runtime = coord.inventory_runtime
+    start = dt_util.utcnow().replace(microsecond=0)
+    base = time.monotonic()
+    elapsed = 0
+    clock = SimpleNamespace(monotonic=lambda: base + elapsed)
+    monkeypatch.setattr("custom_components.enphase_ev.coordinator.time", clock)
+    monkeypatch.setattr("custom_components.enphase_ev.inventory_runtime.time", clock)
+    monkeypatch.setattr(dt_util, "utcnow", lambda: start + timedelta(seconds=elapsed))
+
+    def inventory(stamp):
+        gateway = {
+            "serial_number": "GW1",
+            "status": "normal",
+            "last_report": stamp.isoformat(),
+        }
+        return {"result": [{"type": "envoy", "devices": [gateway]}]}
+
+    recent = start + timedelta(minutes=29)
+    coord.client.devices_inventory = AsyncMock(
+        side_effect=[
+            inventory(start),
+            inventory(start),
+            inventory(recent),
+            inventory(recent),
+        ]
+    )
+    coord.client.phase_map_multiple_envoy = None
+
+    async def poll():
+        if runtime.devices_inventory_refresh_due():
+            await runtime._async_refresh_devices_inventory()
+        coord.observe_cloud_incident({})
+        return EnphaseSiteServiceStatusSensor(coord)
+
+    await poll()
+    assert coord.gateway_inventory_summary()["latest_reported"] == start
+    elapsed = 599
+    await poll()
+    assert coord.client.devices_inventory.await_count == 1
+    elapsed = 600
+    await poll()
+    assert coord.client.devices_inventory.await_count == 2
+    elapsed = 1800
+    sensor = await poll()
+    assert sensor.native_value == "ok"
+    assert coord.gateway_inventory_summary()["latest_reported"] == recent
+    elapsed = 3540
+    sensor = await poll()
+    assert coord.client.devices_inventory.await_count == 4
+    assert sensor.native_value == "degraded"
+    assert (
+        sensor.extra_state_attributes["stale_sources"]["gateway"] == recent.isoformat()
+    )
+    coord.note_endpoint_family_failure(
+        "inventory_topology", _activation_error(429, retry_after=1200)
+    )
+    elapsed += 601
+    await poll()
+    assert coord.client.devices_inventory.await_count == 4
