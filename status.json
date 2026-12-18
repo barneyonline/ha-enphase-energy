@@ -1,5 +1,5 @@
 {
-  "checked_at": "2026-12-18T19:29:17.674380Z",
+  "checked_at": "2026-12-18T23:00:32.470229Z",
   "checks": [
     {
       "affects": true,
@@ -295,6 +295,17 @@
       "group": "other",
       "name": "weather",
       "ok": true
+    },
+    {
+      "affects": false,
+      "affects_broad_outage": false,
+      "category": "vpp",
+      "endpoints": [
+        "vpp_lookup"
+      ],
+      "group": "other",
+      "name": "vpp",
+      "ok": false
     }
   ],
   "cooldowns": {},
@@ -1057,13 +1068,12 @@
       "category": "vpp",
       "check_group": "vpp",
       "check_mode": "all",
-      "error": "unavailable to account",
+      "error": "HTTP 406",
       "group": "other",
       "method": "GET",
       "name": "vpp_lookup",
-      "ok": null,
-      "outcome": "unavailable to account",
-      "status": 401,
+      "ok": false,
+      "status": 406,
       "url": "/vpp_lookup"
     },
     {
@@ -1099,16 +1109,16 @@
   ],
   "status": "Fully Operational",
   "summary": {
-    "checks_failed": 1,
+    "checks_failed": 2,
     "checks_failed_affecting": 0,
     "checks_failed_broad_outage": 0,
-    "checks_failed_non_affecting": 1,
+    "checks_failed_non_affecting": 2,
     "checks_ok": 24,
-    "checks_total": 25,
-    "endpoints_failed": 3,
+    "checks_total": 26,
+    "endpoints_failed": 4,
     "endpoints_ok": 42,
     "endpoints_total": 56,
-    "endpoints_unmeasured": 11,
+    "endpoints_unmeasured": 10,
     "rate_limited": 0
   }
 }
