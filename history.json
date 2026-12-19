@@ -1,15 +1,9 @@
 {
   "cooldowns": {},
   "current_status": "Fully Operational",
-  "generated_at": "2026-12-19T08:21:49.532699Z",
+  "generated_at": "2026-12-19T14:27:23.026732Z",
   "retention_days": 30,
   "samples": [
-    {
-      "checked_at": "2026-11-19T10:36:19.453235Z",
-      "checks_failed": 0,
-      "failed_check_names": [],
-      "status": "Fully Operational"
-    },
     {
       "checked_at": "2026-11-19T19:20:54.847542Z",
       "checks_failed": 0,
@@ -904,6 +898,41 @@
     },
     {
       "checked_at": "2026-12-19T08:21:49.532699Z",
+      "checks_failed": 1,
+      "failed_check_names": [
+        "activation"
+      ],
+      "services": {
+        "activation": false,
+        "alarms": true,
+        "arrays": true,
+        "auth": true,
+        "battery_config": true,
+        "battery_runtime": true,
+        "bootstrap": true,
+        "discovery": true,
+        "events": true,
+        "evse_management": true,
+        "evse_runtime": true,
+        "evse_timeseries": true,
+        "export_limit": true,
+        "grid_outage": true,
+        "inventory": true,
+        "microinverters": true,
+        "session_history": true,
+        "site_energy": true,
+        "site_live": true,
+        "system_dashboard": true,
+        "system_dashboard_details": true,
+        "system_dashboard_tree": true,
+        "tariff": true,
+        "topology": true,
+        "weather": true
+      },
+      "status": "Fully Operational"
+    },
+    {
+      "checked_at": "2026-12-19T14:27:23.026732Z",
       "checks_failed": 1,
       "failed_check_names": [
         "activation"
