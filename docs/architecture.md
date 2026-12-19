@@ -1183,7 +1183,9 @@ allows discovery again. Total capacity and connectivity sensors are unaffected.
 
 `sensor_inverter_array.py` discovers per-array production sensors from authoritative
 inverter inventory on coordinator updates, including array-name changes with
-unchanged serials. Trimmed array names determine collision-resistant site-scoped
+unchanged serials. The inventory runtime reuses one array membership index across
+discovery and entity reads and rebuilds it when array assignments change.
+Trimmed array names determine collision-resistant site-scoped
 entity identities; unnamed members are excluded. Array energy is independent of
 individual energy sensor enablement. Array power is also created independently
 of the individual microinverter power option and remains registered when that
@@ -1192,6 +1194,9 @@ instead of losing their registry history. A total requires valid values from eve
 member; an entity-owned timer expires power at the oldest member's telemetry
 deadline, bounded by the provider measurement timestamp when present as well as
 the successful fetch time. Refetching an old measurement does not renew it.
+Individual and array power sensors compare the underlying receipt and provider
+deadlines when scheduling expiry so small clock-conversion differences do not
+replace an existing timer.
 Lifetime sums use `total`, rather than `total_increasing`, because an
 inventory change can lower the sum without representing a meter reset.
 
@@ -1401,6 +1406,9 @@ cooldown.
 Concurrent refreshes share one acquisition and consumers receive detached data,
 so entries cannot modify one another's public catalog cache. Authentication and
 site telemetry are never part of this shared cache.
+The separate IQ Gateway firmware progress reader honors provider Retry-After
+deadlines, including during a forced refresh. Normal polling waits for the
+later of that deadline and the local failure cooldown.
 
 The catalog generator currently discovers an authoritative IQ Gateway software
 source. Enphase's global documentation product facets do not expose an IQ EV Charger

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from abc import abstractmethod
 from datetime import datetime
 import math
 from typing import Any, cast
@@ -17,6 +18,7 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import DOMAIN
 from .coordinator import EnphaseCoordinator
+from .inverter_power import InverterPower
 from .inverter_telemetry_cooldown import inverter_telemetry_status_attributes
 from .runtime_helpers import (
     coerce_optional_text as _gateway_clean_text,
@@ -40,7 +42,23 @@ def _microinverter_device_info(coord: EnphaseCoordinator) -> DeviceInfo:
     )
 
 
-class EnphaseInverterTelemetrySensor(_SiteBaseEntity):
+class InverterSensor(_SiteBaseEntity):
+    """Use the same power expiry rules for individuals and arrays."""
+
+    @abstractmethod
+    def _power_reading(self) -> InverterPower | None:
+        """Return the measurement that bounds freshness, if any."""
+
+    def _freshness_deadline(self) -> datetime | None:
+        return self._freshness_schedule()[0]
+
+    def _freshness_schedule(self) -> tuple[datetime | None, object]:
+        if reading := self._power_reading():
+            return reading.deadline, reading.expiry_key
+        return None, None
+
+
+class EnphaseInverterTelemetrySensor(InverterSensor):
     """Optional live parameter telemetry for one microinverter."""
 
     _attr_has_entity_name = True
@@ -73,9 +91,8 @@ class EnphaseInverterTelemetrySensor(_SiteBaseEntity):
         telemetry = self._snapshot().get("telemetry")
         return dict(telemetry) if isinstance(telemetry, dict) else {}
 
-    def _freshness_deadline(self) -> datetime | None:
-        reading = self._coord.inverter_power((self._sn,))
-        return reading.deadline if reading else None
+    def _power_reading(self) -> InverterPower | None:
+        return self._coord.inverter_power((self._sn,))
 
     @property
     def available(self) -> bool:
@@ -84,12 +101,12 @@ class EnphaseInverterTelemetrySensor(_SiteBaseEntity):
                 self._coord.last_update_success
                 or self._coord.last_success_utc is not None
             )
-            and (self._telemetry() or self._coord.inverter_power((self._sn,)))
+            and (self._telemetry() or self._power_reading())
         )
 
     @property
     def native_value(self) -> float | None:
-        reading = self._coord.inverter_power((self._sn,))
+        reading = self._power_reading()
         return reading.watts if reading else None
 
     @property

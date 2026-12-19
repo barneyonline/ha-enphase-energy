@@ -12,6 +12,7 @@ from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from functools import partial
+from types import MappingProxyType
 from typing import TYPE_CHECKING, TypeVar, cast
 from zoneinfo import ZoneInfo
 
@@ -218,6 +219,11 @@ class InventoryRuntime:
         self._inverter_parameter_last_request_mono: float | None = None
         self._inverter_diagnostic_attempts: dict[str, float] = {}
         self._expired_inverter_power: dict[str, datetime] = {}
+        self._inverter_array_source: object = None
+        self._inverter_array_names: dict[str, str] = {}
+        self._inverter_array_members: Mapping[str, tuple[str, ...]] = MappingProxyType(
+            {}
+        )
         self._unverified_gateway_serials: frozenset[str] = frozenset()
         self._gateway_inventory_empty = False
         self._gateway_inventory_observed = False
@@ -4595,6 +4601,30 @@ class InventoryRuntime:
         serials = [str(sn) for sn in order_values if sn in data]
         serials.extend(str(sn) for sn in data.keys())
         return [sn for sn in dict.fromkeys(serials) if sn]
+
+    def inverter_array_members(self) -> Mapping[str, tuple[str, ...]]:
+        """Group normalized inverter rows once per change in array assignment."""
+        data = self._coordinator_backed_attr("_inverter_data")
+        # Refresh replaces the published mapping even when only telemetry changes.
+        if data is not self._inverter_array_source:
+            rows = data.items() if isinstance(data, dict) else ()
+            names: dict[str, str] = {}
+            for serial, snapshot in rows:
+                name = (
+                    snapshot.get("array_name") if isinstance(snapshot, dict) else None
+                )
+                if isinstance(name, str) and (name := name.strip()):
+                    names[serial] = name
+            if names != self._inverter_array_names:
+                groups: dict[str, list[str]] = {}
+                for serial in sorted(names):
+                    groups.setdefault(names[serial], []).append(serial)
+                self._inverter_array_members = MappingProxyType(
+                    {name: tuple(serials) for name, serials in groups.items()}
+                )
+                self._inverter_array_names = names
+            self._inverter_array_source = data
+        return self._inverter_array_members
 
     def inverter_power(self, members: tuple[str, ...]) -> InverterPower | None:
         """Share expiry evidence between individual and array sensors."""
