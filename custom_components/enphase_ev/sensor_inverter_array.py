@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from collections.abc import Mapping
 import hashlib
 import math
 from typing import Any
@@ -14,20 +14,17 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from .entity import callback
 from .coordinator import EnphaseCoordinator
 from .runtime_data import EnphaseConfigEntry
-from .sensor_base import EnphaseSiteSensorEntity
-from .serial_discovery import active_inverter_serials_for_cleanup
+from .inverter_power import InverterPower
+from .sensor_inverter import InverterSensor
+from .serial_discovery import inverter_inventory_authority
 from .runtime_helpers import inventory_type_available
 
 
-def array_members(coord: EnphaseCoordinator) -> dict[str, tuple[str, ...]]:
-    """Group authoritative inventory by its exact nonempty array name."""
-    groups: dict[str, list[str]] = {}
-    for serial in sorted(active_inverter_serials_for_cleanup(coord) or ()):
-        snapshot = coord.inverter_data(serial) or {}
-        name = snapshot.get("array_name")
-        if isinstance(name, str) and name.strip():
-            groups.setdefault(name.strip(), []).append(serial)
-    return {name: tuple(serials) for name, serials in groups.items()}
+def array_members(coord: EnphaseCoordinator) -> Mapping[str, tuple[str, ...]]:
+    """Expose cached membership only while inverter inventory is authoritative."""
+    if not inverter_inventory_authority(coord):
+        return {}
+    return coord.inverter_array_members()
 
 
 def _key(name: str, power: bool) -> str:
@@ -36,7 +33,7 @@ def _key(name: str, power: bool) -> str:
     return f"inverter_array_{'power' if power else 'energy'}_{identity}"
 
 
-class EnphaseInverterArraySensor(EnphaseSiteSensorEntity):
+class EnphaseInverterArraySensor(InverterSensor):
     """A complete sum of inverter production for one named array."""
 
     def __init__(
@@ -64,11 +61,10 @@ class EnphaseInverterArraySensor(EnphaseSiteSensorEntity):
     def _members(self) -> tuple[str, ...]:
         return array_members(self._coord).get(self._array_name, ())
 
-    def _freshness_deadline(self) -> datetime | None:
+    def _power_reading(self) -> InverterPower | None:
         if not self._power:
             return None
-        reading = self._coord.inverter_power(self._members())
-        return reading.deadline if reading else None
+        return self._coord.inverter_power(self._members())
 
     @property
     def available(self) -> bool:
@@ -79,20 +75,20 @@ class EnphaseInverterArraySensor(EnphaseSiteSensorEntity):
                     self._coord.last_update_success
                     or self._coord.last_success_utc is not None
                 )
-                and self._coord.inverter_power(self._members()) is not None
+                and self._power_reading() is not None
             )
         return bool(super().available and self.native_value is not None)
 
     @property
     def native_value(self) -> float | None:
-        members = self._members()
         if self._power:
-            reading = self._coord.inverter_power(members)
+            reading = self._power_reading()
             return (
                 round(reading.watts, 3)
                 if reading and reading.watts is not None
                 else None
             )
+        members = self._members()
         if not members:
             return None
         values: list[float] = []

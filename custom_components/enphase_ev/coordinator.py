@@ -3621,6 +3621,10 @@ class EnphaseCoordinator(
     def iter_inverter_serials(self) -> list[str]:
         return self.inventory_runtime.iter_inverter_serials()
 
+    def inverter_array_members(self) -> Mapping[str, tuple[str, ...]]:
+        """Return the current read-only array membership index."""
+        return self.inventory_runtime.inverter_array_members()
+
     def inverter_power(self, members: tuple[str, ...]) -> InverterPower | None:
         return self.inventory_runtime.inverter_power(members)
 

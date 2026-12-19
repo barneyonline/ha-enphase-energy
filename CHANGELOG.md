@@ -4,6 +4,11 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+### 🐛 Bug fixes
+
+- IQ Gateway firmware polling now honors Enphase's longer retry delays after a failed request.
+- Solar array sensors reuse inverter membership and keep the expiry timer for unchanged power readings.
+
 ## v5.8.6 - 2026-12-19
 
 ### 🐛 Bug fixes

@@ -55,6 +55,7 @@ class EnphaseSiteSensorEntity(CoordinatorEntity, SensorEntity):  # type: ignore[
         self._type_key = type_key
         self._cancel_freshness_expiry: Callable[[], None] | None = None
         self._scheduled_freshness_deadline: datetime | None = None
+        self._scheduled_freshness_key: object = None
         self._source_first_observed: datetime | None = None
         self._attr_unique_id = f"{DOMAIN}_site_{coord.site_id}_{key}"
 
@@ -108,28 +109,38 @@ class EnphaseSiteSensorEntity(CoordinatorEntity, SensorEntity):  # type: ignore[
             else None
         )
 
+    def _freshness_schedule(self) -> tuple[datetime | None, object]:
+        """Return the deadline and its identity across coordinator updates."""
+        deadline = self._freshness_deadline()
+        return deadline, deadline
+
+    def _clear_freshness_expiry(self, *, fired: bool = False) -> None:
+        if not fired and self._cancel_freshness_expiry is not None:
+            self._cancel_freshness_expiry()
+        self._cancel_freshness_expiry = None
+        self._scheduled_freshness_deadline = None
+        self._scheduled_freshness_key = None
+
     @callback
     def _schedule_freshness_expiry(self) -> None:
-        deadline = self._freshness_deadline()
-        if (
-            self._cancel_freshness_expiry is not None
-            and deadline == self._scheduled_freshness_deadline
+        deadline, key = self._freshness_schedule()
+        if self._cancel_freshness_expiry is not None and (
+            deadline == self._scheduled_freshness_deadline
+            or key == self._scheduled_freshness_key
         ):
+            self._scheduled_freshness_key = key
             return
-        if self._cancel_freshness_expiry is not None:
-            self._cancel_freshness_expiry()
-            self._cancel_freshness_expiry = None
-        self._scheduled_freshness_deadline = None
+        self._clear_freshness_expiry()
         if self.hass is None or deadline is None or deadline <= dt_util.utcnow():
             return
 
         @callback
         def expire(_now: datetime) -> None:
-            self._cancel_freshness_expiry = None
-            self._scheduled_freshness_deadline = None
+            self._clear_freshness_expiry(fired=True)
             self._handle_freshness_expiry()
 
         self._scheduled_freshness_deadline = deadline
+        self._scheduled_freshness_key = key
         self._cancel_freshness_expiry = async_track_point_in_utc_time(
             self.hass, expire, deadline
         )
@@ -146,10 +157,7 @@ class EnphaseSiteSensorEntity(CoordinatorEntity, SensorEntity):  # type: ignore[
         self._schedule_freshness_expiry()
 
     async def async_will_remove_from_hass(self) -> None:
-        if self._cancel_freshness_expiry is not None:
-            self._cancel_freshness_expiry()
-            self._cancel_freshness_expiry = None
-        self._scheduled_freshness_deadline = None
+        self._clear_freshness_expiry()
         await super().async_will_remove_from_hass()
 
     @callback

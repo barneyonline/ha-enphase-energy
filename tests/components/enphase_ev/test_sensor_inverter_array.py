@@ -145,7 +145,10 @@ async def test_discovery_independent_of_microinverter_power_option(
     assert all(entity.entity_registry_enabled_default for entity in added)
     callbacks[0]()
     assert len(added) == 4
-    array_coord._inverter_data["C"]["array_name"] = "East"
+    array_coord._inverter_data = {
+        **array_coord._inverter_data,
+        "C": {**array_coord._inverter_data["C"], "array_name": "East"},
+    }
     callbacks[0]()
     assert len(added) == 6
     assert {entity._array_name for entity in added} == {"North", "West", "East"}
@@ -291,3 +294,108 @@ async def test_expiry_survives_eviction_before_sensor_creation(array_coord):
     ):
         assert sensor.available
         assert sensor.native_value is None
+
+
+def test_array_membership_cache_follows_authoritative_inventory(array_coord):
+    class CountedRows(dict):
+        scans = 0
+
+        def items(self):
+            self.scans += 1
+            return super().items()
+
+    rows = CountedRows(array_coord._inverter_data)
+    array_coord._inverter_data = rows
+    membership = array_members(array_coord)
+    assert membership == {"North": ("A", "B"), "West": ("C",)}
+
+    energy = EnphaseInverterArraySensor(array_coord, "North")
+    power = EnphaseInverterArraySensor(array_coord, "North", power=True)
+    for _ in range(5):
+        assert array_members(array_coord) is membership
+        assert energy.available and power.available
+        assert energy.native_value == 3.003
+        assert power.native_value == 250
+        assert energy.extra_state_attributes["inverter_count"] == 2
+        assert power._freshness_deadline() is not None
+    assert rows.scans == 1
+
+    array_coord._inverter_data = {
+        **rows,
+        "A": {**rows["A"], "lifetime_production_wh": 2000},
+    }
+    assert array_members(array_coord) is membership
+    assert energy.native_value == 4.002
+
+    array_coord._inverter_data = {
+        "A": {**rows["A"], "array_name": " East "},
+        "B": rows["B"],
+    }
+    assert array_members(array_coord) == {"East": ("A",), "North": ("B",)}
+    assert energy.native_value == 2.002
+    array_coord._devices_inventory_ready = False
+    assert array_members(array_coord) == {}
+    assert energy.native_value is None
+    array_coord._devices_inventory_ready = True
+    assert energy.native_value == 2.002
+    array_coord._inverter_data = {}
+    assert array_members(array_coord) == {}
+
+
+@pytest.mark.parametrize("single", [False, True])
+async def test_receipt_only_power_timer_reuses_unchanged_acquisition(
+    hass, array_coord, monkeypatch, single
+):
+    from datetime import UTC, datetime, timedelta
+
+    from custom_components.enphase_ev import inverter_power, sensor_base
+
+    start = datetime(2026, 12, 19, tzinfo=UTC)
+    clock = SimpleNamespace(utc=start, mono=2000.0)
+    monkeypatch.setattr(dt_util, "utcnow", lambda: clock.utc)
+    monkeypatch.setattr(
+        inverter_power, "time", SimpleNamespace(monotonic=lambda: clock.mono)
+    )
+    for serial in ("A", "B"):
+        array_coord._inverter_parameter_success_mono[serial]["power"] = clock.mono
+    sensor = (
+        EnphaseInverterTelemetrySensor(array_coord, "B")
+        if single
+        else EnphaseInverterArraySensor(array_coord, "North", power=True)
+    )
+    sensor.hass = hass
+    sensor.async_write_ha_state = Mock()
+    schedule = Mock(side_effect=lambda *_: Mock())
+    monkeypatch.setattr(sensor_base, "async_track_point_in_utc_time", schedule)
+    await sensor.async_added_to_hass()
+    first_timer = sensor._cancel_freshness_expiry
+    assert first_timer is not None
+
+    for tick in range(1, 10):
+        clock.utc = start + timedelta(seconds=30 * tick)
+        clock.mono = 2000 + 30 * tick + (2 if tick % 2 else 0) / 1_000_000
+        sensor._handle_coordinator_update()
+    schedule.assert_called_once()
+    first_timer.assert_not_called()
+
+    for serial in ("A", "B"):
+        array_coord._inverter_parameter_success_mono[serial]["power"] = clock.mono
+    sensor._handle_coordinator_update()
+    first_timer.assert_called_once()
+    assert schedule.call_count == 2
+    second_timer = sensor._cancel_freshness_expiry
+    assert second_timer is not None
+
+    sampled = clock.utc - timedelta(minutes=20)
+    array_coord._inverter_data["B"]["telemetry"]["sampled_at"] = {
+        "power": sampled.isoformat()
+    }
+    sensor._handle_coordinator_update()
+    second_timer.assert_called_once()
+    assert schedule.call_count == 3
+    assert sensor._freshness_deadline() == sampled + timedelta(minutes=30)
+    assert sensor._scheduled_freshness_deadline == sensor._freshness_deadline()
+    last_timer = sensor._cancel_freshness_expiry
+    assert last_timer is not None
+    await sensor.async_will_remove_from_hass()
+    last_timer.assert_called_once()

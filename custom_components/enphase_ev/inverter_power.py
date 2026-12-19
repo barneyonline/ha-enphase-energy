@@ -20,6 +20,7 @@ class InverterPower:
 
     watts: float | None
     deadline: datetime
+    expiry_key: tuple[float | None, datetime | None]
 
 
 def inverter_power(
@@ -33,7 +34,8 @@ def inverter_power(
     now = cast(datetime, dt_util.utcnow())
     mono = time.monotonic()
     age = coord.inverter_power_expiry_seconds
-    deadlines: dict[str, datetime] = {}
+    receipt_deadlines: list[float] = []
+    source_deadlines: list[datetime] = []
     values: list[float] = []
     for serial in members:
         snapshot = coord.inverter_data(serial)
@@ -44,7 +46,7 @@ def inverter_power(
             prior = expired.get(serial)
             if prior is None:
                 return None
-            deadlines[serial] = min(prior, now)
+            source_deadlines.append(min(prior, now))
             continue
         raw = telemetry["power"]
         value = coerce_optional_float(raw)
@@ -62,14 +64,21 @@ def inverter_power(
             or not 0 <= stamp <= mono
         ):
             return None
-        deadline = now + timedelta(seconds=age - (mono - stamp))
+        receipt_deadlines.append(stamp + age)
         samples = telemetry.get("sampled_at")
         if isinstance(samples, dict) and "power" in samples:
             sample = _gateway_parse_timestamp(samples["power"])
             if sample is None or sample > now:
                 return None
-            deadline = min(deadline, sample + timedelta(seconds=age))
-        deadlines[serial] = deadline
+            source_deadlines.append(sample + timedelta(seconds=age))
         values.append(value)
-    earliest = min(deadlines.values())
-    return InverterPower(math.fsum(values) if earliest > now else None, earliest)
+    receipt_deadline = min(receipt_deadlines, default=None)
+    source_deadline = min(source_deadlines, default=None)
+    if receipt_deadline is not None:
+        source_deadlines.append(now + timedelta(seconds=receipt_deadline - mono))
+    earliest = min(source_deadlines)
+    return InverterPower(
+        math.fsum(values) if earliest > now else None,
+        earliest,
+        (receipt_deadline, source_deadline),
+    )

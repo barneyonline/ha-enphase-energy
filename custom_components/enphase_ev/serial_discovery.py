@@ -140,27 +140,30 @@ def active_battery_serials_for_cleanup(coord: object) -> set[str] | None:
     return set(discovery.confirmed_serials)
 
 
-def active_inverter_serials_for_cleanup(coord: object) -> set[str] | None:
-    """Return active inverter serials when inverter inventory is authoritative."""
-
+def inverter_inventory_authority(coord: object) -> bool | None:
+    """Distinguish a usable inverter roster, known absence and missing inventory."""
     if not bool(getattr(coord, "_devices_inventory_ready", False)):
         return None
     if not bool(getattr(coord, "include_inverters", True)):
-        return set()
-    inverter_type_available = inventory_type_available_for_cleanup(
+        return False
+    available = inventory_type_available_for_cleanup(coord, "microinverter")
+    if available is False and inventory_type_known_absent_for_cleanup(
         coord, "microinverter"
-    )
-    if inverter_type_available is False:
-        if inventory_type_known_absent_for_cleanup(coord, "microinverter"):
-            return set()
-        if isinstance(getattr(coord, "_inverters_inventory_payload", None), dict):
-            return serials_from_getter(getattr(coord, "iter_inverter_serials", None))
-        return None
-    if inverter_type_available is True and not isinstance(
+    ):
+        return False
+    if available is not None and not isinstance(
         getattr(coord, "_inverters_inventory_payload", None), dict
     ):
         return None
-    return serials_from_getter(getattr(coord, "iter_inverter_serials", None))
+    return True
+
+
+def active_inverter_serials_for_cleanup(coord: object) -> set[str] | None:
+    """Return active inverter serials when inverter inventory is authoritative."""
+    authority = inverter_inventory_authority(coord)
+    if authority is True:
+        return serials_from_getter(getattr(coord, "iter_inverter_serials", None))
+    return set() if authority is False else None
 
 
 def active_serial_registry_identifiers(
