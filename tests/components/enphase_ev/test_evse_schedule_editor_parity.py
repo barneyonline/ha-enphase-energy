@@ -1043,3 +1043,67 @@ async def test_evse_create_cannot_select_an_unconfirmed_or_existing_slot(
             coord.client.get_schedules.return_value = {"slots": [*old_slots, submitted]}
             await sync._sync_serial(sn)
             assert editor.current_selection(sn) == submitted["id"]
+
+
+async def test_evse_schedule_select_schedules_follow_scheduler_reads(
+    hass, config_entry, coordinator_factory
+) -> None:
+    coord = coordinator_factory()
+    slots = _prepare_evse_schedule_coord(coord)
+    sn = RANDOM_SERIAL
+    day_slot = slots[sn]["slot-1"]
+    night_slot = {
+        "id": "slot-night",
+        "startTime": "21:00",
+        "endTime": "06:00",
+        "days": [1, 2, 3, 4, 5, 6, 7],
+        "scheduleType": "CUSTOM",
+        "enabled": False,
+        "chargingLevelAmp": 16,
+    }
+    async with _synced_editor(hass, coord, config_entry, {}) as (sync, editor):
+        schedule_select = EvseScheduleSelect(coord, config_entry, sn)
+        assert "schedules" in schedule_select._unrecorded_attributes  # noqa: SLF001
+        assert schedule_select.extra_state_attributes == {"schedules": None}
+
+        notifications: list[bool] = []
+        unsub = editor.async_add_listener(lambda: notifications.append(True))
+        coord.client.get_schedules.return_value = {"slots": [day_slot, night_slot]}
+        await sync._sync_serial(sn)  # noqa: SLF001
+        assert notifications
+        assert schedule_select.extra_state_attributes == {
+            "schedules": [
+                {
+                    "slot_id": "slot-1",
+                    "schedule_type": "CUSTOM",
+                    "start_time": "08:00",
+                    "end_time": "09:30",
+                    "limit": 24,
+                    "days": [1, 3, 5],
+                    "enabled": True,
+                },
+                {
+                    "slot_id": "slot-night",
+                    "schedule_type": "CUSTOM",
+                    "start_time": "21:00",
+                    "end_time": "06:00",
+                    "limit": 16,
+                    "days": [1, 2, 3, 4, 5, 6, 7],
+                    "enabled": False,
+                },
+            ]
+        }
+
+        # Enabling a schedule in the Enphase app reaches the attribute on the next read.
+        notifications.clear()
+        coord.client.get_schedules.return_value = {
+            "slots": [day_slot, dict(night_slot, enabled=True)]
+        }
+        await sync._sync_serial(sn)  # noqa: SLF001
+        assert notifications
+        schedules = schedule_select.extra_state_attributes["schedules"]
+        assert [schedule["enabled"] for schedule in schedules] == [True, True]
+        unsub()
+
+    schedule_select._editor = None  # noqa: SLF001
+    assert schedule_select.extra_state_attributes == {}

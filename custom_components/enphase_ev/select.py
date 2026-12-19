@@ -673,6 +673,7 @@ class EvseScheduleSelect(EvseScheduleEditorEntity, SelectEntity):  # type: ignor
     _attr_translation_key = "evse_schedule_selected"
     _attr_entity_category = EntityCategory.CONFIG
     _attr_icon = "mdi:calendar-edit"
+    _unrecorded_attributes = frozenset({"schedules"})
 
     def __init__(
         self, coord: EnphaseCoordinator, entry: EnphaseConfigEntry, sn: str
@@ -713,6 +714,19 @@ class EvseScheduleSelect(EvseScheduleEditorEntity, SelectEntity):  # type: ignor
         return self._editor.option_label_by_slot_id(self._sn).get(
             selected_schedule.slot_id
         )
+
+    @property
+    def extra_state_attributes(self) -> dict[str, object]:
+        """Expose the charger's schedules, including whether each is enabled.
+
+        The list is None until the scheduler has been read for this charger, so it
+        is not mistaken for a charger without schedules.
+        """
+        if self._editor is None:
+            return {}
+        if not self._editor.schedules_read(self._sn):
+            return {"schedules": None}
+        return {"schedules": self._editor.as_dicts(self._sn)}
 
     async def async_select_option(self, option: str) -> None:
         if self._editor is None:

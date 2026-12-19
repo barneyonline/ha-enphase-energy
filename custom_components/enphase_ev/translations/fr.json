@@ -2879,7 +2879,12 @@
         }
       },
       "evse_schedule_selected": {
-        "name": "Programmation"
+        "name": "Programmation",
+        "state_attributes": {
+          "schedules": {
+            "name": "Programmations"
+          }
+        }
       },
       "battery_new_schedule_type": {
         "name": "Type de planning de batterie"

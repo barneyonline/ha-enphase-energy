@@ -2879,7 +2879,12 @@
         }
       },
       "evse_schedule_selected": {
-        "name": "Zeitplan"
+        "name": "Zeitplan",
+        "state_attributes": {
+          "schedules": {
+            "name": "Zeitpläne"
+          }
+        }
       },
       "battery_new_schedule_type": {
         "name": "Typ des Batterieplans"

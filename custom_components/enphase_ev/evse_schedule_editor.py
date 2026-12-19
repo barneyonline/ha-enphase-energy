@@ -303,6 +303,13 @@ class EvseScheduleEditorManager:
     def as_dicts(self, sn: str) -> list[dict[str, object]]:
         return [schedule.as_dict() for schedule in self.schedules_by_serial.get(sn, [])]
 
+    def schedules_read(self, sn: str) -> bool:
+        """Return whether the scheduler has been read for this charger."""
+        slot_cache = getattr(
+            getattr(self.coordinator, "schedule_sync", None), "_slot_cache", None
+        )
+        return isinstance(slot_cache, dict) and isinstance(slot_cache.get(sn), dict)
+
     def form_state(self, sn: str) -> EvseScheduleFormState:
         return self._form(sn)
 
