@@ -3,9 +3,15 @@
 from __future__ import annotations
 
 import asyncio
-from unittest.mock import AsyncMock
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
 
+import aiohttp
 import pytest
+from homeassistant.util import dt as dt_util
+
+from custom_components.enphase_ev import gateway_software_update, runtime_helpers
 
 from custom_components.enphase_ev.gateway_software_update import (
     GATEWAY_UPDATE_MAX_COMPONENTS,
@@ -469,3 +475,112 @@ async def test_manager_propagates_cancellation() -> None:
 
     with pytest.raises(asyncio.CancelledError):
         await manager.async_get_status()
+
+
+@pytest.fixture
+def progress_clock(monkeypatch):
+    """Control receipt time and the HTTP-date reference independently."""
+    clock = SimpleNamespace(mono=10000.0)
+    timer = SimpleNamespace(monotonic=lambda: clock.mono)
+    monkeypatch.setattr(gateway_software_update, "time", timer)
+    monkeypatch.setattr(runtime_helpers, "time", timer)
+    monkeypatch.setattr(
+        dt_util, "utcnow", lambda: datetime(2026, 12, 18, 22, tzinfo=UTC)
+    )
+    return clock
+
+
+@pytest.mark.parametrize(
+    ("status", "header", "provider_delay"),
+    [
+        (429, "3600", 3600),
+        (503, "Fri, 18 Dec 2026 23:00:00 GMT", 3600),
+        (503, "1000000000000", 1_000_000_000_000),
+        (429, "60", 60),
+        (429, None, 0),
+    ],
+)
+async def test_gateway_progress_waits_for_provider_retry_deadline(
+    progress_clock, status, header, provider_delay
+):
+    start_mono = progress_clock.mono
+    client = AsyncMock()
+    ok = {"site": {"site_update_info": {"Current_Status_str": "Up-To-Date"}}}
+    error = aiohttp.ClientResponseError(
+        SimpleNamespace(real_url="https://fixture.invalid"),
+        (),
+        status=status,
+        headers={"Retry-After": header} if header else {},
+    )
+    manager = GatewaySoftwareUpdateManager(lambda: client, lambda: "fixture")
+    client.site_livestream_payload.side_effect = [ok, error, ok]
+    last = await manager.async_get_status()
+    assert last is not None
+    assert await manager.async_get_status(force_refresh=True) is last
+    delay = max(900, provider_delay)
+    assert manager.next_refresh_seconds == delay
+    snapshot = manager.status_snapshot()
+    assert snapshot["using_stale"] is True
+    if delay == 1_000_000_000_000:
+        assert snapshot["cache_expires_utc"] is None
+    else:
+        expires = dt_util.utcnow() + timedelta(seconds=delay)
+        assert snapshot["cache_expires_utc"] == expires.isoformat()
+
+    if provider_delay:
+        progress_clock.mono = start_mono + provider_delay - 1
+        assert await manager.async_get_status(force_refresh=True) is last
+    progress_clock.mono = start_mono + delay - 1
+    assert await manager.async_get_status() is last
+    assert client.site_livestream_payload.await_count == 2
+
+    progress_clock.mono += 1
+    assert await manager.async_get_status() is not None
+    assert client.site_livestream_payload.await_count == 3
+    assert manager.status_snapshot()["using_stale"] is False
+
+
+@pytest.mark.no_enphase_session_stubs
+@pytest.mark.parametrize("handshake", [False, True])
+@pytest.mark.parametrize("header", ["3600", "Fri, 18 Dec 2026 23:00:00 GMT"])
+async def test_gateway_retry_after_reaches_progress_reader(
+    progress_clock, handshake, header
+):
+    from .api_test_helpers import make_client
+
+    session = MagicMock()
+    client = make_client(session)
+    client._json = AsyncMock(
+        return_value={
+            "live_debug_topic": "v1/live-debug/fixture",
+            "aws_iot_endpoint": "mqtt.example.test",
+            "aws_authorizer": "authorizer",
+            "aws_token_key": "token",
+            "aws_token_value": "fixture",
+            "aws_digest": "signature",
+        }
+    )
+    error_type = (
+        aiohttp.WSServerHandshakeError if handshake else aiohttp.ClientResponseError
+    )
+    failure = error_type(
+        SimpleNamespace(real_url="https://fixture.invalid"),
+        (),
+        status=429,
+        headers={"Retry-After": header},
+    )
+    if handshake:
+        session.ws_connect.return_value.__aenter__.side_effect = failure
+    else:
+        client._json.side_effect = failure
+    manager = GatewaySoftwareUpdateManager(lambda: client, lambda: "fixture")
+    await manager.async_get_status()
+    assert manager.next_refresh_seconds == 3600
+    progress_clock.mono += 3599
+    await manager.async_get_status(force_refresh=True)
+    assert client._json.await_count == 1
+    assert session.ws_connect.call_count == int(handshake)
+    progress_clock.mono += 1
+    await manager.async_get_status()
+    assert client._json.await_count == 2
+    assert session.ws_connect.call_count == 2 * int(handshake)

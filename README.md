@@ -246,7 +246,7 @@ See the [Wiki](https://github.com/barneyonline/ha-enphase-energy/wiki) for insta
   - **Charge From Grid** and **Charge From Grid Schedule** have separate states. In AI Optimisation the schedule switch stays unavailable unless Enphase explicitly supports the schedule and reports its state. An unavailable schedule does not mean grid charging is off.
 - Array monitoring and optional per-microinverter energy and power sensors
 - Heat-pump status, SG-Ready mode, and energy monitoring
-- Gateway and charger firmware information with release-note links when available. If there is no applicable catalog release, the IQ Gateway shows up to date only when Enphase confirms it. The `latest_version_source` attribute identifies `catalog` or `gateway_status`.
+- Gateway and charger firmware information with release-note links when available. If there is no applicable catalog release, the IQ Gateway shows up to date only when Enphase confirms it. The `latest_version_source` attribute identifies `catalog` or `gateway_status`. If Enphase asks the integration to wait before checking IQ Gateway firmware progress again, even a forced refresh respects that delay.
 - Editable tariffs, optional installer Grid Profile controls, and OTP-confirmed Grid Mode changes
   - For guided tariff changes, periods without a day group ID are grouped by their days. If you reuse an ID, use the same days each time. Enter valid clock times such as `15:30` or whole minutes from midnight. Weekdays, months, and billing intervals must be whole numbers.
   - A dated export rate expires at site-local midnight. If no current rate is available, **Current Export Rate** becomes unavailable until a refresh provides one. Rate changes follow the site clock through daylight saving transitions.

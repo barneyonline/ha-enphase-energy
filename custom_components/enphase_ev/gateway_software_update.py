@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 
 from homeassistant.util import dt as dt_util
 
+from .cloud_retry import retry_after_delay
 from .log_redaction import redact_text
 from .parsing_helpers import coerce_optional_text as _text
 from .sensor_snapshot_helpers import parse_gateway_timestamp
@@ -111,6 +112,7 @@ class GatewaySoftwareUpdateManager:
         self._status_serial: str | None = None
         self._status_version: str | None = None
         self._expires_mono = 0.0
+        self._provider_retry_until = 0.0
         self._last_fetch_utc: datetime | None = None
         self._last_success_utc: datetime | None = None
         self._last_error: str | None = None
@@ -133,13 +135,13 @@ class GatewaySoftwareUpdateManager:
         self, *, force_refresh: bool = False
     ) -> dict[str, Any] | None:
         """Fetch and normalize one live-debug update message."""
-        now = time.monotonic()
-        if not force_refresh and now < self._expires_mono:
+        if not force_refresh and time.monotonic() < self._expires_mono:
             return self._status
-
         async with self._lock:
             now = time.monotonic()
-            if not force_refresh and now < self._expires_mono:
+            if now < (
+                self._provider_retry_until if force_refresh else self._expires_mono
+            ):
                 return self._status
 
             self._last_fetch_utc = dt_util.utcnow()
@@ -172,7 +174,11 @@ class GatewaySoftwareUpdateManager:
                     identifiers=(serial,) if serial else (),
                 )
                 self._using_stale = self._status is not None
-                self._expires_mono = time.monotonic() + self._retry_backoff_seconds
+                failed_at = time.monotonic()
+                self._provider_retry_until = failed_at + (retry_after_delay(err) or 0.0)
+                self._expires_mono = max(
+                    failed_at + self._retry_backoff_seconds, self._provider_retry_until
+                )
                 _LOGGER.debug(
                     "Gateway software-update progress refresh failed: %s",
                     self._last_error,
@@ -223,8 +229,12 @@ class GatewaySoftwareUpdateManager:
 
     def status_snapshot(self) -> dict[str, Any]:
         """Return diagnostics-safe cache metadata."""
+        try:
+            expires_utc = _mono_to_utc_iso(self._expires_mono)
+        except OverflowError:
+            expires_utc = None
         return {
-            "cache_expires_utc": _mono_to_utc_iso(self._expires_mono),
+            "cache_expires_utc": expires_utc,
             "last_fetch_utc": _iso_or_none(self._last_fetch_utc),
             "last_success_utc": _iso_or_none(self._last_success_utc),
             "last_error": self._last_error,
