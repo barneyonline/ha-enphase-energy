@@ -838,9 +838,13 @@ Response (HTTP 200 OK)
 [{"key": "phase_switch_config", "value": "auto", "reqValue": null, "status": 1}]
 ```
 
-The portal took time to apply each change. The integration interprets status 2 as acknowledgement and waits for a fresh, matching status 1 read with no pending request before changing the displayed setting. These meanings are inferred from observations. Enphase has not confirmed the status definitions. **Update Status** tracks progress.
+A [follow-up test using both the Enphase app and Home Assistant](https://github.com/barneyonline/ha-enphase-energy/discussions/814#discussioncomment-20516328) sampled the API every five seconds. During a change, `value` retained the previous setting, `reqValue` held the target and `status` was 2. The owner observed completion after 36–46 seconds on that site. The owner measured configuration latency only.
+
+Home Assistant treats status 2 as acknowledgement. The switch shows the requested position while **Update Status** reports the pending change. Confirmation requires a fresh read started after acknowledgement with the target `value`, status 1 and a null or absent `reqValue`. The status meanings are inferred from these observations.
 
 Both `evse_phase_switching` and `phase_config_support` stayed true across the tests. Home Assistant requires both flags and a fresh settled value of `"3"` or `"auto"`. The charger summary must also report `phaseCount: 3`. The active `phaseMode` can change during a session. The charger decides when to switch phases. These captures establish the configuration setting only and provide no evidence for forcing single-phase operation.
+
+See [IQ EV Charger 2 phase switching](ev_charger_phase_switching.md) for solar and load-balancing thresholds, partner controls and how to verify a physical phase transition.
 
 ### 2.6 Session History (Filter Criteria)
 ```
