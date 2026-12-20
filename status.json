@@ -1,5 +1,5 @@
 {
-  "checked_at": "2026-12-20T11:39:39.272076Z",
+  "checked_at": "2026-12-20T16:51:05.542625Z",
   "checks": [
     {
       "affects": true,
@@ -294,7 +294,7 @@
       ],
       "group": "other",
       "name": "weather",
-      "ok": false
+      "ok": true
     }
   ],
   "cooldowns": {},
@@ -1043,12 +1043,12 @@
       "category": "weather",
       "check_group": "weather",
       "check_mode": "all",
-      "error": "HTTP 406",
+      "error": null,
       "group": "other",
       "method": "GET",
       "name": "weather",
-      "ok": false,
-      "status": 406,
+      "ok": true,
+      "status": 200,
       "url": "/weather"
     },
     {
@@ -1099,14 +1099,14 @@
   ],
   "status": "Fully Operational",
   "summary": {
-    "checks_failed": 2,
+    "checks_failed": 1,
     "checks_failed_affecting": 0,
     "checks_failed_broad_outage": 0,
-    "checks_failed_non_affecting": 2,
-    "checks_ok": 23,
+    "checks_failed_non_affecting": 1,
+    "checks_ok": 24,
     "checks_total": 25,
-    "endpoints_failed": 4,
-    "endpoints_ok": 41,
+    "endpoints_failed": 3,
+    "endpoints_ok": 42,
     "endpoints_total": 56,
     "endpoints_unmeasured": 11,
     "rate_limited": 0
