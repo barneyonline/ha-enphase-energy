@@ -1,6 +1,6 @@
 {
-  "current_status": "Degraded",
-  "generated_at": "2026-12-20T05:31:43.931947Z",
+  "current_status": "Fully Operational",
+  "generated_at": "2026-12-20T11:39:39.272076Z",
   "incidents": [
     {
       "active": false,
@@ -83,7 +83,7 @@
       "status": "Degraded"
     },
     {
-      "active": true,
+      "active": false,
       "duration_minutes": 0,
       "ended_at": null,
       "failed_checks": [
