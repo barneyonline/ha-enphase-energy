@@ -1,5 +1,5 @@
 {
-  "checked_at": "2026-12-20T20:27:44.703815Z",
+  "checked_at": "2026-12-20T23:46:27.412168Z",
   "checks": [
     {
       "affects": true,
@@ -283,7 +283,7 @@
       ],
       "group": "other",
       "name": "topology",
-      "ok": false
+      "ok": true
     },
     {
       "affects": false,
@@ -295,6 +295,17 @@
       "group": "other",
       "name": "weather",
       "ok": true
+    },
+    {
+      "affects": false,
+      "affects_broad_outage": false,
+      "category": "vpp",
+      "endpoints": [
+        "vpp_lookup"
+      ],
+      "group": "other",
+      "name": "vpp",
+      "ok": false
     }
   ],
   "cooldowns": {},
@@ -873,12 +884,12 @@
       "category": "activation",
       "check_group": "activation",
       "check_mode": "all",
-      "error": "HTTP 503",
+      "error": "HTTP 406",
       "group": "other",
       "method": "GET",
       "name": "activation_devices",
       "ok": false,
-      "status": 503,
+      "status": 406,
       "url": "/activation_devices"
     },
     {
@@ -1014,12 +1025,12 @@
       "category": "topology",
       "check_group": "topology",
       "check_mode": "all",
-      "error": "HTTP 406",
+      "error": null,
       "group": "other",
       "method": "GET",
       "name": "phase_map",
-      "ok": false,
-      "status": 406,
+      "ok": true,
+      "status": 200,
       "url": "/phase_map"
     },
     {
@@ -1057,13 +1068,12 @@
       "category": "vpp",
       "check_group": "vpp",
       "check_mode": "all",
-      "error": "unavailable to account",
+      "error": "HTTP 406",
       "group": "other",
       "method": "GET",
       "name": "vpp_lookup",
-      "ok": null,
-      "outcome": "unavailable to account",
-      "status": 401,
+      "ok": false,
+      "status": 406,
       "url": "/vpp_lookup"
     },
     {
@@ -1103,12 +1113,12 @@
     "checks_failed_affecting": 0,
     "checks_failed_broad_outage": 0,
     "checks_failed_non_affecting": 3,
-    "checks_ok": 22,
-    "checks_total": 25,
+    "checks_ok": 23,
+    "checks_total": 26,
     "endpoints_failed": 5,
-    "endpoints_ok": 40,
+    "endpoints_ok": 41,
     "endpoints_total": 56,
-    "endpoints_unmeasured": 11,
+    "endpoints_unmeasured": 10,
     "rate_limited": 0
   }
 }
