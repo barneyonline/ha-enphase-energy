@@ -13,7 +13,12 @@ from typing import TYPE_CHECKING, Protocol
 from homeassistant.util import dt as dt_util
 
 from .api import InvalidPayloadError
-from .const import PRODUCTION_POWER_IDLE_MAX_W, PRODUCTION_POWER_STALE_AFTER_S
+from .api_client.common import narrow_read_scope
+from .const import (
+    CURRENT_POWER_CACHE_TTL_S,
+    PRODUCTION_POWER_IDLE_MAX_W,
+    PRODUCTION_POWER_STALE_AFTER_S,
+)
 from .log_redaction import redact_site_id, redact_text
 from .power_validation import ExtremePowerValidationResult, ExtremePowerValidator
 
@@ -21,7 +26,6 @@ if TYPE_CHECKING:
     from .api import EnphaseEVClient
 
 _LOGGER = logging.getLogger(__name__)
-CURRENT_POWER_CACHE_TTL_S = 60.0
 CURRENT_POWER_ENDPOINT_FAMILY = "current_power"
 CURRENT_POWER_MAX_FUTURE_SKEW_S = 60.0
 
@@ -57,6 +61,9 @@ class CurrentPowerHost(Protocol):
 
     @property
     def site_id(self) -> str: ...
+
+    @property
+    def runtime_active(self) -> bool: ...
 
     @property
     def mqtt_power_readings_available(self) -> bool: ...
@@ -220,6 +227,8 @@ class CurrentPowerRuntime:
     def refresh_due(self) -> bool:
         """Return True when current-power data can be refreshed."""
 
+        if not self.coordinator.runtime_active:
+            return False
         fetcher = getattr(self.coordinator.client, "latest_power", None)
         if callable(fetcher):
             if (
@@ -240,7 +249,7 @@ class CurrentPowerRuntime:
 
         revision = self._refresh_revision
         async with self._refresh_lock:
-            if revision == self._refresh_revision:
+            if self.coordinator.runtime_active and revision == self._refresh_revision:
                 await self._async_refresh_locked(revision)
 
     async def _async_refresh_locked(self, revision: int) -> None:
@@ -259,10 +268,14 @@ class CurrentPowerRuntime:
             self.using_stale = self._cached_state_present()
             return
 
+        def is_current() -> bool:
+            return coord.runtime_active and revision == self._refresh_revision
+
         try:
-            payload = await fetcher()
+            with narrow_read_scope(is_current=is_current):
+                payload = await fetcher()
         except Exception as err:  # noqa: BLE001
-            if revision != self._refresh_revision:
+            if not is_current():
                 return
             self._refresh_revision += 1
             coord.note_endpoint_family_failure(CURRENT_POWER_ENDPOINT_FAMILY, err)
@@ -274,7 +287,7 @@ class CurrentPowerRuntime:
             )
             return
 
-        if revision != self._refresh_revision:
+        if not is_current():
             return
         self._refresh_revision += 1
         if not isinstance(payload, dict):

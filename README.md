@@ -101,6 +101,10 @@ source-report windows. Production Power uses the same lifetime-energy feed as
 Site Solar Production. These readings can lag local gateway power; batched cloud
 updates can produce spikes even when daily energy totals agree.
 
+The separate cloud power reading in diagnostics is cached for five minutes.
+This cache does not change how often Production Power updates. When MQTT
+provides usable power readings, the integration skips this diagnostic request.
+
 **Cloud Reachable** can turn on before individual readings recover. After a
 first connection error or timeout, the integration retries affected site energy,
 battery, tariff and inverter reads on the next eligible poll after 30 seconds.
