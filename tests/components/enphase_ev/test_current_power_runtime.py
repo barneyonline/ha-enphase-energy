@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from custom_components.enphase_ev.api_client.common import check_enlighten_read_current
 from custom_components.enphase_ev.api_models import LiveStatusFrame
 from custom_components.enphase_ev.live_status import LIVE_STATUS_FIELDS
 from custom_components.enphase_ev.runtime_data import EnphaseRuntimeData
@@ -199,7 +200,7 @@ async def test_async_refresh_success_ms_timestamp_and_units(
     assert coord._current_power_consumption_reported_precision == 0
     assert coord._current_power_consumption_source == "app-api:get_latest_power"
     assert coord.current_power_consumption_sample_utc is not None
-    assert coord.current_power_runtime._cache_until_mono == 160.0  # noqa: SLF001
+    assert coord.current_power_runtime._cache_until_mono == 400.0  # noqa: SLF001
 
 
 @pytest.mark.asyncio
@@ -244,10 +245,17 @@ async def test_async_refresh_failure_preserves_sample_and_suppresses_retry(
     )
 
     await coord.current_power_runtime.async_refresh()
-    coord._endpoint_family_state("current_power").next_retry_mono = None  # noqa: SLF001
-    monotonic = 161.0
+    assert coord.endpoint_family_next_retry_mono("current_power") == 400.0
+    # Exercise the sample cache independently of the endpoint deadline.
+    coord._endpoint_family_state("current_power").next_retry_mono = None
+    monotonic = 399.0
+    assert not coord.current_power_runtime.refresh_due()
     await coord.current_power_runtime.async_refresh()
-    monotonic = 200.0
+    fetcher.assert_awaited_once()
+    monotonic = 400.0
+    assert coord.current_power_runtime.refresh_due()
+    await coord.current_power_runtime.async_refresh()
+    monotonic = 401.0
     await coord.current_power_runtime.async_refresh()
 
     assert fetcher.await_count == 2
@@ -507,3 +515,73 @@ async def test_clear_discards_in_flight_diagnostic_read(coordinator_factory, fai
     fetch.return_value = {"value": 150, "units": "W"}
     await runtime.async_refresh()
     assert runtime.snapshot.w == 150
+
+
+@pytest.mark.parametrize("outcome", ["queued", "success", "failure"])
+@pytest.mark.asyncio
+async def test_shutdown_blocks_pending_and_late_diagnostic_reads(
+    coordinator_factory, outcome
+):
+    coord = coordinator_factory()
+    runtime = coord.current_power_runtime
+    started = asyncio.Event()
+    release = asyncio.Event()
+    dispatched = asyncio.Event()
+
+    async def read():
+        started.set()
+        await release.wait()
+        if outcome == "queued":
+            # The transport rechecks admission after waiting for a connection.
+            check_enlighten_read_current()
+            dispatched.set()
+        if outcome == "failure":
+            raise TimeoutError
+        return {"value": 150, "units": "W"}
+
+    fetch = AsyncMock(side_effect=read)
+    coord.client.latest_power = fetch
+    runtime.replace_snapshot(w=75)
+    before = runtime.snapshot
+    owner = asyncio.create_task(runtime.async_refresh())
+    await asyncio.wait_for(started.wait(), 5)
+    follower = asyncio.create_task(runtime.async_refresh())
+    await asyncio.sleep(0)
+    coord.mark_runtime_stopped()
+    release.set()
+    await asyncio.gather(owner, follower)
+
+    assert not runtime.refresh_due()
+    await runtime.async_refresh()
+    fetch.assert_awaited_once()
+    assert not dispatched.is_set()
+    assert runtime.snapshot == before
+    assert not runtime.using_stale
+    health = coord._endpoint_family_state("current_power")
+    assert health.last_success_mono is None
+    assert health.consecutive_failures == 0
+
+
+@pytest.mark.asyncio
+async def test_cancelled_diagnostic_read_allows_waiting_refresh(coordinator_factory):
+    coord = coordinator_factory()
+    runtime = coord.current_power_runtime
+    started = asyncio.Event()
+
+    async def read():
+        if not started.is_set():
+            started.set()
+            await asyncio.Event().wait()
+        return {"value": 200, "units": "W"}
+
+    coord.client.latest_power = AsyncMock(side_effect=read)
+    owner = asyncio.create_task(runtime.async_refresh())
+    await asyncio.wait_for(started.wait(), 5)
+    follower = asyncio.create_task(runtime.async_refresh())
+    await asyncio.sleep(0)
+    owner.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await owner
+    await asyncio.wait_for(follower, 5)
+    assert runtime.snapshot.w == 200
+    assert coord._endpoint_family_state("current_power").consecutive_failures == 0
