@@ -1063,7 +1063,17 @@ async def test_evse_schedule_select_schedules_follow_scheduler_reads(
     }
     async with _synced_editor(hass, coord, config_entry, {}) as (sync, editor):
         schedule_select = EvseScheduleSelect(coord, config_entry, sn)
-        assert "schedules" in schedule_select._unrecorded_attributes  # noqa: SLF001
+        # The attribute reaches the recorder's exclusion list, not only the class.
+        assert "schedules" in (
+            schedule_select._Entity__combined_unrecorded_attributes  # noqa: SLF001
+        )
+        assert schedule_select.extra_state_attributes == {"schedules": None}
+
+        # An optimistic cache write, as after creating a schedule while the first
+        # read failed, is not a complete schedule list.
+        sync._slot_cache.setdefault(sn, {})["slot-new"] = dict(
+            night_slot
+        )  # noqa: SLF001
         assert schedule_select.extra_state_attributes == {"schedules": None}
 
         notifications: list[bool] = []
@@ -1105,5 +1115,51 @@ async def test_evse_schedule_select_schedules_follow_scheduler_reads(
         assert [schedule["enabled"] for schedule in schedules] == [True, True]
         unsub()
 
+    coord.schedule_sync = None
+    assert schedule_select.extra_state_attributes == {"schedules": None}
+
     schedule_select._editor = None  # noqa: SLF001
     assert schedule_select.extra_state_attributes == {}
+
+
+async def test_evse_schedule_select_schedules_notify_when_first_read_is_empty(
+    hass, config_entry, coordinator_factory
+) -> None:
+    coord = coordinator_factory()
+    _prepare_evse_schedule_coord(coord)
+    sn = RANDOM_SERIAL
+    async with _synced_editor(hass, coord, config_entry, {}) as (sync, editor):
+        schedule_select = EvseScheduleSelect(coord, config_entry, sn)
+        assert schedule_select.extra_state_attributes == {"schedules": None}
+
+        notifications: list[bool] = []
+        unsub = editor.async_add_listener(lambda: notifications.append(True))
+        coord.client.get_schedules.return_value = {"slots": []}
+        await sync._sync_serial(sn)  # noqa: SLF001
+        assert notifications
+        assert schedule_select.extra_state_attributes == {"schedules": []}
+        unsub()
+
+
+async def test_evse_schedule_select_schedules_omit_limit_the_slot_does_not_report(
+    hass, config_entry, coordinator_factory
+) -> None:
+    coord = coordinator_factory()
+    slots = _prepare_evse_schedule_coord(coord)
+    sn = RANDOM_SERIAL
+    reported = slots[sn]["slot-1"]
+    unreported = {
+        key: value
+        for key, value in dict(reported, id="slot-2", startTime="22:00").items()
+        if key not in ("chargingLevel", "chargingLevelAmp")
+    }
+    async with _synced_editor(hass, coord, config_entry, {}) as (sync, editor):
+        schedule_select = EvseScheduleSelect(coord, config_entry, sn)
+        coord.client.get_schedules.return_value = {"slots": [reported, unreported]}
+        await sync._sync_serial(sn)  # noqa: SLF001
+        schedules = schedule_select.extra_state_attributes["schedules"]
+        assert [schedule["limit"] for schedule in schedules] == [24, None]
+        # The editor and its option labels keep the charger default for that slot.
+        unreported_record = editor.get_schedule(sn, "slot-2")
+        assert unreported_record is not None
+        assert unreported_record.limit == 20

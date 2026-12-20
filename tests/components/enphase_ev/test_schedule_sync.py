@@ -3353,3 +3353,31 @@ async def test_schedule_write_rechecks_charger_status_after_waiting(
             await command
     client.patch_schedule_states.assert_not_called()
     client.patch_schedules.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_schedule_sync_schedules_read_counts_only_full_reads(hass) -> None:
+    payload = {
+        "meta": {"serverTimeStamp": "2025-01-01T00:00:00.000+00:00"},
+        "config": {},
+        "slots": [_slot("existing-slot")],
+    }
+    entry = MockConfigEntry(domain=DOMAIN, data={"site_id": RANDOM_SITE_ID}, options={})
+    sync, client = await _setup_sync(hass, entry, payload)
+    sync._read_serials.clear()  # noqa: SLF001
+    sync._slot_cache.clear()  # noqa: SLF001
+    coord = sync._coordinator
+    coord._mark_scheduler_available = MagicMock()  # noqa: SLF001
+    client.create_schedule = AsyncMock(return_value={"data": {"id": "created-slot"}})
+
+    # A created slot lands in the cache, but it is not a complete schedule list.
+    assert await sync._create_slot(RANDOM_SERIAL, _slot("new-slot")) is True
+    assert "created-slot" in sync._slot_cache[RANDOM_SERIAL]  # noqa: SLF001
+    assert sync.schedules_read(RANDOM_SERIAL) is False
+
+    await sync._sync_serial(RANDOM_SERIAL)  # noqa: SLF001
+    assert sync.schedules_read(RANDOM_SERIAL) is True
+
+    # Turning schedule support off forgets the read along with the cache.
+    await sync._disable_support()  # noqa: SLF001
+    assert sync.schedules_read(RANDOM_SERIAL) is False

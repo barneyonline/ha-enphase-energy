@@ -102,7 +102,7 @@ def evse_schedule_editor_active(
     )
 
 
-def _slot_limit(slot: dict[str, Any], *, default: int = 32) -> int:
+def _slot_reported_limit(slot: dict[str, Any]) -> int | None:
     for key in ("chargingLevelAmp", "chargingLevel"):
         raw = slot.get(key)
         if isinstance(raw, bool):
@@ -114,7 +114,12 @@ def _slot_limit(slot: dict[str, Any], *, default: int = 32) -> int:
                 return int(raw.strip())
             except ValueError:
                 continue
-    return default
+    return None
+
+
+def _slot_limit(slot: dict[str, Any], *, default: int = 32) -> int:
+    reported = _slot_reported_limit(slot)
+    return default if reported is None else reported
 
 
 def _editor_default_limit(coord: EnphaseCoordinator, sn: str) -> int:
@@ -152,6 +157,7 @@ class EvseScheduleRecord:
     limit: int
     days: list[int]
     enabled: bool
+    limit_reported: bool = True
 
     @property
     def editor_limit(self) -> int:
@@ -164,7 +170,9 @@ class EvseScheduleRecord:
             "schedule_type": self.schedule_type,
             "start_time": self.start_time,
             "end_time": self.end_time,
-            "limit": self.limit,
+            # The editor falls back to the charger's current for a slot without
+            # one; the exported record does not present that guess as the slot's.
+            "limit": self.limit if self.limit_reported else None,
             "days": list(self.days),
             "enabled": self.enabled,
         }
@@ -224,6 +232,7 @@ def evse_schedule_inventory(
                 start_time=_time_to_text(start_time),
                 end_time=_time_to_text(end_time),
                 limit=_slot_limit(slot, default=default_limit),
+                limit_reported=_slot_reported_limit(slot) is not None,
                 days=_normalize_days(slot.get("days")),
                 enabled=slot_enabled(slot),
             )
@@ -246,6 +255,7 @@ class EvseScheduleEditorManager:
         self._schedule_controls_ready: set[str] = set()
         self._listeners: list[Callable[[], None]] = []
         self._auto_create_mode: dict[str, bool] = {}
+        self._schedules_read_state: dict[str, bool] = {}
 
     def _form(self, sn: str) -> EvseScheduleFormState:
         form = self.forms.get(sn)
@@ -305,10 +315,10 @@ class EvseScheduleEditorManager:
 
     def schedules_read(self, sn: str) -> bool:
         """Return whether the scheduler has been read for this charger."""
-        slot_cache = getattr(
-            getattr(self.coordinator, "schedule_sync", None), "_slot_cache", None
+        schedules_read = getattr(
+            getattr(self.coordinator, "schedule_sync", None), "schedules_read", None
         )
-        return isinstance(slot_cache, dict) and isinstance(slot_cache.get(sn), dict)
+        return callable(schedules_read) and schedules_read(sn) is True
 
     def form_state(self, sn: str) -> EvseScheduleFormState:
         return self._form(sn)
@@ -347,6 +357,12 @@ class EvseScheduleEditorManager:
             self._schedule_controls_ready = ready
         for sn in serials:
             if self._sync_serial(sn):
+                changed = True
+            # The first read can leave the inventory unchanged (for example an
+            # empty list), but the attribute still moves from null to a list.
+            read = self.schedules_read(sn)
+            if read != self._schedules_read_state.get(sn, False):
+                self._schedules_read_state[sn] = read
                 changed = True
         if changed:
             self._notify_listeners()
