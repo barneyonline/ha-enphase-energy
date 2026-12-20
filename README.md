@@ -196,11 +196,16 @@ much each source contributes to each destination.
 
 ## Get started
 
+<!-- ha-marketplace:exclude-start -->
+
 1. <a href="https://my.home-assistant.io/redirect/marketplace_repository/?owner=barneyonline&amp;repository=ha-enphase-energy&amp;category=integration"><img src="https://my.home-assistant.io/badges/marketplace_repository.svg" alt="Open Enphase Energy in Home Assistant Marketplace"></a>
 2. Select **Install** to open the integration setup.
-3. Sign in with your Enlighten credentials. MFA is supported.
 
 Enter your Home Assistant URL if prompted by the link.
+
+<!-- ha-marketplace:exclude-end -->
+
+Sign in with your Enlighten credentials. MFA is supported.
 
 Requires **Home Assistant 2026.12.0+** (Python 3.14+).
 
@@ -264,7 +269,7 @@ See the [Wiki](https://github.com/barneyonline/ha-enphase-energy/wiki) for insta
 - A reserve edit keeps the last valid reading visible if Enphase's battery profile omits the reserve or returns an unusable value. If the change remains unconfirmed after ten minutes, use **Check again** in Repairs.
 - If a battery profile appears stuck after opting out of Storm Guard, open the warning in **Settings → System → Repairs** and choose **Check again** to refresh the profile and battery status from Enphase.
 - System events, alarms, and calendars, plus optional VPP/ELRP monitoring
-- Optional site weather from Enphase
+- Optional site weather from Enphase. After setup, Home Assistant logs weather service connection outages and recovery at the info level.
 - Cloud recovery, health diagnostics, and automation actions
 - User-facing strings localized in more than 20 languages
 

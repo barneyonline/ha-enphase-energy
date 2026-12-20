@@ -21,6 +21,7 @@ from homeassistant.helpers.update_coordinator import (
     CoordinatorEntity,
     DataUpdateCoordinator,
     UpdateFailed,
+    UpdateFailedUnreachable,
 )
 
 from .api import (
@@ -221,7 +222,13 @@ class EnphaseWeatherCoordinator(
             InvalidPayloadError,
             Unauthorized,
         ) as err:
-            raise UpdateFailed(
+            failure_type = (
+                UpdateFailedUnreachable
+                if self._discovery_state == "available"
+                and getattr(err, "enphase_unreachable", False)
+                else UpdateFailed
+            )
+            raise failure_type(
                 redact_text(err, site_ids=((self._site_id,) if self._site_id else ()))
                 or err.__class__.__name__
             ) from err
