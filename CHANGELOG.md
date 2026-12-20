@@ -6,6 +6,8 @@ All notable changes to this project will be documented in this file.
 
 ### 🐛 Bug fixes
 
+- Home Assistant now logs connection outages for an established site weather entity at the info level. Other weather errors keep their existing severity.
+- The Marketplace listing now skips the duplicate installation link and instructions while keeping sign-in and version requirements visible.
 - Cache successful diagnostic power reads for five minutes and ignore pending reads when the integration stops. This leaves the Production Power sensor’s update interval unchanged.
 - IQ Gateway firmware polling now honors Enphase's longer retry delays after a failed request.
 - Solar array sensors reuse inverter membership and keep the expiry timer for unchanged power readings.

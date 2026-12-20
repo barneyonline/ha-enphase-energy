@@ -1,4 +1,4 @@
-"""Exercise charger-status failures through the request and refresh paths."""
+"""Exercise charger-status and weather failures through the request and refresh paths."""
 
 from __future__ import annotations
 
@@ -19,6 +19,7 @@ from homeassistant.helpers.update_coordinator import (
 
 from custom_components.enphase_ev import coordinator as coordinator_module
 from custom_components.enphase_ev.api_client import request_surface
+from custom_components.enphase_ev.weather import EnphaseWeatherCoordinator
 from tests.components.enphase_ev.random_ids import RANDOM_SERIAL
 
 
@@ -52,6 +53,51 @@ def install_status_response(coordinator_factory, monkeypatch):
         monkeypatch.setattr(coord.client, "_request_session", session)
 
     return coord, install
+
+
+async def test_weather_outage_and_recovery_log_once_at_info(
+    install_status_response, caplog
+):
+    coord, install = install_status_response
+    weather = EnphaseWeatherCoordinator(coord.hass, coord.client, locale="en")
+    entity = CoordinatorEntity(weather)
+    payload = {"temperature": {"value": 8}}
+    install(body=AsyncMock(return_value=payload))
+    assert await weather.async_probe()
+    caplog.clear()
+    caplog.set_level(logging.INFO, logger=weather.logger.name)
+
+    install(
+        before_headers=AsyncMock(side_effect=aiohttp.ClientConnectionError("offline"))
+    )
+    for _ in range(2):
+        await weather.async_refresh()
+        assert not entity.available
+        assert type(weather.last_exception) is UpdateFailedUnreachable
+
+    install(body=AsyncMock(return_value=payload))
+    await weather.async_refresh()
+    assert entity.available
+    logs = [r for r in caplog.records if r.name == weather.logger.name]
+    assert [r.levelno for r in logs] == [logging.INFO, logging.INFO]
+    assert "unavailable" in logs[0].message
+    assert "recovered" in logs[1].message
+
+
+async def test_weather_body_timeout_keeps_error_severity(
+    install_status_response, caplog
+):
+    coord, install = install_status_response
+    weather = EnphaseWeatherCoordinator(coord.hass, coord.client, locale="en")
+    install(body=AsyncMock(return_value={"temperature": {"value": 8}}))
+    assert await weather.async_probe()
+    install(body=AsyncMock(side_effect=TimeoutError("body stalled")))
+    await weather.async_refresh()
+    assert type(weather.last_exception) is UpdateFailed
+    assert any(
+        record.levelno == logging.ERROR and record.name == weather.logger.name
+        for record in caplog.records
+    )
 
 
 @pytest.mark.parametrize("failure", ["connection", "timeout"])
