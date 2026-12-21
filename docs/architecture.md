@@ -1170,7 +1170,8 @@ output to local loads is missing from this balance.
 Consecutive reports can span more than 30 minutes, but a gap of 30 minutes
 between reports, a change in export or a meter reset breaks continuity.
 The demand counters and their source identifiers are saved with the grid
-baseline across restarts. The comparison restarts when the meters change.
+baseline across restarts. Missing, stale, reset or replaced demand meters
+cancel the extended window even on the report where import resumes.
 If local generation or discharge also arrives late, this estimate can
 understate a new load because the readings cannot identify which meter lagged.
 This calculation does not rewrite past readings or change the optional

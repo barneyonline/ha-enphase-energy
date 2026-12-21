@@ -1748,8 +1748,8 @@ class _EnphaseSiteLifetimePowerSensor(EnphaseRestorableLiveStatusSensor):
 
     def _observe_import_demand(
         self, flows: dict[str, object], source_ts: float | None
-    ) -> bool:
-        """Only the grid meter can use independent evidence of missing import."""
+    ) -> bool | None:
+        """Return expected import, or None if demand continuity was lost."""
         return False
 
     def _calculate_interval_power(self) -> Any:
@@ -1923,7 +1923,7 @@ class _EnphaseSiteLifetimePowerSensor(EnphaseRestorableLiveStatusSensor):
             and previous_live_energy_ts is not None
             and previous_live_energy_ts != previous_live_sample_ts
             and (
-                source_sample_ts is None
+                import_expected is None
                 or not continuous_reports
                 or current_values.get("grid_export")
                 != previous_live_flow_kwh.get("grid_export")
@@ -3064,15 +3064,18 @@ class EnphaseGridPowerSensor(_EnphaseSiteLifetimePowerSensor):
 
     def _observe_import_demand(
         self, flows: dict[str, object], source_ts: float | None
-    ) -> bool:
-        """Check whether concurrent site loads exceeded local generation."""
+    ) -> bool | None:
+        """Distinguish a valid zero-demand interval from an invalid comparison.
+
+        A valid interval can complete a pending import even when demand has
+        dropped. An invalid one must discard the extended window immediately.
+        """
         previous, self._demand_sample = self._demand_sample, None
         if self._averaging_enabled or source_ts is None:
-            return False
+            return None
         # Generator output to local loads is absent from the energy balance.
         if self._coord.inventory_view.has_generator():
-            self._last_energy_ts = self._last_sample_ts
-            return False
+            return None
         counters: dict[str, float] = {}
         signs = {
             "solar_production": -1,
@@ -3087,7 +3090,7 @@ class EnphaseGridPowerSensor(_EnphaseSiteLifetimePowerSensor):
                 continue
             report = self._flow_report_date(entry)
             if self._parse_sample_timestamp(report) != source_ts:
-                return False
+                return None
             counters[key] = value
         self._demand_sample = _DemandSample(
             counters, self._current_flow_sources(flows, counters)
@@ -3104,13 +3107,13 @@ class EnphaseGridPowerSensor(_EnphaseSiteLifetimePowerSensor):
             or self._demand_sample.sources != previous.sources
             or any(value < previous.counters[key] for key, value in counters.items())
         ):
-            return False
+            return None
         # Each cumulative counter is rounded to Wh at both endpoints.
         demand = sum(
             signs[key] * (value - previous.counters[key])
             for key, value in counters.items()
         )
-        return math.isfinite(demand) and round(demand * 1000) > len(counters)
+        return round(demand * 1000) > len(counters) if math.isfinite(demand) else None
 
 
 class EnphaseBatteryPowerSensor(_EnphaseSiteLifetimePowerSensor):

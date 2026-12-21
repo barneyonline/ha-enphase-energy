@@ -881,6 +881,33 @@ def test_grid_import_window_requires_continuous_import(
 
 
 @pytest.mark.parametrize(
+    "charge_update",
+    [
+        pytest.param({"fields_used": ["solar_battery", "grid_battery"]}, id="source"),
+        pytest.param({"last_report_date": None}, id="stale"),
+        pytest.param({"value_kwh": None}, id="missing"),
+        pytest.param({"value_kwh": 0}, id="reset"),
+    ],
+)
+def test_grid_import_drops_delayed_window_on_invalid_recovery_report(
+    coordinator_factory, charge_update
+):
+    """Recheck the demand meters on the report that advances import."""
+    coord = coordinator_factory()
+    grid = EnphaseGridPowerSensor(coord)
+    start = dt_util.utcnow() - timedelta(minutes=10)
+    grid_report(coord, start, 50)
+    assert grid.native_value is None
+    grid_report(coord, start + timedelta(minutes=5))
+    assert grid.native_value == 0
+    flows = grid_report(coord, start + timedelta(minutes=10))
+    flows["grid_import"]["value_kwh"] += 0.3
+    flows["battery_charge"].update(charge_update)
+    assert grid.native_value == 3600
+    assert grid.extra_state_attributes["last_window_seconds"] == 300
+
+
+@pytest.mark.parametrize(
     ("channel", "delta"),
     [
         ("consumption", -0.1),  # Idle
