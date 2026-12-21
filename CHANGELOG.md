@@ -11,6 +11,7 @@ All notable changes to this project will be documented in this file.
 ### 🐛 Bug fixes
 
 - Fixed App Authentication becoming unavailable when a charger repeats the confirmed value in its request field. Automatic Phase Switching now uses the Enphase site country for discovery and refreshes feature flags when that country becomes available or changes. ([Discussion #814](https://github.com/barneyonline/ha-enphase-energy/discussions/814))
+- Reduce Grid and Consumption Power spikes when delayed grid import catches up after other site meters have already recorded demand. (#1072)
 - Restore Export Limit readings when Enphase returns HTTP 404 by checking the site configuration against the active gateway. A reported zero slew rate requires a saved or explicit positive rate for changes. Diagnostics identify failed HTTP reads.
 - Home Assistant now logs connection outages for an established site weather entity at the info level. Other weather errors keep their existing severity.
 - The Marketplace listing now skips the duplicate installation link and instructions while keeping sign-in and version requirements visible.

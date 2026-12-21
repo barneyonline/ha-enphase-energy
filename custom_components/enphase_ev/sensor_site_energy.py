@@ -61,7 +61,7 @@ from .power_restore import (
     power_restore_data,
 )
 from .runtime_helpers import inventory_type_device_info as _type_device_info
-from .runtime_helpers import site_battery_device_available
+from .runtime_helpers import site_battery_device_available, site_has_battery
 from .serial_entity_metadata import site_sensor_unique_id
 from .sensor_base import EnphaseSiteSensorEntity as _SiteBaseEntity
 from .sensor_base import EnphaseRestorableLiveStatusSensor
@@ -157,6 +157,14 @@ class _SiteEnergyRestoreData(SensorExtraStoredData):  # type: ignore[misc]
         )
 
 
+@dataclass(frozen=True)
+class _DemandSample:
+    """Concurrent energy counters and the meters that supplied them."""
+
+    counters: dict[str, float]
+    sources: dict[str, tuple[str, ...]]
+
+
 @dataclass
 class _SiteLifetimePowerRestoreData(ExtraStoredData):  # type: ignore[misc]
     """Persist the last two live lifetime-energy samples across restarts."""
@@ -167,9 +175,10 @@ class _SiteLifetimePowerRestoreData(ExtraStoredData):  # type: ignore[misc]
     last_live_interval_minutes: float | None
     last_live_flow_sources: dict[str, tuple[str, ...]] = field(default_factory=dict)
     previous_live_flow_sources: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    demand: _DemandSample | None = None
 
     def as_dict(self) -> dict[str, object]:
-        return {
+        data: dict[str, object] = {
             "previous_live_flow_kwh": dict(self.previous_live_flow_kwh),
             "previous_live_energy_ts": self.previous_live_energy_ts,
             "previous_live_sample_ts": self.previous_live_sample_ts,
@@ -182,16 +191,24 @@ class _SiteLifetimePowerRestoreData(ExtraStoredData):  # type: ignore[misc]
                 for key, value in self.previous_live_flow_sources.items()
             },
         }
+        if self.demand is not None:
+            data["demand_counters"] = dict(self.demand.counters)
+            data["demand_sources"] = {
+                key: list(value) for key, value in self.demand.sources.items()
+            }
+        return data
 
     @classmethod
     def from_dict(cls, data: dict[str, Any] | None) -> "_SiteLifetimePowerRestoreData":
         if not isinstance(data, dict):
             return cls({}, None, None, None)
 
-        previous_live_flow_kwh: dict[str, float] = {}
-        raw_previous_live_flow_kwh = data.get("previous_live_flow_kwh")
-        if isinstance(raw_previous_live_flow_kwh, dict):
-            for flow_key, raw_value in raw_previous_live_flow_kwh.items():
+        def _counters(key: str) -> dict[str, float]:
+            raw = data.get(key)
+            if not isinstance(raw, dict):
+                return {}
+            counters: dict[str, float] = {}
+            for flow_key, raw_value in raw.items():
                 if not isinstance(flow_key, str):
                     continue
                 try:
@@ -200,7 +217,8 @@ class _SiteLifetimePowerRestoreData(ExtraStoredData):  # type: ignore[misc]
                     continue
                 if not math.isfinite(numeric) or numeric < 0:
                     continue
-                previous_live_flow_kwh[flow_key] = numeric
+                counters[flow_key] = numeric
+            return counters
 
         def _as_float(value: object) -> float | None:
             try:
@@ -231,8 +249,14 @@ class _SiteLifetimePowerRestoreData(ExtraStoredData):  # type: ignore[misc]
                     parsed[raw_flow_key] = sources
             return parsed
 
+        counters = _counters("demand_counters")
         return cls(
-            previous_live_flow_kwh=previous_live_flow_kwh,
+            previous_live_flow_kwh=_counters("previous_live_flow_kwh"),
+            demand=(
+                _DemandSample(counters, _source_map("demand_sources"))
+                if counters
+                else None
+            ),
             previous_live_energy_ts=_as_float(data.get("previous_live_energy_ts")),
             previous_live_sample_ts=_as_float(data.get("previous_live_sample_ts")),
             last_live_interval_minutes=_as_float(
@@ -897,6 +921,7 @@ class _EnphaseSiteLifetimePowerSensor(EnphaseRestorableLiveStatusSensor):
         super().__init__(coord, key, name, type_key=type_key)
         self._attr_translation_key = translation_key
         self._flow_signs = dict(flow_signs)
+        self._demand_sample: _DemandSample | None = None
         self._last_flow_kwh: dict[str, float] = {}
         self._last_energy_ts: float | None = None
         self._last_sample_ts: float | None = None
@@ -1028,6 +1053,7 @@ class _EnphaseSiteLifetimePowerSensor(EnphaseRestorableLiveStatusSensor):
             for flow_key, value in extra_data.previous_live_flow_kwh.items()
             if flow_key in self._flow_signs
         }
+        self._demand_sample = extra_data.demand
         self._previous_live_energy_ts = extra_data.previous_live_energy_ts
         self._previous_live_sample_ts = extra_data.previous_live_sample_ts
         self._last_live_interval_minutes = extra_data.last_live_interval_minutes
@@ -1390,15 +1416,14 @@ class _EnphaseSiteLifetimePowerSensor(EnphaseRestorableLiveStatusSensor):
                 synthetic_zero_flows.add(flow_key)
         return values, synthetic_zero_flows
 
+    @staticmethod
     def _current_flow_sources(
-        self, flows: dict[str, object], current_values: dict[str, float]
+        flows: dict[str, object], current_values: dict[str, float]
     ) -> dict[str, tuple[str, ...]]:
         """Return normalized cumulative-source signatures for live flows."""
 
         signatures: dict[str, tuple[str, ...]] = {}
-        for flow_key in self._flow_signs:
-            if flow_key not in current_values:
-                continue
+        for flow_key in current_values:
             entry = flows.get(flow_key)
             fields_used: object = None
             if isinstance(entry, SiteEnergyFlow):
@@ -1443,16 +1468,19 @@ class _EnphaseSiteLifetimePowerSensor(EnphaseRestorableLiveStatusSensor):
 
         return any(flow_key not in synthetic_zero_flows for flow_key in current_values)
 
+    @staticmethod
+    def _flow_report_date(entry: object) -> object:
+        if isinstance(entry, SiteEnergyFlow):
+            return entry.last_report_date
+        if isinstance(entry, dict):
+            return entry.get("last_report_date")
+        return None
+
     def _source_sample_timestamp(self, flows: dict[str, object]) -> float | None:
         """Return only a timestamp reported by the site-energy payload."""
 
         for flow_key in self._flow_signs:
-            entry = flows.get(flow_key)
-            raw_report_date = None
-            if isinstance(entry, SiteEnergyFlow):
-                raw_report_date = entry.last_report_date
-            elif isinstance(entry, dict):
-                raw_report_date = entry.get("last_report_date")
+            raw_report_date = self._flow_report_date(flows.get(flow_key))
             parsed = self._parse_sample_timestamp(raw_report_date)
             if parsed is not None:
                 return parsed
@@ -1579,13 +1607,7 @@ class _EnphaseSiteLifetimePowerSensor(EnphaseRestorableLiveStatusSensor):
         meta_timestamp = self._site_energy_meta().get("last_report_date")
         current_values, _synthetic_zero_flows = self._current_flow_values()
         for flow_key in current_values:
-            entry = flows.get(flow_key)
-            if isinstance(entry, SiteEnergyFlow):
-                source = entry.last_report_date
-            elif isinstance(entry, dict):
-                source = entry.get("last_report_date")
-            else:
-                source = None
+            source = self._flow_report_date(flows.get(flow_key))
             timestamp = self._parse_sample_timestamp(source or meta_timestamp)
             if timestamp is None:
                 # A missing clock cannot be renewed by unrelated core polls.
@@ -1724,6 +1746,12 @@ class _EnphaseSiteLifetimePowerSensor(EnphaseRestorableLiveStatusSensor):
         self._last_method = update.method
         return update.watts
 
+    def _observe_import_demand(
+        self, flows: dict[str, object], source_ts: float | None
+    ) -> bool:
+        """Only the grid meter can use independent evidence of missing import."""
+        return False
+
     def _calculate_interval_power(self) -> Any:
         """Advance calculation baselines without renewing rejected power."""
 
@@ -1748,6 +1776,7 @@ class _EnphaseSiteLifetimePowerSensor(EnphaseRestorableLiveStatusSensor):
         ):
             return self._last_power_w if self._live_flow_sample_count >= 2 else None
         self._last_report_date_iso = sample_iso
+        import_expected = self._observe_import_demand(flows, source_sample_ts)
 
         if self._last_flow_kwh:
             for flow_key in self._flow_signs:
@@ -1883,9 +1912,28 @@ class _EnphaseSiteLifetimePowerSensor(EnphaseRestorableLiveStatusSensor):
             self._extreme_power_validator.clear()
             return 0
 
+        # Bound gaps between reports, not the duration of a continuously
+        # observed stall. Never spread export over a delayed import window.
+        continuous_reports = (
+            previous_live_sample_ts is not None
+            and sample_ts - previous_live_sample_ts < CURRENT_POWER_STALE_AFTER_S
+        )
+        if (
+            "grid_import" in self._flow_signs
+            and previous_live_energy_ts is not None
+            and previous_live_energy_ts != previous_live_sample_ts
+            and (
+                source_sample_ts is None
+                or not continuous_reports
+                or current_values.get("grid_export")
+                != previous_live_flow_kwh.get("grid_export")
+                or signed_delta_kwh < 0
+            )
+        ):
+            self._previous_live_energy_ts = previous_live_sample_ts
         window_s = _resolve_lifetime_power_window(
             sample_ts=sample_ts,
-            previous_energy_ts=self._last_energy_ts,
+            previous_energy_ts=self._previous_live_energy_ts,
             default_window_s=self._DEFAULT_WINDOW_S,
         )
         minimum_window_s = self._minimum_window_seconds(flows, current_values)
@@ -1899,6 +1947,14 @@ class _EnphaseSiteLifetimePowerSensor(EnphaseRestorableLiveStatusSensor):
         self._live_flow_sample_count += 1
 
         if abs(signed_delta_kwh) <= self._MIN_DELTA_KWH:
+            if (
+                import_expected
+                and continuous_reports
+                and "grid_import" not in synthetic_zero_flows
+                and "grid_import" in current_values
+                and current_values == previous_live_flow_kwh
+            ):
+                self._last_energy_ts = self._previous_live_energy_ts
             self._last_power_w = 0
             self._last_method = "no_change"
             self._extreme_power_validator.clear()
@@ -1982,6 +2038,7 @@ class _EnphaseSiteLifetimePowerSensor(EnphaseRestorableLiveStatusSensor):
             and all(key in self._last_live_flow_sources for key in self._last_flow_kwh)
         )
         legacy = _SiteLifetimePowerRestoreData(
+            demand=self._demand_sample,
             previous_live_flow_kwh=(
                 dict(self._previous_live_flow_kwh) if keep_previous else {}
             ),
@@ -3004,6 +3061,56 @@ class EnphaseGridPowerSensor(_EnphaseSiteLifetimePowerSensor):
             flow_signs={"grid_import": 1, "grid_export": -1},
             type_key=None,
         )
+
+    def _observe_import_demand(
+        self, flows: dict[str, object], source_ts: float | None
+    ) -> bool:
+        """Check whether concurrent site loads exceeded local generation."""
+        previous, self._demand_sample = self._demand_sample, None
+        if self._averaging_enabled or source_ts is None:
+            return False
+        # Generator output to local loads is absent from the energy balance.
+        if self._coord.inventory_view.has_generator():
+            self._last_energy_ts = self._last_sample_ts
+            return False
+        counters: dict[str, float] = {}
+        signs = {
+            "solar_production": -1,
+            "battery_discharge": -1,
+            "battery_charge": 1,
+            "consumption": 1,
+        }
+        for key in signs:
+            entry = flows.get(key)
+            value = self._coerce_flow_value(entry)
+            if value is None:
+                continue
+            report = self._flow_report_date(entry)
+            if self._parse_sample_timestamp(report) != source_ts:
+                return False
+            counters[key] = value
+        self._demand_sample = _DemandSample(
+            counters, self._current_flow_sources(flows, counters)
+        )
+        if (
+            "solar_production" not in counters
+            or ("battery_charge" in counters) != ("battery_discharge" in counters)
+            or (
+                "battery_discharge" not in counters
+                and (site_has_battery(self._coord) or self._coord.battery_has_acb)
+            )
+            or previous is None
+            or counters.keys() != previous.counters.keys()
+            or self._demand_sample.sources != previous.sources
+            or any(value < previous.counters[key] for key, value in counters.items())
+        ):
+            return False
+        # Each cumulative counter is rounded to Wh at both endpoints.
+        demand = sum(
+            signs[key] * (value - previous.counters[key])
+            for key, value in counters.items()
+        )
+        return math.isfinite(demand) and round(demand * 1000) > len(counters)
 
 
 class EnphaseBatteryPowerSensor(_EnphaseSiteLifetimePowerSensor):
