@@ -337,3 +337,50 @@ async def test_phase_switch_publishes_before_write_and_stays_on(
             charger.async_update_listeners()
             assert hass.states.get(switch.entity_id).state == "on"
         assert charger.control_updates.status(SN) == "idle"
+
+
+@pytest.mark.parametrize("delayed", [False, True])
+async def test_phase_discovery_uses_site_country(charger, delayed):
+    coord = charger
+    coord._evse_site_feature_flags = {}
+    coord._evse_feature_flags_by_serial = {}
+    settings = {"data": {"countryCode": "DE", "hasEncharge": False}}
+    coord.client.battery_site_settings = AsyncMock(
+        return_value=None if delayed else settings
+    )
+
+    async def flags(*, country):
+        return {
+            "data": {
+                "evse_phase_switching": country == "DE",
+                SN: {"phase_config_support": True},
+            }
+        }
+
+    coord.client.evse_feature_flags = AsyncMock(side_effect=flags)
+    runtime = coord.evse_feature_flags_runtime
+    await runtime.async_refresh()
+    if delayed:
+        coord.client.evse_feature_flags.assert_awaited_once_with(country=None)
+        assert not runtime.refresh_due()
+        coord.client.battery_site_settings.return_value = settings
+        await coord._async_refresh_battery_site_settings(force=True)
+        assert runtime.refresh_due()
+        await runtime.async_refresh()
+    coord.client.evse_feature_flags.assert_awaited_with(country="DE")
+    switch = await read_switch(coord)
+    assert switch.available
+    assert coord.evse_runtime.automatic_phase_switching(SN) is False
+    assert not runtime.refresh_due()
+    await runtime.async_refresh()
+    assert coord.client.evse_feature_flags.await_count == (2 if delayed else 1)
+
+    coord.client.battery_site_settings.return_value = {"data": {"countryCode": "FR"}}
+    await coord._async_refresh_battery_site_settings(force=True)
+    assert runtime.refresh_due()
+    assert not switch.available
+    coord.client.evse_feature_flags.side_effect = TimeoutError()
+    await runtime.async_refresh()
+    coord.client.evse_feature_flags.assert_awaited_with(country="FR")
+    assert not switch.available
+    assert not runtime.refresh_due()

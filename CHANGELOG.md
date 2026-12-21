@@ -6,6 +6,7 @@ All notable changes to this project will be documented in this file.
 
 ### 🐛 Bug fixes
 
+- Fixed App Authentication becoming unavailable when a charger repeats the confirmed value in its request field. Automatic Phase Switching now uses the Enphase site country for discovery and refreshes feature flags when that country becomes available or changes. ([Discussion #814](https://github.com/barneyonline/ha-enphase-energy/discussions/814))
 - Home Assistant now logs connection outages for an established site weather entity at the info level. Other weather errors keep their existing severity.
 - The Marketplace listing now skips the duplicate installation link and instructions while keeping sign-in and version requirements visible.
 - Cache successful diagnostic power reads for five minutes and ignore pending reads when the integration stops. This leaves the Production Power sensor’s update interval unchanged.

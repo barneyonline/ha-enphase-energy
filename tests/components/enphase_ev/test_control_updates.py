@@ -3031,6 +3031,8 @@ async def test_pending_auth_request_is_not_confirmation(coordinator_factory):
         {"value": None, "reqValue": "enabled", "status": 2},
         {"value": "disabled", "status": 1},
         {"value": "enabled", "status": 2},
+        {"value": "enabled", "reqValue": "enabled", "status": 2},
+        {"value": "enabled", "reqValue": "enabled"},
     ):
         coord.client.charger_auth_settings.return_value = [
             {"key": AUTH_APP_SETTING, **row}
@@ -3158,3 +3160,24 @@ async def test_auth_read_predating_write_cannot_overwrite_cache(coordinator_fact
     assert "EV1" not in coord._auth_settings_cache
     assert coord.control_updates.status("EV1") == "pending"
     coord.control_updates.cleanup()
+
+
+@pytest.mark.parametrize(("value", "enabled"), [("enabled", True), ("disabled", False)])
+async def test_confirmed_app_auth_with_echoed_request(
+    coordinator_factory, value, enabled
+):
+    from custom_components.enphase_ev.const import AUTH_APP_SETTING
+    from custom_components.enphase_ev.evse_runtime import apply_evse_settings_payload
+    from custom_components.enphase_ev.switch import AppAuthenticationSwitch
+
+    coord = coordinator_factory(serials=["EV1"])
+    coord.client.charger_auth_settings = AsyncMock(
+        return_value=[
+            {"key": AUTH_APP_SETTING, "value": value, "reqValue": value, "status": 1}
+        ]
+    )
+    result = await coord.evse_runtime.async_resolve_auth_settings(["EV1"])
+    apply_evse_settings_payload(coord.data["EV1"], auth=result["EV1"])
+    switch = AppAuthenticationSwitch(coord, "EV1")
+    assert switch.available
+    assert switch.is_on is enabled

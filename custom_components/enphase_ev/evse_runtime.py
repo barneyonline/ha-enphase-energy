@@ -2483,8 +2483,13 @@ class EvseRuntime:
                 if not isinstance(item, dict):
                     continue
                 key: object = item.get("key")
-                pending = item.get("reqValue") is not None or item.get("status", 1) != 1
                 raw = item.get("value")
+                requested = item.get("reqValue")
+                # Some chargers echo the applied value even after confirmation.
+                pending = item.get("status", 1) != 1 or (
+                    requested is not None
+                    and (item.get("status") != 1 or requested != raw)
+                )
                 if raw is None and ("value" in item or "reqValue" in item):
                     raw = False
                 enabled = None if pending else _coerce(raw)

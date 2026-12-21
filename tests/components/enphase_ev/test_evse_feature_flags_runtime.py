@@ -197,3 +197,28 @@ def test_feature_flag_empty_key(coordinator_factory) -> None:
     coord = coordinator_factory()
     assert coord.evse_feature_flags_runtime.feature_flag("  ") is None
     assert coord.evse_feature_flags_runtime.feature_flag_enabled("x") is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failed", [False, True])
+async def test_discard_flag_result_when_country_arrives_during_fetch(
+    coordinator_factory, failed
+):
+    coord = coordinator_factory()
+    coord.client.battery_site_settings = AsyncMock(return_value=None)
+    runtime = coord.evse_feature_flags_runtime
+
+    async def fetch(*, country):
+        assert country is None
+        coord.client.battery_site_settings.return_value = {
+            "data": {"countryCode": "DE"}
+        }
+        await coord._async_refresh_battery_site_settings(force=True)
+        if failed:
+            raise TimeoutError
+        return {"data": {"evse_phase_switching": False}}
+
+    coord.client.evse_feature_flags = fetch
+    await runtime.async_refresh()
+    assert runtime.snapshot.payload is None
+    assert runtime.refresh_due()
