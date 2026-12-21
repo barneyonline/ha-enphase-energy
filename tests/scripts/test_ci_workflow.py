@@ -164,7 +164,7 @@ esac
     expected = requested or latest
     assert commands == selection + [
         f"pip install --system --upgrade --prerelease explicit "
-        f"homeassistant=={expected} pytest-homeassistant=={expected}"
+        f"homeassistant=={expected} pytest-homeassistant[bluetooth]=={expected}"
     ]
     assert result.returncode == expected_status, result.stderr
     if expected_error:

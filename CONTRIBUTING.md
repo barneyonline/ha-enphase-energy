@@ -55,7 +55,7 @@ before sharing it and omit Grid Mode action history that contains an OTP.
    plugin, and independently upgradable tooling constraints in
    `devtools/docker/constraints-dev.txt`. Rebuild after changing requirements.
    The minimum supported Home Assistant version is 2026.12.0, paired with
-   `pytest-homeassistant==2026.12.0`. The full integration suite
+   `pytest-homeassistant[bluetooth]==2026.12.0`. The full integration suite
    runs on this exact version in Docker and CI, so a separate minimum-version
    environment and repeated compatibility subset are unnecessary.
    Upgrade Home Assistant together with its matching test plugin and validate
