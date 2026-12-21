@@ -6,6 +6,7 @@ All notable changes to this project will be documented in this file.
 
 ### 🐛 Bug fixes
 
+- Restore Export Limit readings when Enphase returns HTTP 404 by checking the site configuration against the active gateway. A reported zero slew rate requires a saved or explicit positive rate for changes. Diagnostics identify failed HTTP reads.
 - Home Assistant now logs connection outages for an established site weather entity at the info level. Other weather errors keep their existing severity.
 - The Marketplace listing now skips the duplicate installation link and instructions while keeping sign-in and version requirements visible.
 - Cache successful diagnostic power reads for five minutes and ignore pending reads when the integration stops. This leaves the Production Power sensor’s update interval unchanged.

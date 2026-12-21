@@ -80,7 +80,10 @@ def test_development_requirements_cover_minimum_homeassistant_version():
     )
     # The pinned runtime must exercise the exact advertised minimum.
     assert current_pin == MIN_HOME_ASSISTANT_VERSION
-    assert f"pytest-homeassistant=={current_pin}" in requirements_dev.splitlines()
+    assert (
+        f"pytest-homeassistant[bluetooth]=={current_pin}"
+        in requirements_dev.splitlines()
+    )
     assert "-c constraints-dev.txt" in requirements_dev
     workflow = yaml.safe_load((root / ".github/workflows/tests.yml").read_text())
     for job_name in ("pytest", "python314-diagnostics"):
