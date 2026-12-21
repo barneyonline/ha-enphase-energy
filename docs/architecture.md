@@ -11,9 +11,15 @@ failure its sensor can display the last settings with `readback_stale` for
 up to ten minutes from acquisition. The App Authentication switch requires
 a known setting from the last five minutes. The integration checks it again
 before dispatch and blocks changes until a failed read recovers. Pending app
-settings cannot confirm a write or renew a cached reading. Authentication is
-enabled if any supported method is enabled. It is disabled only when all
+settings cannot confirm a write or renew a cached reading. A non-null
+`reqValue` counts as applied only when it matches `value` and `status` is 1.
+Authentication is enabled if any supported method is enabled. It is disabled only when all
 supported methods are confirmed off and unknown when evidence is incomplete.
+
+EVSE feature discovery reads the Enphase site country from site settings,
+including on standalone chargers. If the country is unavailable, discovery
+can proceed without it. A change in country invalidates cached flags and
+retry deadlines so the next refresh can discover country-specific controls.
 
 Home Assistant 2026.12.0 and Python 3.14 are the minimum supported versions.
 Service routing expands Home Assistant targets and exclusions before resolving

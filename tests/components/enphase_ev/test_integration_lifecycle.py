@@ -2857,14 +2857,17 @@ async def test_real_platform_setup_reload_and_unload(
         e.unique_id: (e.entity_id, e.device_id)
         for e in er.async_entries_for_config_entry(registry, config_entry.entry_id)
     }
-    # Confirmed battery absence removes provisional battery controls. All
-    # retained entities keep their entity and device registry identities.
+    # EVSE flag discovery reads site settings during initial startup. Gateway-only
+    # sites learn about battery absence on reload and remove provisional controls.
     site = current.coordinator.site_id
     unsupported = {
         f"enphase_ev_site_{site}_storm_guard",
         f"enphase_ev_site_{site}_system_profile",
     }
-    assert identities.keys() - restored.keys() == unsupported
+    provisional = unsupported if site_only else set()
+    assert identities.keys() & unsupported == provisional
+    assert restored.keys().isdisjoint(unsupported)
+    assert identities.keys() - restored.keys() == provisional
     for key in identities.keys() - unsupported:
         assert restored[key] == identities[key], key
     assert float(hass.states.get(power.entity_id).state) == 1500
