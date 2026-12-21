@@ -5926,6 +5926,13 @@ does not establish instantaneous curtailment or the active watt target.
 
 #### 2.30.2 Gateway Settings Read
 
+On 21 December 2026, the published Enlighten client still listed the path
+below as `FETCH_PEL_DETAILS`. A fresh authenticated read returned HTTP 404
+while the installer form and portal summary were accessible. The initial
+form showed a zero slew rate and the dashboard summary lacked the gateway
+identity and slew rate. Neither can confirm a pending request or substitute
+for gateway settings. A 404 does not imply that limiting is disabled.
+
 ```http
 POST /service/site-device/api/v1/<site_id>/site-device-settings
 Headers:
@@ -6057,6 +6064,63 @@ in the 2026-09-27 capture. Prefer the per-array Settings ratings in 2.15.4.
 Zero export requires enabled limiting, an export target and an effective target of zero. In absolute mode, use `free_limit_value`; `limit_value=0` alone cannot identify zero export. A stored zero target does not constrain export when limiting is disabled.
 
 Zero export still permits solar to supply local loads and charging. Configuration alone does not establish instantaneous curtailment or curtailed watts. DR flags, PV mode and separate `PEL`/`Hard_PEL`/`Soft_PEL` objects must not substitute for this gateway configuration.
+
+##### Activation fallback for HTTP 404
+
+The [Activation UI](https://activations-ui.enphaseenergy.com/static/js/669.061e147a.chunk.js)
+uses the production v5 configuration read. On 21 December 2026 we tested
+the following narrower query with a fresh session. Use the separate Manager
+OAuth exchange documented under **Newer portal status and authorization**.
+Do not forward Enlighten cookies to this host or follow redirects.
+
+```http
+GET https://api.enphaseenergy.com/api/v5/systems/<site_id>/system_config?include=pel_settings_config,site_pel_settings_config
+Authorization: Bearer <activation_oauth_token>
+Accept: application/json
+Origin: https://enlighten.enphaseenergy.com
+Referer: https://enlighten.enphaseenergy.com/
+```
+
+Selected response fields after submitting a zero export limit through the
+installer form and waiting over five minutes:
+
+```json
+{
+  "pel_settings_config": {
+    "data": {
+      "enable": true,
+      "enable_dynamic_limiting": false,
+      "export_limit": true,
+      "limit_value_W": 0,
+      "slew_rate": 0.0
+    }
+  },
+  "site_pel_settings_config": {
+    "data": {
+      "gateway_settings": [
+        {"envoy_serial_num": "<gateway_serial>", "pel_settings": {"PEL": false}}
+      ]
+    }
+  }
+}
+```
+
+The unfiltered GET and `?include=pel_settings_config` agreed on the five
+fields above. The separate `site_pel_settings_config` view supplied a serial
+matching the sole active dashboard gateway. Its compliance flag stayed
+false even when the installer form showed absolute zero export. The
+summary changed from Not Configured to Dynamic. Neither label determines
+the target. The form and v5 both returned zero for the rate despite a
+positive rate in the submission. Treat this as an unverified rate. Require
+a positive explicit or saved rate for changes and never infer that a
+pending rate was applied. Target-only requests made with the saved rate
+can confirm the new limit independently while the reported rate remains
+unverified. After a disable request, the live v5 response contained only
+`{"enable": false}` in `pel_settings_config.data`. The summary returned
+Not Configured and the installer form showed export false, reference 1,
+free limit 0 and slew 0. These inactive form defaults guard future writes.
+The v5 response supplies no rate or wattage while disabled. Nonzero targets
+have fixture coverage only for this fallback.
 
 #### 2.30.3 PEL Settings Form
 

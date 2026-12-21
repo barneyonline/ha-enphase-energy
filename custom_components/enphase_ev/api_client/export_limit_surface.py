@@ -5,16 +5,22 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from dataclasses import dataclass
 from html.parser import HTMLParser
+import json
+import re
 from typing import TYPE_CHECKING, Any, Literal
 from urllib.parse import urlencode, urljoin
 
 import aiohttp
 
-from ..cloud_retry import retry_after_seconds
+from ..cloud_retry import retry_after_delay, retry_after_seconds
 from ..const import BASE_URL
 from .common import (
     authorize_write_headers,
+    check_enlighten_read_admission,
+    check_guarded_read_response,
+    guarded_read_allows_reauth,
     guarded_write_trace,
     observe_read_response,
     runtime_read_scope,
@@ -323,6 +329,124 @@ async def _reject_settings_retry_response(response: aiohttp.ClientResponse) -> N
         raise make_response_error(response, None)
 
 
+@dataclass(frozen=True)
+class SiteLimit:
+    """Site-level absolute watts, scoped to the only listed gateway."""
+
+    serial: str
+    enabled: bool
+    export: bool
+    watts: float
+    slew: float
+
+
+def parse_site_limit(payload: Any) -> SiteLimit:
+    """Keep compliance PEL flags separate from the actual site limit."""
+    try:
+        settings = payload["pel_settings_config"]["data"]
+        (gateway,) = payload["site_pel_settings_config"]["data"]["gateway_settings"]
+        serial = gateway["envoy_serial_num"]
+        enabled = settings["enable"]
+        if not isinstance(serial, str) or not serial.strip() or payload.get("errors"):
+            raise ValueError
+        if enabled is False and len(settings) == 1:
+            # The inactive v5 response omits every target field. Require the
+            # matching inactive installer form defaults before a future write.
+            return SiteLimit(serial, False, False, 0.0, 0.0)
+        export = settings["export_limit"]
+        dynamic = settings["enable_dynamic_limiting"]
+        watts = settings["limit_value_W"]
+        slew = settings["slew_rate"]
+        if (
+            type(enabled) is not bool
+            or type(export) is not bool
+            or dynamic is not False
+            or (enabled and not export)
+            or type(watts) not in (float, int)
+            or not 0 <= watts <= 100000
+            or not float(watts).is_integer()
+            or type(slew) not in (float, int)
+            or not 0 <= slew < float("inf")
+        ):
+            raise ValueError
+    except (KeyError, TypeError, ValueError):
+        raise OptionalEndpointUnavailable("Invalid site export settings") from None
+    return SiteLimit(serial, enabled, export, float(watts), float(slew))
+
+
+_ACTIVATION_API = "https://api.enphaseenergy.com"
+
+
+async def _read_site_limit(client: EnphaseEVClient) -> SiteLimit:
+    """Exchange only the Manager credential on the fixed Activation origin."""
+    refresh = False
+    while True:
+        if (
+            not await client.async_prepare_activation_auth(force=refresh)
+            or not client._activation_token
+        ):
+            raise OptionalEndpointUnavailable("Activation session unavailable")
+        manager = client._activation_token
+        try:
+            return await _fetch_site_limit(client, manager)
+        except aiohttp.ClientResponseError as err:
+            if err.status != 401 or retry_after_delay(err):
+                raise
+            # A concurrent read may already have replaced the rejected token.
+            if client._activation_token == manager:
+                client._clear_activation_auth_context()
+            if refresh or not guarded_read_allows_reauth():
+                raise ActivationSessionExpired("Activation session expired") from err
+            refresh = True
+
+
+async def _fetch_site_limit(client: EnphaseEVClient, manager: str) -> SiteLimit:
+    """Exchange one Manager token and read the site without replaying writes."""
+    headers = {
+        "Origin": BASE_URL,
+        "Referer": BASE_URL + "/",
+        "Accept": "application/json",
+    }
+
+    async def fetch(path: str, auth: dict[str, str]) -> str:
+        check_enlighten_read_admission()
+        async with client._request_session(cookie_header_only=True) as session:
+            async with session.get(
+                _ACTIVATION_API + path,
+                headers={**headers, **auth},
+                allow_redirects=False,
+                timeout=aiohttp.ClientTimeout(total=client._timeout),
+            ) as response:
+                await check_guarded_read_response(response)
+                if response.status != 200 or retry_after_seconds(
+                    response.headers.get("Retry-After")
+                ):
+                    raise make_response_error(response, None)
+                try:
+                    return str(await response.text(encoding="utf-8"))
+                except UnicodeError:
+                    raise OptionalEndpointUnavailable(
+                        "Invalid Activation response"
+                    ) from None
+
+    token = (
+        await fetch(
+            "/api/v4/oauth2_token", {"Authorization": manager, "enlm-token": manager}
+        )
+    ).strip()
+    if not re.fullmatch(r"[\w-]+\.[\w-]+\.[\w-]+", token, re.ASCII):
+        raise OptionalEndpointUnavailable("Invalid Activation session")
+    body = await fetch(
+        f"/api/v5/systems/{client._site}/system_config?include=pel_settings_config,site_pel_settings_config",
+        {"Authorization": f"Bearer {token}"},
+    )
+    try:
+        result = json.loads(body)
+    except ValueError:
+        raise OptionalEndpointUnavailable("Invalid Activation response") from None
+    return parse_site_limit(result)
+
+
 async def read_settings(client: EnphaseEVClient) -> object:
     """Read settings using the authenticated Enlighten session."""
     try:
@@ -335,6 +459,10 @@ async def read_settings(client: EnphaseEVClient) -> object:
             retry_after_from_headers=True,
             raise_for_status=_reject_settings_retry_response,
         )
+    except aiohttp.ClientResponseError as err:
+        if err.status != 404 or retry_after_delay(err):
+            raise
+        return await _read_site_limit(client)
     except Unauthorized as err:
         raise ActivationSessionExpired("PEL session rejected") from err
 

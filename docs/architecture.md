@@ -144,7 +144,22 @@ The runtime persists pending intent, never form tokens, and resumes readback
 after reload. It polls at the configured fast interval for ten minutes after a
 write, then at the standard interval; an unconfirmed-request repair survives
 reload and is cleared on matching readback, disabling the feature or entry removal.
-Reads use direct settings matched to the active gateway. Preparation and submission
+Reads use direct settings matched to the active gateway. On a settings
+404 without a retry deadline, the integration reads Activation v5 site
+configuration using a separate OAuth token. It requires one matching
+gateway serial across the configuration and current inventory. Only
+`pel_settings_config.data` supplies the export target. A zero slew rate
+can support display but cannot confirm a positive pending rate. Changes
+then require an explicit positive rate or a saved default. With a saved
+default, `slew_rate` exposes the effective rate for control clients while
+`reported_slew_rate` retains the API zero for active limits. The compact
+disabled response contains only `enable: false`, so the reported rate
+is null when using the override while disabled. The attributes identify the
+saved source and mark the rate unverified. A target-only request using
+that default can settle on fresh, matching gateway identity and target
+feedback while the default is unchanged. An explicit rate change, a
+retry or a request originating on the legacy path still requires the
+requested rate to match. Preparation and submission
 check the actual editable Enlighten form. Enphase decides permission on submission
 when the form and gateway checks pass. A definitive submission denial blocks
 further writes with the same credentials across config-entry reloads in the running
@@ -167,6 +182,10 @@ reading for up to ten minutes from acquisition. The sensor sets
 `readback_stale` and clears `gateway_identity_verified` during that interval.
 A retained reading cannot confirm a request or replace write preflight.
 Authentication failures and ambiguous gateway identity invalidate the reading.
+A background HTTP 404 from the settings service uses the same ten-minute
+expiry. A 404 during gateway identification or an explicit refresh clears
+the reading immediately. The optional `coordinator.export_limit.read_error`
+diagnostic records only the stage and HTTP status. It clears on recovery.
 The Export Limit sensor also publishes successful readback timestamps for
 freshness consumers. Recorder excludes this timestamp from stored attributes.
 The Export Limit select shows the requested option during preparation and while
