@@ -172,8 +172,19 @@ jobs:
             const matches = artifacts.filter(artifact =>
               artifact.name === `coverage-evidence-${run.run_attempt}` && !artifact.expired);
             if (!matches.length) {
-              if (manual || run.conclusion !== 'success') throw new Error('Selected producer did not preserve reports');
-              core.notice('This change did not produce coverage reports');
+              if (manual) throw new Error('Selected producer did not preserve reports');
+              if (run.conclusion !== 'success') {
+                core.notice(`Tests run ${run.id} attempt ${run.run_attempt} ended with ${run.conclusion} without reports; skipping coverage upload`);
+                return;
+              }
+              // Path filters and partial reruns may omit the coverage job.
+              const jobs = await github.paginate(github.rest.actions.listJobsForWorkflowRunAttempt, {
+                ...context.repo, run_id: run.id, attempt_number: run.run_attempt, per_page: 100,
+              });
+              if (jobs.some(job => job.name === 'pytest' && job.conclusion !== 'skipped')) {
+                throw new Error('Integration pytest ran but did not preserve reports');
+              }
+              core.notice('Integration pytest did not run in this attempt; skipping coverage upload');
               return;
             }
             if (matches.length !== 1 || !Number.isSafeInteger(matches[0].size_in_bytes) ||
@@ -214,6 +225,9 @@ jobs:
       - name: Download only the selected producer reports
         if: ${{ steps.source.outputs.artifact_id != '' }}
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        env:
+          # v8.0.2 calls the deprecated Buffer constructor while downloading.
+          NODE_OPTIONS: --disable-warning=DEP0005
         with:
           artifact-ids: ${{ steps.source.outputs.artifact_id }}
           merge-multiple: true

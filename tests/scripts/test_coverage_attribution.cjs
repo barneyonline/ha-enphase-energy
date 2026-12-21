@@ -62,6 +62,7 @@ function github(f) {
       pulls: { list: 'pulls', get: async params => record('pr', params, f.pr) },
       actions: {
         listWorkflowRunArtifacts: 'artifacts',
+        listJobsForWorkflowRunAttempt: 'jobs',
         getWorkflowRun: async params => record('run', params, f.run),
         getWorkflowRunAttempt: async params => record('attempt', params, f.attempt ?? f.run),
         getWorkflow: async params => record('workflow', params, f.workflow),
@@ -70,6 +71,11 @@ function github(f) {
     paginate: async (endpoint, params) => {
       record(endpoint, params);
       if (endpoint === 'pulls') return f.prs ?? [f.pr];
+      if (endpoint === 'jobs') {
+        assert.equal(params.run_id, f.run.id);
+        assert.equal(params.attempt_number, f.run.run_attempt);
+        return f.jobs;
+      }
       assert.equal(endpoint, 'artifacts');
       assert.equal(params.run_id, 123);
       assert.equal(params.per_page, 100);
@@ -156,15 +162,28 @@ test('automatic reporting retains failure evidence when a report exists', async 
   await confirm(f, outputs);
   assert.deepEqual(outputs, expected());
 });
-test('automatic successful producer may intentionally have no reports', async () => {
-  const f = fixture(); f.artifacts = [];
-  const { outputs, notices } = await resolveSource(f);
-  assert.deepEqual(outputs, {}); assert.equal(notices.length, 1);
+for (const jobs of [[{ name: 'pytest', conclusion: 'skipped' }], [{ name: 'pre-commit', conclusion: 'success' }]]) {
+  test(`skip missing reports when only ${jobs[0].name} is listed as ${jobs[0].conclusion}`, async () => {
+    const f = fixture(); f.artifacts = []; f.jobs = jobs;
+    const { outputs, notices } = await resolveSource(f);
+    assert.deepEqual(outputs, {});
+    assert.match(notices[0], /pytest did not run/);
+  });
+}
+test('successful integration pytest must preserve reports for this attempt', async () => {
+  const f = fixture(); f.artifacts[0].name = 'coverage-evidence-1';
+  f.jobs = [{ name: 'pytest', conclusion: 'success' }];
+  await assert.rejects(resolveSource(f), /pytest ran but did not preserve reports/);
 });
-test('automatic failed producer without reports fails', async () => {
-  const f = fixture(); f.artifacts = []; f.run.conclusion = 'failure';
-  await assert.rejects(resolveSource(f), /did not preserve reports/);
-});
+for (const conclusion of ['failure', 'cancelled', 'timed_out']) {
+  test(`automatic ${conclusion} without reports skips the upload with a notice`, async () => {
+    const f = fixture(); f.artifacts = []; f.run.conclusion = conclusion;
+    const { outputs, notices } = await resolveSource(f);
+    assert.deepEqual(outputs, {});
+    assert.match(notices[0], new RegExp(`run 123 attempt 2 ended with ${conclusion}`));
+    assert.ok(f.calls.every(call => call.endpoint !== 'jobs'));
+  });
+}
 
 test('owner dispatch selects exact latest producer without deriving executable code refs', async () => {
   const f = fixture(true);
