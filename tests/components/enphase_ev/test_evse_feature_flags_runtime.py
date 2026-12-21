@@ -222,3 +222,17 @@ async def test_discard_flag_result_when_country_arrives_during_fetch(
     await runtime.async_refresh()
     assert runtime.snapshot.payload is None
     assert runtime.refresh_due()
+
+
+@pytest.mark.asyncio
+async def test_retirement_during_site_settings_skips_flag_request(coordinator_factory):
+    coord = coordinator_factory()
+
+    async def retire():
+        coord.mark_runtime_stopped()
+        return {"data": {"countryCode": "DE"}}
+
+    coord.client.battery_site_settings = retire
+    coord.client.evse_feature_flags = AsyncMock()
+    await coord.evse_feature_flags_runtime.async_refresh()
+    coord.client.evse_feature_flags.assert_not_awaited()

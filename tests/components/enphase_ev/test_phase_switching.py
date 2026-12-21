@@ -375,10 +375,18 @@ async def test_phase_discovery_uses_site_country(charger, delayed):
     await runtime.async_refresh()
     assert coord.client.evse_feature_flags.await_count == (2 if delayed else 1)
 
+    previous = coord.evse_feature_flags_snapshot
     coord.client.battery_site_settings.return_value = {"data": {"countryCode": "FR"}}
     await coord._async_refresh_battery_site_settings(force=True)
     assert runtime.refresh_due()
     assert not switch.available
+    current = coord.evse_feature_flags_snapshot
+    assert current.payload is None
+    assert not current.site_feature_flags
+    assert not current.charger_feature_flags_by_serial
+    assert current.charger_serial_count == 0
+    assert previous.site_feature_flags["evse_phase_switching"] is True
+    assert previous.charger_feature_flags_by_serial[SN]["phase_config_support"] is True
     coord.client.evse_feature_flags.side_effect = TimeoutError()
     await runtime.async_refresh()
     coord.client.evse_feature_flags.assert_awaited_with(country="FR")

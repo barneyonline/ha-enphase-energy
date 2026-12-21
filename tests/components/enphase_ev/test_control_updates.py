@@ -3032,6 +3032,10 @@ async def test_pending_auth_request_is_not_confirmation(coordinator_factory):
         {"value": "disabled", "status": 1},
         {"value": "enabled", "status": 2},
         {"value": "enabled", "reqValue": "enabled", "status": 2},
+        {"value": "enabled", "reqValue": "enabled", "status": True},
+        {"value": "enabled", "reqValue": "enabled", "status": 1.0},
+        {"value": True, "reqValue": 1, "status": 1},
+        {"value": "enabled", "reqValue": "disabled", "status": 1},
         {"value": "enabled", "reqValue": "enabled"},
     ):
         coord.client.charger_auth_settings.return_value = [
