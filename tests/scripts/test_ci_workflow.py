@@ -247,6 +247,16 @@ def test_path_classification_when_base_advances_after_checkout(tmp_path):
     )
 
 
+@pytest.mark.parametrize("job_name", ["pytest", "pytest-compatibility"])
+def test_integration_pytest_stops_after_ten_failures(job_name: str) -> None:
+    command = next(
+        step["run"]
+        for step in _jobs()[job_name]["steps"]
+        if "tests/components/enphase_ev" in step.get("run", "").split()
+    )
+    assert "--maxfail=10" in command.split()
+
+
 def test_pytest_reuses_one_coverage_run_and_loads_only_required_plugins() -> None:
     pytest_job = _jobs()["pytest"]
     steps = pytest_job["steps"]
