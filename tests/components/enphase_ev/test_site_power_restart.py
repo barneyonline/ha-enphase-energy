@@ -17,6 +17,7 @@ from pytest_homeassistant.common import (
 )
 
 from custom_components.enphase_ev.const import DOMAIN
+from custom_components.enphase_ev.energy import SiteEnergyFlow
 from custom_components.enphase_ev.power_restore import PowerHistory, PowerReading
 from custom_components.enphase_ev.sensor_site_energy import (
     EnphaseBatteryPowerSensor,
@@ -800,3 +801,186 @@ async def test_malformed_restore_envelope_does_not_block_live_recovery(
         }[cls]
     )
     await remove_entities(component, entities)
+
+
+@pytest.mark.parametrize(("intervals", "restart"), [(4, False), (7, False), (4, True)])
+async def test_delayed_grid_import_uses_full_window(
+    hass, config_entry, coordinator_factory, monkeypatch, intervals, restart
+):
+    """Replay #1072 with advancing battery charge and a stalled import meter."""
+    coord = coordinator_factory()
+    start = dt_util.utcnow()
+    now = start
+    monkeypatch.setattr(dt_util, "utcnow", lambda: now)
+    inputs(coord, start, 0)
+    entities, component = await add_entities(hass, config_entry, coord)
+    _, grid, _, _ = entities
+    for step in range(1, intervals + 2):
+        now = start + timedelta(minutes=5 * step)
+        inputs(coord, now, 0)
+        flows = coord.energy.site_energy
+        flows["battery_charge"]["value_kwh"] += step * 0.019
+        if step >= intervals:
+            flows["grid_import"]["value_kwh"] += 1.082 + (step - intervals) * 0.3
+        if restart and step == 3:
+            await remove_entities(component, entities)
+            await async_mock_restore_state_shutdown_restart(hass)
+            restored = coordinator_factory()
+            restored.energy.site_energy = flows
+            coord = restored
+            entities, component = await add_entities(hass, config_entry, coord)
+            grid = entities[1]
+        coord.async_update_listeners()
+        await hass.async_block_till_done()
+        watts = [int(hass.states.get(entity.entity_id).state) for entity in entities]
+        if step < intervals:
+            assert watts == [0, 0, -228, 0]
+        elif step == intervals:
+            average = round(12984 / intervals)
+            assert watts == [0, average, -228, average - 228]
+            assert grid.extra_state_attributes["last_window_seconds"] == intervals * 300
+        else:
+            assert watts == [0, 3600, -228, 3372]
+            assert grid.extra_state_attributes["last_window_seconds"] == 300
+    await remove_entities(component, entities)
+
+
+def grid_report(coord, stamp, consumption_kwh=50.1):
+    """Build a report with unchanged grid counters and no local supply."""
+    inputs(coord, stamp, 0)
+    flows = coord.energy.site_energy
+    flows["consumption"]["value_kwh"] = consumption_kwh
+    return flows
+
+
+@pytest.mark.parametrize(
+    ("channel", "increment", "minutes", "expected"),
+    [
+        ("grid_import", 0.3, 10, 1800),
+        ("grid_export", 0.3, 10, -3600),
+        ("grid_import", -0.1, 10, -1200),
+        ("grid_import", 0.3, 40, 514),
+    ],
+)
+def test_grid_import_window_requires_continuous_import(
+    coordinator_factory, channel, increment, minutes, expected
+):
+    """Only an import advance before expiry can complete the delayed window."""
+    coord = coordinator_factory()
+    grid = EnphaseGridPowerSensor(coord)
+    start = dt_util.utcnow() - timedelta(minutes=minutes)
+    grid_report(coord, start, 50)
+    assert grid.native_value is None
+    grid_report(coord, start + timedelta(minutes=5))
+    assert grid.native_value == 0
+    flows = grid_report(coord, start + timedelta(minutes=minutes))
+    flows[channel]["value_kwh"] += increment
+    first_read = grid.native_value
+    assert first_read == expected
+    assert grid.native_value == first_read
+
+
+@pytest.mark.parametrize(
+    "charge_update",
+    [
+        pytest.param({"fields_used": ["solar_battery", "grid_battery"]}, id="source"),
+        pytest.param({"last_report_date": None}, id="stale"),
+        pytest.param({"value_kwh": None}, id="missing"),
+        pytest.param({"value_kwh": 0}, id="reset"),
+    ],
+)
+def test_grid_import_drops_delayed_window_on_invalid_recovery_report(
+    coordinator_factory, charge_update
+):
+    """Recheck the demand meters on the report that advances import."""
+    coord = coordinator_factory()
+    grid = EnphaseGridPowerSensor(coord)
+    start = dt_util.utcnow() - timedelta(minutes=10)
+    grid_report(coord, start, 50)
+    assert grid.native_value is None
+    grid_report(coord, start + timedelta(minutes=5))
+    assert grid.native_value == 0
+    flows = grid_report(coord, start + timedelta(minutes=10))
+    flows["grid_import"]["value_kwh"] += 0.3
+    flows["battery_charge"].update(charge_update)
+    assert grid.native_value == 3600
+    assert grid.extra_state_attributes["last_window_seconds"] == 300
+
+
+@pytest.mark.parametrize(
+    ("channel", "delta"),
+    [
+        ("consumption", -0.1),  # Idle
+        ("solar_production", 0.1),
+        ("battery_discharge", 0.1),
+        ("solar_production", -1),  # Counter reset
+        ("consumption", None),  # Stale report
+    ],
+)
+def test_grid_import_load_step_after_idle_or_unreliable_demand(
+    coordinator_factory, channel, delta
+):
+    coord = coordinator_factory()
+    grid = EnphaseGridPowerSensor(coord)
+    start = dt_util.utcnow() - timedelta(minutes=10)
+    grid_report(coord, start, 50)
+    assert grid.native_value is None
+    flows = grid_report(coord, start + timedelta(minutes=5))
+    if delta is None:
+        flows[channel]["last_report_date"] = start
+    else:
+        flows[channel]["value_kwh"] += delta
+    assert grid.native_value == 0
+    flows = grid_report(coord, start + timedelta(minutes=10))
+    flows["grid_import"]["value_kwh"] += 0.3
+    assert grid.native_value == 3600
+
+
+@pytest.mark.parametrize(
+    ("has_battery", "has_generator", "missing", "expected"),
+    [
+        (True, True, (), 3600),
+        (True, False, ("battery_discharge",), 3600),
+        (True, False, ("battery_charge", "battery_discharge"), 3600),
+        (False, False, ("battery_charge", "battery_discharge"), 1800),
+    ],
+)
+def test_grid_import_requires_known_local_supply(
+    coordinator_factory, has_battery, has_generator, missing, expected
+):
+    coord = coordinator_factory()
+    coord._battery_has_encharge = has_battery
+    coord.inventory_runtime._gateway_phase_map = {
+        "gateway": {"has_generator": has_generator}
+    }
+    grid = EnphaseGridPowerSensor(coord)
+    start = dt_util.utcnow() - timedelta(minutes=10)
+    for step, watts in enumerate((None, 0, expected)):
+        flows = grid_report(
+            coord, start + timedelta(minutes=5 * step), 50.1 if step else 50
+        )
+        for key in missing:
+            del flows[key]
+        if step == 2:
+            flows["grid_import"]["value_kwh"] += 0.3
+        assert grid.native_value == watts
+
+
+def test_grid_import_window_stays_short_when_charge_source_changes(coordinator_factory):
+    coord = coordinator_factory()
+    grid = EnphaseGridPowerSensor(coord)
+    start = dt_util.utcnow() - timedelta(minutes=10)
+    for step, watts in enumerate((None, 0, 3600)):
+        stamp = start + timedelta(minutes=5 * step)
+        flows = grid_report(coord, stamp)
+        flows["battery_charge"] = SiteEnergyFlow(
+            value_kwh=20.1 if step else 20,
+            fields_used=["charge"] if step else ["solar_battery", "grid_battery"],
+            bucket_count=1,
+            start_date=None,
+            last_report_date=stamp,
+            update_pending=False,
+        )
+        if step == 2:
+            flows["grid_import"]["value_kwh"] += 0.3
+        assert grid.native_value == watts

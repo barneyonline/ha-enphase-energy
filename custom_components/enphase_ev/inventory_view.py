@@ -492,6 +492,13 @@ class InventoryView:
             return None, True
         return serial, serial is None
 
+    def has_generator(self) -> bool:
+        """Return whether any gateway reports a generator at this site."""
+        gateways = self.coordinator.inventory_runtime.gateway_phase_map()
+        return any(
+            gateway.get("has_generator") is True for gateway in gateways.values()
+        )
+
     def verified_primary_fallback_gateway_identity(self) -> tuple[str | None, bool]:
         """Use current dashboard topology when legacy Grid Profile metadata fails."""
         runtime = self.coordinator.inventory_runtime
