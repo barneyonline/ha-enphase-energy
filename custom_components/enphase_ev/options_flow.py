@@ -1172,14 +1172,19 @@ class OptionsFlowHandler(config_entries.OptionsFlow):  # type: ignore[misc]
             return await self.async_step_export_limit()
         if user_input is not None:
             requested_slew = self._export_requested_slew()
+            use_default = (
+                self._export_snapshot.site_config and self._export_snapshot.slew == 0
+            )
             try:
                 await runtime.async_apply(
                     self._export_watts,
                     confirm=user_input.get("confirm") is True,
                     expected=self._export_snapshot,
+                    expected_default_slew=requested_slew if use_default else None,
                     slew_rate=(
                         requested_slew
-                        if requested_slew != self._export_snapshot.slew
+                        if not use_default
+                        and requested_slew != self._export_snapshot.slew
                         else None
                     ),
                 )

@@ -1237,6 +1237,7 @@ class ExportLimitRuntime:
         expected: ExportLimitSnapshot | None = None,
         expected_gateway: str | None = None,
         slew_rate: float | None = None,
+        expected_default_slew: float | None = None,
         before_write: Callable[[], None] | None = None,
         from_select: bool = False,
         retry_pending_at: str | None = None,
@@ -1292,6 +1293,12 @@ class ExportLimitRuntime:
             if (expected is not None and snapshot != expected) or (
                 expected_gateway is not None
                 and snapshot.gateway_identity != expected_gateway
+            ):
+                fail("export_limit_changed")
+            # Recheck the saved rate shown by the options flow after preflight.
+            if (
+                expected_default_slew is not None
+                and (self._saved_site_rate(snapshot) or 0) != expected_default_slew
             ):
                 fail("export_limit_changed")
             requested_slew = snapshot.slew if slew_rate is None else slew_rate

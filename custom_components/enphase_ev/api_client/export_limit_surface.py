@@ -20,6 +20,7 @@ from .common import (
     authorize_write_headers,
     check_enlighten_read_admission,
     check_guarded_read_response,
+    guarded_read_allows_reauth,
     guarded_write_trace,
     observe_read_response,
     runtime_read_scope,
@@ -378,9 +379,29 @@ _ACTIVATION_API = "https://api.enphaseenergy.com"
 
 async def _read_site_limit(client: EnphaseEVClient) -> SiteLimit:
     """Exchange only the Manager credential on the fixed Activation origin."""
-    if not await client.async_prepare_activation_auth() or not client._activation_token:
-        raise OptionalEndpointUnavailable("Activation session unavailable")
-    manager = client._activation_token
+    refresh = False
+    while True:
+        if (
+            not await client.async_prepare_activation_auth(force=refresh)
+            or not client._activation_token
+        ):
+            raise OptionalEndpointUnavailable("Activation session unavailable")
+        manager = client._activation_token
+        try:
+            return await _fetch_site_limit(client, manager)
+        except aiohttp.ClientResponseError as err:
+            if err.status != 401 or retry_after_delay(err):
+                raise
+            # A concurrent read may already have replaced the rejected token.
+            if client._activation_token == manager:
+                client._clear_activation_auth_context()
+            if refresh or not guarded_read_allows_reauth():
+                raise ActivationSessionExpired("Activation session expired") from err
+            refresh = True
+
+
+async def _fetch_site_limit(client: EnphaseEVClient, manager: str) -> SiteLimit:
+    """Exchange one Manager token and read the site without replaying writes."""
     headers = {
         "Origin": BASE_URL,
         "Referer": BASE_URL + "/",

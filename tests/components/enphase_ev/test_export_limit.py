@@ -6482,6 +6482,10 @@ def test_activation_config_gateway(serials):
         "auth",
         "retry",
         "throttled",
+        "refresh",
+        "rejected",
+        "deferred",
+        "concurrent",
     ],
 )
 async def test_activation_config_http(monkeypatch, loopback_sockets, case):
@@ -6502,8 +6506,16 @@ async def test_activation_config_http(monkeypatch, loopback_sockets, case):
             assert (
                 request.headers["Authorization"]
                 == request.headers["enlm-token"]
-                == "manager"
+                == ("manager" if len(calls) == 2 else "renewed")
             )
+            if case == "deferred":
+                return web.Response(status=401, headers={"Retry-After": "300"})
+            if case == "rejected" or (
+                case in ("refresh", "concurrent") and len(calls) == 2
+            ):
+                if case == "concurrent":
+                    client._activation_token = "renewed"
+                return web.Response(status=401)
             if case == "redirect":
                 raise web.HTTPFound("/unexpected")
             if case == "encoding":
@@ -6532,8 +6544,31 @@ async def test_activation_config_http(monkeypatch, loopback_sockets, case):
             session, "123", "saved", "other=private", cookie_header_session=session
         )
         client._activation_token = "manager"
-        client.async_prepare_activation_auth = AsyncMock(return_value=case != "auth")
-        if case == "success":
+
+        async def prepare(*, force):
+            if force:
+                assert client._activation_token == (
+                    "renewed" if case == "concurrent" else None
+                )
+                client._activation_token = "renewed"
+            return case != "auth"
+
+        client.async_prepare_activation_auth = AsyncMock(side_effect=prepare)
+        if case in ("refresh", "concurrent"):
+            assert (await read_settings(client)).enabled
+            assert calls.count("/api/v4/oauth2_token") == 2
+            client.async_prepare_activation_auth.assert_called_with(force=True)
+        elif case == "rejected":
+            with pytest.raises(surface.ActivationSessionExpired):
+                await read_settings(client)
+            assert client._activation_token is None
+            assert calls.count("/api/v4/oauth2_token") == 2
+        elif case == "deferred":
+            with pytest.raises(aiohttp.ClientResponseError) as error:
+                await read_settings(client)
+            assert retry_after_delay(error.value) == 300
+            client.async_prepare_activation_auth.assert_called_once_with(force=False)
+        elif case == "success":
             assert await read_settings(client) == surface.SiteLimit(
                 "test-envoy", True, True, 0, 0
             )
@@ -6606,3 +6641,46 @@ async def test_activation_config_saved_slew(runtime, hass, explicit):
     if not explicit:
         assert feedback["request_status"] == "confirmed"
         assert feedback["confirmed_watts"] is None
+
+
+@pytest.mark.parametrize("watts", [None, 0])
+@pytest.mark.parametrize("changed", [False, True, "added"])
+async def test_guided_site_target_with_saved_rate(runtime, hass, watts, changed):
+    from custom_components.enphase_ev.api_client.export_limit_surface import SiteLimit
+
+    entry = runtime.coordinator.config_entry
+    client = runtime.coordinator.client
+    client.async_get_export_limit_settings.return_value = SiteLimit(
+        "test-envoy", True, True, 5000, 0
+    )
+    client.async_get_export_limit_form.return_value = parse_form(
+        form().replace("6000", "0"), "123"
+    )
+    if changed != "added":
+        hass.config_entries.async_update_entry(
+            entry, options={**entry.options, OPT_EXPORT_LIMIT_SLEW_RATE: 6000}
+        )
+    flow = OptionsFlowHandler(entry)
+    flow.hass = hass
+    await flow.async_step_export_limit()
+    if watts is None:
+        await flow.async_step_export_limit_disable()
+    else:
+        await flow.async_step_export_limit_set({"limit_watts": watts})
+    if changed:
+        hass.config_entries.async_update_entry(
+            entry, options={**entry.options, OPT_EXPORT_LIMIT_SLEW_RATE: 7000}
+        )
+    result = await flow.async_step_export_limit_confirm({"confirm": True})
+    if changed:
+        assert result["errors"]["base"] == "export_limit_changed"
+        client.async_set_export_limit.assert_not_awaited()
+        return
+    assert result["step_id"] == "export_limit_submitted"
+    assert client.async_set_export_limit.await_args.args[1:] == (watts, 6000)
+    client.async_get_export_limit_settings.return_value = SiteLimit(
+        "test-envoy", watts is not None, watts is not None, 0, 0
+    )
+    feedback = await runtime.async_refresh()
+    assert feedback["request_status"] == "confirmed"
+    assert not feedback["slew_rate_verified"]
