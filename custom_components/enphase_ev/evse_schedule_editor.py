@@ -117,11 +117,6 @@ def _slot_reported_limit(slot: dict[str, Any]) -> int | None:
     return None
 
 
-def _slot_limit(slot: dict[str, Any], *, default: int = 32) -> int:
-    reported = _slot_reported_limit(slot)
-    return default if reported is None else reported
-
-
 def _editor_default_limit(coord: EnphaseCoordinator, sn: str) -> int:
     data: dict[str, object] = {}
     try:
@@ -225,14 +220,15 @@ def evse_schedule_inventory(
         end_time = slot.get("endTime")
         if start_time is None or end_time is None:
             continue
+        reported_limit = _slot_reported_limit(slot)
         normalized.append(
             EvseScheduleRecord(
                 slot_id=slot_id,
                 schedule_type=schedule_type,
                 start_time=_time_to_text(start_time),
                 end_time=_time_to_text(end_time),
-                limit=_slot_limit(slot, default=default_limit),
-                limit_reported=_slot_reported_limit(slot) is not None,
+                limit=default_limit if reported_limit is None else reported_limit,
+                limit_reported=reported_limit is not None,
                 days=_normalize_days(slot.get("days")),
                 enabled=slot_enabled(slot),
             )

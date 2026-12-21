@@ -21,7 +21,7 @@ from custom_components.enphase_ev.evse_schedule_editor import (
     EvseScheduleEditorEntity,
     EvseScheduleEditorManager,
     NEW_SCHEDULE_OPTION,
-    _slot_limit,
+    _slot_reported_limit,
     _normalize_days,
     _time_to_text,
     days_list_from_editor,
@@ -219,8 +219,7 @@ def test_evse_schedule_inventory_normalizes_payload_and_helpers(config_entry) ->
     coord.client.create_schedule = None
     assert evse_schedule_editor_active(coord, config_entry) is False
     assert (
-        _slot_limit({"chargingLevelAmp": True, "chargingLevel": "bad"}, default=21)
-        == 21
+        _slot_reported_limit({"chargingLevelAmp": True, "chargingLevel": "bad"}) is None
     )
 
 
