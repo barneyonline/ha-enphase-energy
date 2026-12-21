@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import time
 from dataclasses import dataclass
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Mapping, cast
 
 from .const import (
@@ -90,15 +91,27 @@ class EvseFeatureFlagsRuntime:
 
     def __init__(self, coordinator: EnphaseCoordinator) -> None:
         self.coordinator = coordinator
+        self._cache_country: str | None = None
         self._cache_until_mono: float | None = None
         self._payload: dict[str, object] | None = None
         self._site_feature_flags: dict[str, object] = {}
         self._charger_feature_flags_by_serial: dict[str, object] = {}
 
     @property
+    def _country_matches(self) -> bool:
+        return self._cache_country == self.coordinator.battery_country_code
+
+    @property
     def snapshot(self) -> EvseFeatureFlagsSnapshot:
         """Return an immutable copy of the current feature-flag state."""
 
+        if not self._country_matches:
+            return EvseFeatureFlagsSnapshot(
+                payload=None,
+                site_feature_flags=MappingProxyType({}),
+                charger_feature_flags_by_serial=MappingProxyType({}),
+                charger_serial_count=0,
+            )
         raw_by_serial = self._charger_feature_flags_by_serial
         return EvseFeatureFlagsSnapshot(
             payload=(
@@ -161,13 +174,19 @@ class EvseFeatureFlagsRuntime:
             or self._charger_feature_flags_by_serial
         )
 
+    def _cache_valid(self, now: float) -> bool:
+        return (
+            self._cache_until_mono is not None
+            and now < self._cache_until_mono
+            and self._country_matches
+        )
+
     def refresh_due(self, *, force: bool = False) -> bool:
         """Return True when feature flags should refresh or cached state should clear."""
 
         now = time.monotonic()
-        if not force and self._cache_until_mono:
-            if now < self._cache_until_mono:
-                return False
+        if not force and self._cache_valid(now):
+            return False
         fetcher = getattr(self.coordinator.client, "evse_feature_flags", None)
         if not callable(fetcher):
             return self._cached_state_present()
@@ -177,7 +196,7 @@ class EvseFeatureFlagsRuntime:
         """Return a parsed EVSE feature flag for the site or charger."""
 
         key_text = str(key).strip()
-        if not key_text:
+        if not key_text or not self._country_matches:
             return None
         if sn:
             serial_flags = self._charger_feature_flags_by_serial.get(str(sn))
@@ -234,23 +253,40 @@ class EvseFeatureFlagsRuntime:
         self._site_feature_flags = site_flags
         self._charger_feature_flags_by_serial = dict(charger_flags)
 
+    def _clear_flags(self) -> None:
+        self._payload = None
+        self.parse_payload(None)
+
+    def _accept_response(self, country: str | None) -> bool:
+        """Only update flags or backoff for the active site's current country."""
+        if (
+            not self.coordinator.runtime_active
+            or country != self.coordinator.battery_country_code
+        ):
+            return False
+        if not self._country_matches:
+            self._cache_country = country
+            self._clear_flags()
+        return True
+
     async def async_refresh(self, *, force: bool = False) -> None:
         """Refresh EVSE feature flags used for capability gating."""
 
         coord = self.coordinator
         now = time.monotonic()
-        if not force and self._cache_until_mono:
-            if now < self._cache_until_mono:
-                return
+        if not force and self._cache_valid(now):
+            return
         fetcher = getattr(coord.client, "evse_feature_flags", None)
         if not callable(fetcher):
             # Older client versions do not expose feature flags, so cached state
             # must clear.
-            self._payload = None
-            self._site_feature_flags = {}
-            self._charger_feature_flags_by_serial = {}
+            self._clear_flags()
             return
-        country = getattr(coord, "_battery_country_code", None)
+        if not coord.battery_country_code:
+            await coord.battery_runtime.async_refresh_battery_site_settings()
+        if not coord.runtime_active:
+            return
+        country = coord.battery_country_code
         try:
             payload = await fetcher(country=country)
         except Exception as err:  # noqa: BLE001
@@ -258,13 +294,15 @@ class EvseFeatureFlagsRuntime:
                 "EVSE feature flags fetch failed: %s",
                 redact_text(err, site_ids=(coord.site_id,)),
             )
+            if not self._accept_response(country):
+                return
             # Failed flag discovery should not hammer the management endpoint.
             self._cache_until_mono = now + EVSE_FEATURE_FLAGS_FAILURE_BACKOFF_S
             return
+        if not self._accept_response(country):
+            return
         if not isinstance(payload, dict):
-            self._payload = None
-            self._site_feature_flags = {}
-            self._charger_feature_flags_by_serial = {}
+            self._clear_flags()
             self._cache_until_mono = now + EVSE_FEATURE_FLAGS_FAILURE_BACKOFF_S
             _LOGGER.debug(
                 "EVSE feature flags payload shape was invalid: %s",
