@@ -707,7 +707,7 @@ async def test_poll_pending_interval(runtime):
         assert sleep.call_args.args == (30,)
 
 
-@pytest.mark.parametrize("status", [403, 429, 503])
+@pytest.mark.parametrize("status", [403, 404, 429, 503])
 async def test_direct_read_errors_preserve_http_cause_and_clear_old_state(
     runtime, status
 ):
@@ -5411,6 +5411,50 @@ async def test_transient_poll_retains_only_verified_readback(
     assert timer.cancelled()
 
 
+async def test_settings_404_preserves_only_bounded_display_and_recovers(runtime):
+    client = runtime.coordinator.client
+    read = client.async_get_export_limit_settings
+    missing = aiohttp.ClientResponseError(None, (), status=404, message="private")
+    read.side_effect = missing
+    with pytest.raises(ServiceValidationError):
+        await runtime.async_refresh(background=True)
+    assert runtime.snapshot is None
+    assert runtime.diagnostics()["read_error"] == {"stage": "settings", "status": 404}
+    client.devices_details.assert_not_awaited()
+
+    read.side_effect = None
+    await runtime.async_refresh()
+    assert "read_error" not in runtime.diagnostics()
+    snapshot = runtime.snapshot
+    stamp = runtime.last_readback
+    deadline = runtime._readback_deadline
+    read.side_effect = missing
+    runtime._retry_at = 0
+    with pytest.raises(ServiceValidationError):
+        await runtime.async_refresh(background=True)
+    assert runtime.snapshot is snapshot
+    assert runtime.last_readback == stamp
+    assert runtime.attributes()["readback_stale"]
+    assert not runtime.attributes()["gateway_identity_verified"]
+    assert runtime._readback_timer.when() == deadline
+    with pytest.raises(ServiceValidationError):
+        await runtime.async_apply(0, confirm=True)
+    client.async_set_export_limit.assert_not_awaited()
+    assert runtime.snapshot is None
+
+    read.side_effect = None
+    client.devices_details.side_effect = missing
+    with pytest.raises(ServiceValidationError):
+        await runtime.async_refresh()
+    assert runtime.diagnostics()["read_error"] == {
+        "stage": "gateway identity",
+        "status": 404,
+    }
+    client.devices_details.side_effect = None
+    assert (await runtime.async_refresh())["gateway_identity_verified"]
+    assert "read_error" not in runtime.diagnostics()
+
+
 async def test_export_poll_expires_without_extending_pending_or_retry(runtime):
     client = runtime.coordinator.client
     await runtime.async_refresh()
@@ -5440,6 +5484,7 @@ async def test_export_poll_expires_without_extending_pending_or_retry(runtime):
     [
         Unauthorized(),
         aiohttp.ClientResponseError(None, (), status=403),
+        aiohttp.ClientResponseError(None, (), status=404),
         aiohttp.ClientSSLError(None, OSError()),
         aiohttp.ServerFingerprintMismatch(b"a", b"b", "example", 443),
         TimeoutError(),
@@ -6345,3 +6390,219 @@ async def test_prolonged_unconfirmed_published_during_provider_cooldown(
     assert runtime._poll_delay() == 5400
     client.async_get_export_limit_settings.assert_not_awaited()
     client.async_set_export_limit.assert_awaited_once()
+
+
+async def test_activation_config_zero_export(runtime):
+    from custom_components.enphase_ev.api_client.export_limit_surface import SiteLimit
+
+    client = runtime.coordinator.client
+    settings = SiteLimit("test-envoy", True, True, 0.0, 0.0)
+    client.async_get_export_limit_settings.return_value = settings
+    result = await runtime.async_refresh()
+    assert result["confirmed_watts"] == 0
+    assert result["slew_rate"] == 0
+    assert runtime.snapshot.state == "zero_export"
+    assert result["gateway_identity_verified"]
+    assert result["readback_source"] == "site_config"
+    client.devices_details.return_value["envoys"][0]["serial_number"] = "other"
+    assert not (await runtime.async_refresh())["gateway_identity_verified"]
+    assert runtime.snapshot is None
+
+
+def activation_payload():
+    return {
+        "pel_settings_config": {
+            "data": {
+                "enable": True,
+                "enable_dynamic_limiting": False,
+                "export_limit": True,
+                "limit_value_W": 0,
+                "slew_rate": 0.0,
+            }
+        },
+        "site_pel_settings_config": {
+            "data": {
+                "gateway_settings": [
+                    {"envoy_serial_num": "test-envoy", "pel_settings": {"PEL": False}}
+                ]
+            }
+        },
+    }
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"enable": 1},
+        {"enable_dynamic_limiting": True},
+        {"export_limit": False},
+        {"export_limit": 1},
+        {"limit_value_W": False},
+        {"limit_value_W": -1},
+        {"limit_value_W": 1.2},
+        {"slew_rate": False},
+        {"slew_rate": float("nan")},
+    ],
+)
+def test_activation_config_invalid(change):
+    from custom_components.enphase_ev.api_client.export_limit_surface import (
+        parse_site_limit,
+        OptionalEndpointUnavailable,
+    )
+
+    data = activation_payload()
+    data["pel_settings_config"]["data"].update(change)
+    with pytest.raises(OptionalEndpointUnavailable):
+        parse_site_limit(data)
+
+
+@pytest.mark.parametrize("serials", [[], ["a", "b"], [" "], [1]])
+def test_activation_config_gateway(serials):
+    from custom_components.enphase_ev.api_client.export_limit_surface import (
+        parse_site_limit,
+        OptionalEndpointUnavailable,
+    )
+
+    data = activation_payload()
+    data["site_pel_settings_config"]["data"]["gateway_settings"] = [
+        {"envoy_serial_num": s} for s in serials
+    ]
+    with pytest.raises(OptionalEndpointUnavailable):
+        parse_site_limit(data)
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "success",
+        "redirect",
+        "malformed",
+        "token",
+        "encoding",
+        "auth",
+        "retry",
+        "throttled",
+    ],
+)
+async def test_activation_config_http(monkeypatch, loopback_sockets, case):
+    from aiohttp import web
+    from aiohttp.test_utils import TestServer
+    from custom_components.enphase_ev.api_client import export_limit_surface as surface
+
+    calls = []
+
+    async def reply(request):
+        calls.append(request.path)
+        if request.method == "POST":
+            return web.Response(
+                status=404, headers={"Retry-After": "300"} if case == "retry" else {}
+            )
+        assert not request.cookies
+        if request.path == "/api/v4/oauth2_token":
+            assert (
+                request.headers["Authorization"]
+                == request.headers["enlm-token"]
+                == "manager"
+            )
+            if case == "redirect":
+                raise web.HTTPFound("/unexpected")
+            if case == "encoding":
+                return web.Response(body=bytes([255]))
+            return web.Response(text="wrong" if case == "token" else "one.two.three")
+        assert request.headers["Authorization"] == "Bearer one.two.three"
+        assert "enlm-token" not in request.headers
+        assert (
+            request.query["include"] == "pel_settings_config,site_pel_settings_config"
+        )
+        if case == "malformed":
+            return web.Response(text="invalid")
+        if case == "throttled":
+            return web.Response(status=429, headers={"Retry-After": "300"})
+        return web.json_response(activation_payload())
+
+    app = web.Application()
+    app.router.add_route("*", "/{tail:.*}", reply)
+    async with (
+        TestServer(app) as server,
+        aiohttp.ClientSession(cookie_jar=aiohttp.DummyCookieJar()) as session,
+    ):
+        for key in ("BASE_URL", "_ACTIVATION_API"):
+            monkeypatch.setattr(surface, key, str(server.make_url("/")).rstrip("/"))
+        client = EnphaseEVClient(
+            session, "123", "saved", "other=private", cookie_header_session=session
+        )
+        client._activation_token = "manager"
+        client.async_prepare_activation_auth = AsyncMock(return_value=case != "auth")
+        if case == "success":
+            assert await read_settings(client) == surface.SiteLimit(
+                "test-envoy", True, True, 0, 0
+            )
+            assert calls == [
+                "/service/site-device/api/v1/123/site-device-settings",
+                "/api/v4/oauth2_token",
+                "/api/v5/systems/123/system_config",
+            ]
+        elif case in ("redirect", "retry", "throttled"):
+            with pytest.raises(aiohttp.ClientResponseError) as error:
+                await read_settings(client)
+            assert (
+                error.value.status
+                == {"redirect": 302, "retry": 404, "throttled": 429}[case]
+            )
+            assert "/unexpected" not in calls
+            if case != "redirect":
+                assert retry_after_delay(error.value) == 300
+        else:
+            with pytest.raises(surface.OptionalEndpointUnavailable):
+                await read_settings(client)
+
+
+@pytest.mark.parametrize("explicit", [True, False])
+async def test_activation_config_saved_slew(runtime, hass, explicit):
+    from custom_components.enphase_ev.api_client.export_limit_surface import SiteLimit
+
+    client = runtime.coordinator.client
+    client.async_get_export_limit_settings.return_value = SiteLimit(
+        "test-envoy", True, True, 5000, 0
+    )
+    client.async_get_export_limit_form.return_value = parse_form(
+        form().replace("6000", "0"), "123"
+    )
+    with pytest.raises(ServiceValidationError):
+        await runtime.async_apply(None, confirm=True)
+    entry = runtime.coordinator.config_entry
+    hass.config_entries.async_update_entry(
+        entry, options={**entry.options, OPT_EXPORT_LIMIT_SLEW_RATE: 6000}
+    )
+    await runtime.async_apply(5000, confirm=True)
+    await runtime.async_apply(5000, confirm=True, slew_rate=6000, from_select=True)
+    flow = OptionsFlowHandler(entry)
+    flow.hass = hass
+    flow._export_snapshot = runtime.snapshot
+    assert flow._export_requested_slew() == 6000
+    client.async_set_export_limit.assert_not_awaited()
+    result = await runtime.async_apply(
+        None, confirm=True, slew_rate=6600 if explicit else None
+    )
+    assert result["pending"]
+    assert result["reported_slew_rate"] == 0
+    assert client.async_set_export_limit.await_args.args[1:] == (
+        None,
+        6600 if explicit else 6000,
+    )
+    from custom_components.enphase_ev.api_client.export_limit_surface import (
+        parse_site_limit,
+    )
+
+    data = activation_payload()
+    data["pel_settings_config"]["data"] = {"enable": False}
+    client.async_get_export_limit_settings.return_value = parse_site_limit(data)
+    feedback = await runtime.async_refresh()
+    assert feedback["pending"] is explicit
+    assert feedback["reported_slew_rate"] is None
+    assert feedback["slew_rate"] == 6000
+    assert feedback["slew_rate_source"] == "saved_override"
+    assert not feedback["slew_rate_verified"]
+    if not explicit:
+        assert feedback["request_status"] == "confirmed"
+        assert feedback["confirmed_watts"] is None

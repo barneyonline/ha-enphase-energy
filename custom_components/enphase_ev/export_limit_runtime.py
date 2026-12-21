@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from hashlib import sha256
 import logging
@@ -33,6 +33,7 @@ from .api_client.errors import (
 from .runtime_health import request_session_reauthentication
 from .api_client.export_limit_surface import (
     ExportLimitRead,
+    SiteLimit,
     InvalidExportLimitForm,
     form_matches_configuration,
     export_limit_read_scope,
@@ -45,6 +46,7 @@ from .cloud_retry import (
 from .const import (
     DOMAIN,
     OPT_EXPORT_LIMIT_CONTROLS_ENABLED,
+    OPT_EXPORT_LIMIT_SLEW_RATE,
     BATTERY_PROFILE_PENDING_TIMEOUT_S,
     DEFAULT_FAST_POLL_INTERVAL,
     DEFAULT_SLOW_POLL_INTERVAL,
@@ -126,6 +128,7 @@ class ExportLimitSnapshot:
     reference: float
     watts: float
     slew: float
+    site_config: bool = field(default=False, kw_only=True)
 
     @property
     def gateway_identity(self) -> str:
@@ -136,7 +139,7 @@ class ExportLimitSnapshot:
     def supported(self) -> bool:
         return (
             not self.dynamic
-            and self.slew > 0
+            and (self.slew > 0 or self.site_config)
             and (
                 (not self.enabled and self.reference in {1, 2, 3})
                 or (
@@ -249,6 +252,7 @@ class ExportLimitRuntime:
         self._task: asyncio.Task[None] | None = None
         self._stopped = False
         self._read_failures = 0
+        self._read_error: dict[str, str | int] | None = None
         self._retry_at = 0.0
         self._write_retry_at = 0.0
         self._form_denied_revision: int | None = None
@@ -492,8 +496,20 @@ class ExportLimitRuntime:
             and time.time() - self.pending["started"] >= _PROLONGED_UNCONFIRMED_SECONDS
         )
 
+    def _saved_site_rate(self, snapshot: ExportLimitSnapshot | None) -> float | None:
+        """Only use the local default when v5 supplies its zero placeholder."""
+        if not snapshot or not snapshot.site_config or snapshot.slew != 0:
+            return None
+        try:
+            return validate_slew_rate(
+                self.coordinator.config_entry.options.get(OPT_EXPORT_LIMIT_SLEW_RATE)
+            )
+        except ServiceValidationError:
+            return None
+
     def attributes(self) -> dict[str, object]:
         snapshot = self.snapshot
+        saved_rate = self._saved_site_rate(snapshot)
         return {
             "confirmed_watts": (
                 int(snapshot.watts)
@@ -511,7 +527,23 @@ class ExportLimitRuntime:
             "retry_used": self._retry_used,
             "pending_requested_at": self.pending_requested_at,
             "prolonged_unconfirmed": self._prolonged_unconfirmed,
-            "slew_rate": snapshot.slew if snapshot else None,
+            **(
+                {"readback_source": "site_config"}
+                if snapshot and snapshot.site_config
+                else {}
+            ),
+            "slew_rate": saved_rate or (snapshot.slew if snapshot else None),
+            **(
+                {
+                    "reported_slew_rate": (
+                        0.0 if snapshot and snapshot.enabled else None
+                    ),
+                    "slew_rate_source": "saved_override",
+                    "slew_rate_verified": False,
+                }
+                if saved_rate
+                else {}
+            ),
             "requested_slew_rate": self.pending.get("slew") if self.pending else None,
             "last_successful_readback": self.last_readback,
             "gateway_identity": snapshot.gateway_identity if snapshot else None,
@@ -524,6 +556,7 @@ class ExportLimitRuntime:
         return {
             "gateway_identity_verified": self._gateway_verified,
             "portal_summary": self._portal_summary,
+            **({"read_error": self._read_error} if self._read_error else {}),
         }
 
     async def _load(self) -> None:
@@ -704,7 +737,7 @@ class ExportLimitRuntime:
             await self._record_pending_read_failure(err)
             raise
 
-    async def _active_gateway_id(self) -> str | None:
+    async def _active_gateway_id(self, *, serial: str | None = None) -> str | None:
         async with self._gateway_read_scope("inventory"):
             details = await self.coordinator.client.devices_details("envoy")
         envoys = details.get("envoys") if isinstance(details, dict) else None
@@ -715,6 +748,7 @@ class ExportLimitRuntime:
                 and not member_is_retired(envoy)
                 and isinstance(envoy.get("serial_number"), str)
                 and envoy["serial_number"].strip()
+                and (serial is None or envoy["serial_number"] == serial)
                 and type(envoy.get("id")) in (int, str)
                 and str(envoy["id"]).isdigit()
                 and int(envoy["id"]) > 0
@@ -763,7 +797,13 @@ class ExportLimitRuntime:
             type(err).__name__,
             getattr(err, "status", None),
         )
-        if background and transient_read_error(err):
+        status = err.status if isinstance(err, aiohttp.ClientResponseError) else None
+        self._read_error = {"stage": stage, "status": status} if status else None
+        # The settings service can return 404 while the gateway still exists.
+        # Never extend this display grace to a missing gateway identity.
+        if background and (
+            transient_read_error(err) or (stage == "settings" and status == 404)
+        ):
             self._defer_readback()
         else:
             self._expire_readback()
@@ -782,13 +822,28 @@ class ExportLimitRuntime:
             raise
         # A single settings row can still belong to a replaced gateway.
         try:
-            gateway_id = await self._active_gateway_id()
+            if isinstance(payload, SiteLimit):
+                gateway_id = await self._active_gateway_id(serial=payload.serial)
+            else:
+                gateway_id = await self._active_gateway_id()
         except Exception as err:
             self._handle_read_error("gateway identity", err, background=background)
             raise
+        self._read_error = None
         self._clear_readback_expiry()
         self.snapshot = None
-        if gateway_id is not None:
+        if gateway_id is not None and isinstance(payload, SiteLimit):
+            self.snapshot = ExportLimitSnapshot(
+                gateway_id,
+                payload.enabled,
+                payload.export,
+                False,
+                3.0 if payload.export else 1.0,
+                payload.watts,
+                payload.slew,
+                site_config=True,
+            )
+        elif gateway_id is not None:
             self.snapshot = parse_settings(
                 payload, str(self.coordinator.site_id), gateway_id=gateway_id
             )
@@ -805,9 +860,14 @@ class ExportLimitRuntime:
                 self._schedule_readback_expiry()
         snapshot, pending = self.snapshot, self.pending
         if snapshot is not None and pending is not None:
-            matches = (
-                snapshot.gateway == pending["gateway"]
-                and snapshot.slew == pending["slew"]
+            # Only a target change made with an unchanged local default
+            # can settle without provider confirmation of an explicit rate.
+            matches = snapshot.gateway == pending["gateway"] and (
+                snapshot.slew == pending["slew"]
+                or (
+                    pending.get("site_target_only") is True
+                    and self._saved_site_rate(snapshot) == pending["slew"]
+                )
             )
             if pending["watts"] is None:
                 matches &= not snapshot.enabled
@@ -1235,6 +1295,19 @@ class ExportLimitRuntime:
             ):
                 fail("export_limit_changed")
             requested_slew = snapshot.slew if slew_rate is None else slew_rate
+            if snapshot.site_config and snapshot.slew == 0:
+                # A zero portal value is not a usable write rate or evidence
+                # that an earlier rate change succeeded.
+                if (slew_rate is None or from_select) and watts == (
+                    snapshot.watts if snapshot.enabled else None
+                ):
+                    return self.attributes()
+                if slew_rate is None:
+                    requested_slew = validate_slew_rate(
+                        self.coordinator.config_entry.options.get(
+                            OPT_EXPORT_LIMIT_SLEW_RATE
+                        )
+                    )
             if requested_slew == snapshot.slew and (
                 (watts is None and not snapshot.enabled)
                 or (watts is not None and snapshot.enabled and snapshot.watts == watts)
@@ -1263,6 +1336,12 @@ class ExportLimitRuntime:
                 "slew": requested_slew,
                 "started": time.time(),
             }
+            if (
+                (slew_rate is None or from_select)
+                and self._saved_site_rate(snapshot) == requested_slew
+                and retry_pending_at is None
+            ):
+                pending["site_target_only"] = True
             try:
                 await self._reserve_pending(pending, retry_pending_at)
             except Exception as err:

@@ -1158,7 +1158,7 @@ class OptionsFlowHandler(config_entries.OptionsFlow):  # type: ignore[misc]
                 self._entry.options.get(
                     OPT_EXPORT_LIMIT_SLEW_RATE, self._export_snapshot.slew
                 )
-                if self._export_watts is not None
+                if self._export_watts is not None or self._export_snapshot.slew == 0
                 else self._export_snapshot.slew
             )
         return self._export_slew
