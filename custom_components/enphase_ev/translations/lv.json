@@ -2879,7 +2879,12 @@
         }
       },
       "evse_schedule_selected": {
-        "name": "Grafiks"
+        "name": "Grafiks",
+        "state_attributes": {
+          "schedules": {
+            "name": "Grafiki"
+          }
+        }
       },
       "battery_new_schedule_type": {
         "name": "Akumulatora grafika tips"

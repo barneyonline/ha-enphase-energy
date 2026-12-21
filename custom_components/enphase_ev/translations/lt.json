@@ -2879,7 +2879,12 @@
         }
       },
       "evse_schedule_selected": {
-        "name": "Tvarkaraštis"
+        "name": "Tvarkaraštis",
+        "state_attributes": {
+          "schedules": {
+            "name": "Tvarkaraščiai"
+          }
+        }
       },
       "battery_new_schedule_type": {
         "name": "Baterijos tvarkaraščio tipas"

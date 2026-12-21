@@ -21,7 +21,7 @@ from custom_components.enphase_ev.evse_schedule_editor import (
     EvseScheduleEditorEntity,
     EvseScheduleEditorManager,
     NEW_SCHEDULE_OPTION,
-    _slot_limit,
+    _slot_reported_limit,
     _normalize_days,
     _time_to_text,
     days_list_from_editor,
@@ -219,8 +219,7 @@ def test_evse_schedule_inventory_normalizes_payload_and_helpers(config_entry) ->
     coord.client.create_schedule = None
     assert evse_schedule_editor_active(coord, config_entry) is False
     assert (
-        _slot_limit({"chargingLevelAmp": True, "chargingLevel": "bad"}, default=21)
-        == 21
+        _slot_reported_limit({"chargingLevelAmp": True, "chargingLevel": "bad"}) is None
     )
 
 
@@ -1043,3 +1042,123 @@ async def test_evse_create_cannot_select_an_unconfirmed_or_existing_slot(
             coord.client.get_schedules.return_value = {"slots": [*old_slots, submitted]}
             await sync._sync_serial(sn)
             assert editor.current_selection(sn) == submitted["id"]
+
+
+async def test_evse_schedule_select_schedules_follow_scheduler_reads(
+    hass, config_entry, coordinator_factory
+) -> None:
+    coord = coordinator_factory()
+    slots = _prepare_evse_schedule_coord(coord)
+    sn = RANDOM_SERIAL
+    day_slot = slots[sn]["slot-1"]
+    night_slot = {
+        "id": "slot-night",
+        "startTime": "21:00",
+        "endTime": "06:00",
+        "days": [1, 2, 3, 4, 5, 6, 7],
+        "scheduleType": "CUSTOM",
+        "enabled": False,
+        "chargingLevelAmp": 16,
+    }
+    async with _synced_editor(hass, coord, config_entry, {}) as (sync, editor):
+        schedule_select = EvseScheduleSelect(coord, config_entry, sn)
+        # The attribute reaches the recorder's exclusion list, not only the class.
+        assert "schedules" in (
+            schedule_select._Entity__combined_unrecorded_attributes  # noqa: SLF001
+        )
+        assert schedule_select.extra_state_attributes == {"schedules": None}
+
+        # An optimistic cache write, as after creating a schedule while the first
+        # read failed, is not a complete schedule list.
+        sync._slot_cache.setdefault(sn, {})["slot-new"] = dict(
+            night_slot
+        )  # noqa: SLF001
+        assert schedule_select.extra_state_attributes == {"schedules": None}
+
+        notifications: list[bool] = []
+        unsub = editor.async_add_listener(lambda: notifications.append(True))
+        coord.client.get_schedules.return_value = {"slots": [day_slot, night_slot]}
+        await sync._sync_serial(sn)  # noqa: SLF001
+        assert notifications
+        assert schedule_select.extra_state_attributes == {
+            "schedules": [
+                {
+                    "slot_id": "slot-1",
+                    "schedule_type": "CUSTOM",
+                    "start_time": "08:00",
+                    "end_time": "09:30",
+                    "limit": 24,
+                    "days": [1, 3, 5],
+                    "enabled": True,
+                },
+                {
+                    "slot_id": "slot-night",
+                    "schedule_type": "CUSTOM",
+                    "start_time": "21:00",
+                    "end_time": "06:00",
+                    "limit": 16,
+                    "days": [1, 2, 3, 4, 5, 6, 7],
+                    "enabled": False,
+                },
+            ]
+        }
+
+        # Enabling a schedule in the Enphase app reaches the attribute on the next read.
+        notifications.clear()
+        coord.client.get_schedules.return_value = {
+            "slots": [day_slot, dict(night_slot, enabled=True)]
+        }
+        await sync._sync_serial(sn)  # noqa: SLF001
+        assert notifications
+        schedules = schedule_select.extra_state_attributes["schedules"]
+        assert [schedule["enabled"] for schedule in schedules] == [True, True]
+        unsub()
+
+    coord.schedule_sync = None
+    assert schedule_select.extra_state_attributes == {"schedules": None}
+
+    schedule_select._editor = None  # noqa: SLF001
+    assert schedule_select.extra_state_attributes == {}
+
+
+async def test_evse_schedule_select_schedules_notify_when_first_read_is_empty(
+    hass, config_entry, coordinator_factory
+) -> None:
+    coord = coordinator_factory()
+    _prepare_evse_schedule_coord(coord)
+    sn = RANDOM_SERIAL
+    async with _synced_editor(hass, coord, config_entry, {}) as (sync, editor):
+        schedule_select = EvseScheduleSelect(coord, config_entry, sn)
+        assert schedule_select.extra_state_attributes == {"schedules": None}
+
+        notifications: list[bool] = []
+        unsub = editor.async_add_listener(lambda: notifications.append(True))
+        coord.client.get_schedules.return_value = {"slots": []}
+        await sync._sync_serial(sn)  # noqa: SLF001
+        assert notifications
+        assert schedule_select.extra_state_attributes == {"schedules": []}
+        unsub()
+
+
+async def test_evse_schedule_select_schedules_omit_limit_the_slot_does_not_report(
+    hass, config_entry, coordinator_factory
+) -> None:
+    coord = coordinator_factory()
+    slots = _prepare_evse_schedule_coord(coord)
+    sn = RANDOM_SERIAL
+    reported = slots[sn]["slot-1"]
+    unreported = {
+        key: value
+        for key, value in dict(reported, id="slot-2", startTime="22:00").items()
+        if key not in ("chargingLevel", "chargingLevelAmp")
+    }
+    async with _synced_editor(hass, coord, config_entry, {}) as (sync, editor):
+        schedule_select = EvseScheduleSelect(coord, config_entry, sn)
+        coord.client.get_schedules.return_value = {"slots": [reported, unreported]}
+        await sync._sync_serial(sn)  # noqa: SLF001
+        schedules = schedule_select.extra_state_attributes["schedules"]
+        assert [schedule["limit"] for schedule in schedules] == [24, None]
+        # The editor and its option labels keep the charger default for that slot.
+        unreported_record = editor.get_schedule(sn, "slot-2")
+        assert unreported_record is not None
+        assert unreported_record.limit == 20

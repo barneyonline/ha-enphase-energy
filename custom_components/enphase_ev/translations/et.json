@@ -2879,7 +2879,12 @@
         }
       },
       "evse_schedule_selected": {
-        "name": "Ajakava"
+        "name": "Ajakava",
+        "state_attributes": {
+          "schedules": {
+            "name": "Ajakavad"
+          }
+        }
       },
       "battery_new_schedule_type": {
         "name": "Aku ajakava tüüp"
