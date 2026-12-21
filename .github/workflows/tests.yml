@@ -237,7 +237,7 @@ jobs:
         env:
           PYTEST_DISABLE_PLUGIN_AUTOLOAD: "1"
           PYTEST_PLUGINS: pytest_asyncio.plugin,pytest_socket,pytest_homeassistant.bootstrap,pytest_cov.plugin,pytest_github_actions_annotate_failures.plugin
-        run: pytest -q tests/components/enphase_ev --cov --cov-branch --cov-report=term-missing --cov-report=xml --cov-report=json --cov-fail-under=100 --junitxml=junit.xml -o junit_family=legacy --log-file=pytest-runtime-warnings.log --log-file-level=WARNING
+        run: pytest -q tests/components/enphase_ev --maxfail=10 --cov --cov-branch --cov-report=term-missing --cov-report=xml --cov-report=json --cov-fail-under=100 --junitxml=junit.xml -o junit_family=legacy --log-file=pytest-runtime-warnings.log --log-file-level=WARNING
       - name: Upload runtime warning log
         if: ${{ always() }}
         uses: actions/upload-artifact@v7
@@ -340,7 +340,7 @@ jobs:
         env:
           PYTEST_DISABLE_PLUGIN_AUTOLOAD: "1"
           PYTEST_PLUGINS: pytest_asyncio.plugin,pytest_socket,pytest_homeassistant.bootstrap
-        run: pytest -q tests/components/enphase_ev --log-file=pytest-compatibility-warnings.log --log-file-level=WARNING
+        run: pytest -q tests/components/enphase_ev --maxfail=10 --log-file=pytest-compatibility-warnings.log --log-file-level=WARNING
       - name: Upload compatibility warning log
         if: ${{ always() }}
         uses: actions/upload-artifact@v7

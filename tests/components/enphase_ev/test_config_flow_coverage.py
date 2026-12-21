@@ -1078,9 +1078,6 @@ async def test_devices_step_schema_has_type_fields_only(hass) -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.filterwarnings(
-    "ignore:It is recommended to use web.AppKey instances for keys\\.:aiohttp.web_exceptions.NotAppKeyWarning"
-)
 async def test_devices_step_allows_site_only_entry(hass, monkeypatch) -> None:
     site = SiteInfo(site_id="12345", name="Garage Site")
 
