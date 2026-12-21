@@ -144,7 +144,7 @@ python_pin = re.search(r'^FROM python:(\d+)\.(\d+)-slim\b', (docker_dir / 'Docke
 assert python_pin, 'Expected an explicit Python major/minor in the Dockerfile'
 assert sys.version_info[:2] == tuple(map(int, python_pin.groups())), sys.version
 for package in ('homeassistant', 'pytest-homeassistant'):
-    pin = re.search(rf'^{re.escape(package)}==([^\s#]+)', requirements, re.M)
+    pin = re.search(rf'^{re.escape(package)}(?:\[bluetooth\])?==([^\s#]+)', requirements, re.M)
     assert pin, f'Missing exact {package} pin'
     actual = metadata.version(package)
     assert actual == pin[1], f'{package}: installed {actual}, expected {pin[1]}'
