@@ -317,7 +317,7 @@ jobs:
             core_version="${core_pin#homeassistant==}"
           fi
           uv pip install --system --upgrade --prerelease explicit \
-            "homeassistant==${core_version}" "pytest-homeassistant==${core_version}"
+            "homeassistant==${core_version}" "pytest-homeassistant[bluetooth]==${core_version}"
           CORE_VERSION="$core_version" python - <<'PY'
           import os
           from importlib.metadata import version
