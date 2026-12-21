@@ -1,5 +1,5 @@
 {
-  "checked_at": "2026-12-21T04:01:10.738546Z",
+  "checked_at": "2026-12-21T12:10:11.536023Z",
   "checks": [
     {
       "affects": true,
@@ -192,7 +192,7 @@
       ],
       "group": "other",
       "name": "arrays",
-      "ok": false
+      "ok": true
     },
     {
       "affects": false,
@@ -227,7 +227,7 @@
       ],
       "group": "other",
       "name": "tariff",
-      "ok": false
+      "ok": true
     },
     {
       "affects": false,
@@ -271,7 +271,7 @@
       ],
       "group": "other",
       "name": "grid_outage",
-      "ok": false
+      "ok": true
     },
     {
       "affects": false,
@@ -282,7 +282,7 @@
       ],
       "group": "other",
       "name": "topology",
-      "ok": false
+      "ok": true
     },
     {
       "affects": false,
@@ -293,6 +293,17 @@
       ],
       "group": "other",
       "name": "weather",
+      "ok": true
+    },
+    {
+      "affects": false,
+      "affects_broad_outage": false,
+      "category": "vpp",
+      "endpoints": [
+        "vpp_lookup"
+      ],
+      "group": "other",
+      "name": "vpp",
       "ok": false
     }
   ],
@@ -901,12 +912,12 @@
       "category": "tariff",
       "check_group": "tariff",
       "check_mode": "all",
-      "error": "HTTP 406",
+      "error": null,
       "group": "other",
       "method": "GET",
       "name": "tariff_current",
-      "ok": false,
-      "status": 406,
+      "ok": true,
+      "status": 200,
       "url": "/tariff_current"
     },
     {
@@ -971,12 +982,12 @@
       "category": "grid_outage",
       "check_group": "grid_outage",
       "check_mode": "all",
-      "error": "HTTP 406",
+      "error": null,
       "group": "other",
       "method": "GET",
       "name": "grid_outage",
-      "ok": false,
-      "status": 406,
+      "ok": true,
+      "status": 200,
       "url": "/grid_outage"
     },
     {
@@ -1000,12 +1011,12 @@
       "category": "arrays",
       "check_group": "arrays",
       "check_mode": "all",
-      "error": "HTTP 406",
+      "error": null,
       "group": "other",
       "method": "GET",
       "name": "array_inventory",
-      "ok": false,
-      "status": 406,
+      "ok": true,
+      "status": 200,
       "url": "/array_inventory"
     },
     {
@@ -1014,12 +1025,12 @@
       "category": "topology",
       "check_group": "topology",
       "check_mode": "all",
-      "error": "HTTP 406",
+      "error": null,
       "group": "other",
       "method": "GET",
       "name": "phase_map",
-      "ok": false,
-      "status": 406,
+      "ok": true,
+      "status": 200,
       "url": "/phase_map"
     },
     {
@@ -1043,12 +1054,12 @@
       "category": "weather",
       "check_group": "weather",
       "check_mode": "all",
-      "error": "HTTP 406",
+      "error": null,
       "group": "other",
       "method": "GET",
       "name": "weather",
-      "ok": false,
-      "status": 406,
+      "ok": true,
+      "status": 200,
       "url": "/weather"
     },
     {
@@ -1057,13 +1068,12 @@
       "category": "vpp",
       "check_group": "vpp",
       "check_mode": "all",
-      "error": "unavailable to account",
+      "error": "HTTP 406",
       "group": "other",
       "method": "GET",
       "name": "vpp_lookup",
-      "ok": null,
-      "outcome": "unavailable to account",
-      "status": 401,
+      "ok": false,
+      "status": 406,
       "url": "/vpp_lookup"
     },
     {
@@ -1099,16 +1109,16 @@
   ],
   "status": "Fully Operational",
   "summary": {
-    "checks_failed": 8,
+    "checks_failed": 4,
     "checks_failed_affecting": 0,
     "checks_failed_broad_outage": 0,
-    "checks_failed_non_affecting": 8,
-    "checks_ok": 17,
-    "checks_total": 25,
-    "endpoints_failed": 10,
-    "endpoints_ok": 34,
+    "checks_failed_non_affecting": 4,
+    "checks_ok": 22,
+    "checks_total": 26,
+    "endpoints_failed": 6,
+    "endpoints_ok": 39,
     "endpoints_total": 56,
-    "endpoints_unmeasured": 12,
+    "endpoints_unmeasured": 11,
     "rate_limited": 0
   }
 }
