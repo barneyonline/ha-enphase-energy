@@ -2879,7 +2879,12 @@
         }
       },
       "evse_schedule_selected": {
-        "name": "Πρόγραμμα"
+        "name": "Πρόγραμμα",
+        "state_attributes": {
+          "schedules": {
+            "name": "Προγράμματα"
+          }
+        }
       },
       "battery_new_schedule_type": {
         "name": "Τύπος χρονοδιαγράμματος μπαταρίας"

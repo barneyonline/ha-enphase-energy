@@ -97,6 +97,7 @@ class ScheduleSync:
         self._coordinator = coordinator
         self._config_entry = config_entry
         self._slot_cache: dict[str, dict[str, dict[str, Any]]] = {}
+        self._read_serials: set[str] = set()
         self._schedule_confirmed_until: dict[str, datetime] = {}
         self._cancel_schedule_authority_expiry: Callable[[], None] | None = None
         self._meta_cache: dict[str, str | None] = {}
@@ -229,6 +230,14 @@ class ScheduleSync:
 
     def get_slot(self, sn: str, slot_id: str) -> dict[str, Any] | None:
         return self._confirmed_slots(sn).get(slot_id)
+
+    def schedules_read(self, sn: str) -> bool:
+        """Return whether a full scheduler read has succeeded for this charger.
+
+        Optimistic cache writes after a create or patch do not count, so the
+        cache is not mistaken for the charger's complete schedule list.
+        """
+        return sn in self._read_serials
 
     def _confirmed_slots(self, sn: str) -> dict[str, dict[str, Any]]:
         values = self._slot_cache.get(sn, {})
@@ -388,6 +397,7 @@ class ScheduleSync:
         await self._async_stop_locked()
         await self._remove_all_helpers()
         self._slot_cache.clear()
+        self._read_serials.clear()
         self._meta_cache.clear()
         self._config_cache.clear()
         self._last_status = "disabled"
@@ -1036,6 +1046,7 @@ class ScheduleSync:
         self._schedule_confirmed_until[sn] = dt_util.utcnow() + SYNC_INTERVAL
         self._schedule_authority_expiry()
         self._slot_cache[sn] = response.slots
+        self._read_serials.add(sn)
         runtime = getattr(self._coordinator, "control_updates", None)
         if runtime:
             values = {"slots": response.slots}

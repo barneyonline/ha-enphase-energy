@@ -2879,7 +2879,12 @@
         }
       },
       "evse_schedule_selected": {
-        "name": "Aikataulu"
+        "name": "Aikataulu",
+        "state_attributes": {
+          "schedules": {
+            "name": "Aikataulut"
+          }
+        }
       },
       "battery_new_schedule_type": {
         "name": "Akun aikataulun tyyppi"

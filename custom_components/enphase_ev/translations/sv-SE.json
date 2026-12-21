@@ -2879,7 +2879,12 @@
         }
       },
       "evse_schedule_selected": {
-        "name": "Schema"
+        "name": "Schema",
+        "state_attributes": {
+          "schedules": {
+            "name": "Scheman"
+          }
+        }
       },
       "battery_new_schedule_type": {
         "name": "Typ av batterischema"

@@ -2879,7 +2879,12 @@
         }
       },
       "evse_schedule_selected": {
-        "name": "График"
+        "name": "График",
+        "state_attributes": {
+          "schedules": {
+            "name": "Графици"
+          }
+        }
       },
       "battery_new_schedule_type": {
         "name": "Тип график на батерията"

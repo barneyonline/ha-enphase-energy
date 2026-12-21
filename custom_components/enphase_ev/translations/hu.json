@@ -2879,7 +2879,12 @@
         }
       },
       "evse_schedule_selected": {
-        "name": "Ütemezés"
+        "name": "Ütemezés",
+        "state_attributes": {
+          "schedules": {
+            "name": "Ütemezések"
+          }
+        }
       },
       "battery_new_schedule_type": {
         "name": "Akkumulátor ütemezési típusa"

@@ -2879,7 +2879,12 @@
         }
       },
       "evse_schedule_selected": {
-        "name": "Horario"
+        "name": "Horario",
+        "state_attributes": {
+          "schedules": {
+            "name": "Horarios"
+          }
+        }
       },
       "battery_new_schedule_type": {
         "name": "Tipo de horario de la batería"

@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+### ✨ New features
+
+- The IQ EV Charger **Schedule** select now lists the charger's schedules, except Enphase-managed off-peak ones, in its **Schedules** attribute, with times, days, current and whether the schedule is enabled. Automations can follow the schedules set in the Enphase app, which the option labels alone could not show. The attribute is `null` until the first schedule read.
+
 ### 🐛 Bug fixes
 
 - Fixed App Authentication becoming unavailable when a charger repeats the confirmed value in its request field. Automatic Phase Switching now uses the Enphase site country for discovery and refreshes feature flags when that country becomes available or changes. ([Discussion #814](https://github.com/barneyonline/ha-enphase-energy/discussions/814))
