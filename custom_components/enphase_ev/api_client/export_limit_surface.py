@@ -16,6 +16,7 @@ import aiohttp
 
 from ..cloud_retry import retry_after_delay, retry_after_seconds
 from ..const import BASE_URL
+from ..device_types import member_is_retired
 from .common import (
     authorize_write_headers,
     check_enlighten_read_admission,
@@ -377,18 +378,20 @@ def parse_site_limit(payload: Any) -> SiteLimit:
 _ACTIVATION_API = "https://api.enphaseenergy.com"
 
 
-async def _read_site_limit(client: EnphaseEVClient) -> SiteLimit:
+async def _read_activation_json(client: EnphaseEVClient, path: str) -> object:
     """Exchange only the Manager credential on the fixed Activation origin."""
     refresh = False
     while True:
         if (
-            not await client.async_prepare_activation_auth(force=refresh)
+            not await client.async_prepare_activation_auth(
+                force=refresh, propagate_transient=True
+            )
             or not client._activation_token
         ):
             raise OptionalEndpointUnavailable("Activation session unavailable")
         manager = client._activation_token
         try:
-            return await _fetch_site_limit(client, manager)
+            return await _fetch_activation_json(client, manager, path)
         except aiohttp.ClientResponseError as err:
             if err.status != 401 or retry_after_delay(err):
                 raise
@@ -400,7 +403,9 @@ async def _read_site_limit(client: EnphaseEVClient) -> SiteLimit:
             refresh = True
 
 
-async def _fetch_site_limit(client: EnphaseEVClient, manager: str) -> SiteLimit:
+async def _fetch_activation_json(
+    client: EnphaseEVClient, manager: str, path: str
+) -> object:
     """Exchange one Manager token and read the site without replaying writes."""
     headers = {
         "Origin": BASE_URL,
@@ -437,14 +442,82 @@ async def _fetch_site_limit(client: EnphaseEVClient, manager: str) -> SiteLimit:
     if not re.fullmatch(r"[\w-]+\.[\w-]+\.[\w-]+", token, re.ASCII):
         raise OptionalEndpointUnavailable("Invalid Activation session")
     body = await fetch(
-        f"/api/v5/systems/{client._site}/system_config?include=pel_settings_config,site_pel_settings_config",
+        path,
         {"Authorization": f"Bearer {token}"},
     )
     try:
-        result = json.loads(body)
+        return json.loads(body)
     except ValueError:
         raise OptionalEndpointUnavailable("Invalid Activation response") from None
-    return parse_site_limit(result)
+
+
+async def read_gateway_status(client: EnphaseEVClient) -> dict[str, object]:
+    """Read the single provisioned gateway using Activation's independent status API."""
+    payload = await _read_activation_json(
+        client,
+        f"/api/gateway/v4/systems/{client._site}/status"
+        "?exclude=integrator_gateways,arrays,battery_arrays,enstore_orders&locale=en",
+    )
+    return parse_gateway_status(payload, str(client._site))
+
+
+def _inactive_gateway(record: dict[str, Any]) -> bool:
+    """Reject conflicting lifecycle signals on either Activation record."""
+    return (
+        member_is_retired(record)
+        or record.get("retired", False) is not False
+        or record.get("is_retired", False) is not False
+        or record.get("active", True) is not True
+    )
+
+
+def parse_gateway_status(payload: Any, site_id: str) -> dict[str, object]:
+    """Require consistent inventory, provisioning and status before using the ID."""
+    try:
+        envoys = payload["envoys"]
+        provisioned = payload["provisioned_envoys"]
+        if not isinstance(envoys, list) or not isinstance(provisioned, list):
+            raise ValueError
+        (gateway,) = envoys
+        (registration,) = provisioned
+        if not isinstance(gateway, dict) or not isinstance(registration, dict):
+            raise ValueError
+        serial = gateway["serial_number"]
+        gateway_id = gateway["envoy_id"]
+        if (
+            payload.get("errors")
+            or str(payload.get("site_id", site_id)) != site_id
+            or str(payload.get("system_id", site_id)) != site_id
+            or gateway["status"] != "normal"
+            or _inactive_gateway(gateway)
+            or _inactive_gateway(registration)
+            or str(registration.get("envoy_id", gateway_id)) != str(gateway_id)
+            or not isinstance(serial, str)
+            or not serial.strip()
+            or any(
+                record[key] != serial
+                for record in (gateway, registration)
+                for key in (
+                    "serial_num",
+                    "serialNum",
+                    "serial_number",
+                    "serialNumber",
+                    "envoy_serial_num",
+                    "envoy_serial_number",
+                    "envoySerialNum",
+                    "envoySerialNumber",
+                )
+                if key in record
+            )
+            or payload["envoy_serial_numbers"] != [serial]
+            or registration["envoy_serial_number"] != serial
+            or type(gateway_id) not in (int, str)
+            or not re.fullmatch(r"[1-9][0-9]{0,19}", str(gateway_id))
+        ):
+            raise ValueError
+    except (KeyError, TypeError, ValueError):
+        raise OptionalEndpointUnavailable("Unverified Activation gateway") from None
+    return {"envoys": [{"id": gateway_id, "serial_number": serial}]}
 
 
 async def read_settings(client: EnphaseEVClient) -> object:
@@ -462,7 +535,12 @@ async def read_settings(client: EnphaseEVClient) -> object:
     except aiohttp.ClientResponseError as err:
         if err.status != 404 or retry_after_delay(err):
             raise
-        return await _read_site_limit(client)
+        return parse_site_limit(
+            await _read_activation_json(
+                client,
+                f"/api/v5/systems/{client._site}/system_config?include=pel_settings_config,site_pel_settings_config",
+            )
+        )
     except Unauthorized as err:
         raise ActivationSessionExpired("PEL session rejected") from err
 

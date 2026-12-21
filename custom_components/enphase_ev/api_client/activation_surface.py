@@ -6,6 +6,7 @@ import asyncio
 from collections.abc import Awaitable
 from contextlib import nullcontext
 from datetime import datetime, timezone
+import math
 import time
 from typing import TYPE_CHECKING, Any, Callable
 
@@ -14,7 +15,7 @@ from homeassistant.exceptions import ConfigEntryAuthFailed
 from yarl import URL
 
 from ..api_models import GridProfileApplyAcknowledgement
-from ..cloud_retry import retry_after_delay, retry_after_seconds
+from ..cloud_retry import retry_after_delay, retry_after_seconds, transient_read_error
 from ..const import (
     ACTIVATION_REFERENCE_DATA_URL,
     BASE_URL,
@@ -129,7 +130,7 @@ def _activation_cookie(self: EnphaseEVClient, token: str | None) -> str | None:
 
 
 async def async_prepare_activation_auth(
-    self: EnphaseEVClient, *, force: bool = False
+    self: EnphaseEVClient, *, force: bool = False, propagate_transient: bool = False
 ) -> bool:
     """Bootstrap the same Activation JWT embedded by the Enlighten settings UI."""
 
@@ -137,10 +138,24 @@ async def async_prepare_activation_auth(
     has_cached_auth = bool(
         cached_token and self._activation_auth_token() == cached_token
     )
-    if (
-        has_cached_auth and not force
-    ) or time.monotonic() < self._activation_read_retry_until.get("settings", 0.0):
+
+    def deferred_auth() -> bool:
+        if propagate_transient and not has_cached_auth:
+            remaining = (
+                self._activation_read_retry_until.get("settings", 0.0)
+                - time.monotonic()
+            )
+            deferred = ActivationReadDeferred(
+                "Activation settings are waiting to retry"
+            )
+            deferred.retry_after = str(math.ceil(max(0.0, remaining)))
+            raise deferred
         return has_cached_auth
+
+    if has_cached_auth and not force:
+        return True
+    if time.monotonic() < self._activation_read_retry_until.get("settings", 0.0):
+        return deferred_auth()
     self._activation_settings_grid_profiles = []
     url = f"{BASE_URL}/systems/{self._site}/details"
     try:
@@ -176,7 +191,7 @@ async def async_prepare_activation_auth(
         else:
             return False
     except ActivationReadDeferred:
-        return has_cached_auth
+        return deferred_auth()
     except (
         aiohttp.ClientError,
         asyncio.TimeoutError,
@@ -210,6 +225,8 @@ async def async_prepare_activation_auth(
             err.status == 429 or (force and 500 <= err.status < 600 and delay)
         ):
             raise ActivationSettingsRetryError(err) from err
+        if propagate_transient and transient_read_error(err):
+            raise
         _LOGGER.debug(
             "Activation auth bootstrap unavailable for site %s: %s",
             redact_site_id(self._site),

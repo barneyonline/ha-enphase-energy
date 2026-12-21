@@ -6065,6 +6065,22 @@ Zero export requires enabled limiting, an export target and an effective target 
 
 Zero export still permits solar to supply local loads and charging. Configuration alone does not establish instantaneous curtailment or curtailed watts. DR flags, PV mode and separate `PEL`/`Hard_PEL`/`Soft_PEL` objects must not substitute for this gateway configuration.
 
+##### Gateway identity fallback for dashboard HTTP 5xx
+
+On 21 December 2026, the signed-in portal returned HTTP 200 for the
+[Activation v4 status GET](#newer-portal-status-and-authorization) while
+Home Assistant reported HTTP 500 at gateway identification. The single
+normal gateway's `serial_number` matched Settings, the serial list and
+the provisioning record. The Devices link for that serial independently
+matched the numeric `envoy_id`.
+
+Export Limit uses that GET only for a dashboard server error without
+a Retry-After deadline. It shares the Manager OAuth exchange with the
+v5 read below. Use the response only for gateway identity. The export
+target still comes from the settings read. Never infer a gateway from
+a selected grid profile, an array position among multiple devices or
+a cached reading during write verification.
+
 ##### Activation fallback for HTTP 404
 
 The [Activation UI](https://activations-ui.enphaseenergy.com/static/js/669.061e147a.chunk.js)

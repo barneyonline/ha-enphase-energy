@@ -4,6 +4,11 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+### 🐛 Bug fixes
+
+- Verify the active gateway through Activation v4 when the dashboard returns a server error. This lets Export Limit recover without a cached reading when both the gateway and settings can be verified.
+- Preserve the last verified Export Limit across restarts for up to ten minutes from verification. Stale readings disable the dropdown. IQ Gateway Update Status shows read failures and retry times. Automatic retries now wait at most five minutes unless Enphase requests longer.
+
 ## v5.8.7 - 2026-12-21
 
 ### ✨ New features
