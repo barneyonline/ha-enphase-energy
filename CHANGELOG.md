@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+## v5.8.7 - 2026-12-21
+
 ### ✨ New features
 
 - The IQ EV Charger **Schedule** select now lists the charger's schedules, except Enphase-managed off-peak ones, in its **Schedules** attribute, with times, days, current and whether the schedule is enabled. Automations can follow the schedules set in the Enphase app, which the option labels alone could not show. The attribute is `null` until the first schedule read.
