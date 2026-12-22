@@ -278,6 +278,11 @@ def apply_summary_read_fields(
     )
 
 
+def normalized_summary_value(value: object) -> object:
+    """Strip surrounding whitespace while preserving numeric and boolean types."""
+    return value.strip() if isinstance(value, str) else value
+
+
 def _apply_summary_value(
     payload: dict[str, object],
     field: str,
@@ -287,7 +292,7 @@ def _apply_summary_value(
     using_stale: bool,
     valid_until: datetime | None,
 ) -> bool:
-    normalized = value.strip() if isinstance(value, str) else value
+    normalized = normalized_summary_value(value)
     if cached_reload and (
         normalized in (None, "") or not read_deadline_active(valid_until)
     ):
@@ -505,9 +510,10 @@ class SummaryStore:
         else:
             cache_ts, cache_data, cache_ttl = cache_info
             age = time.monotonic() - cache_ts
-            if cache_ttl > summary_ttl or age >= summary_ttl:
+            # A slower poll cadence cannot extend a previously accepted sample.
+            if cache_ttl > summary_ttl or age >= cache_ttl:
                 force = True
-            elif cache_ttl != summary_ttl:
+            elif cache_ttl != summary_ttl and self._read_valid_until is None:
                 self._cache = (cache_ts, cache_data, summary_ttl)
         self._ttl = summary_ttl
         return force
@@ -656,19 +662,41 @@ class SummaryStore:
             "last_payload_signature": self._state.get("last_payload_signature"),
         }
 
+    def _unique_charger_rows(
+        self, rows: list[dict[str, Any]], allowed: Collection[str]
+    ) -> Iterator[tuple[str, dict[str, Any]]]:
+        """Match serials exactly once, including after whitespace normalization."""
+        if not self._state["available"] or self._state["using_stale"]:
+            return
+        unique: dict[str, dict[str, Any] | None] = {}
+        for serial, item in summary_charger_rows(
+            (row for row in rows if isinstance(row, dict)), allowed=allowed
+        ):
+            unique[serial] = None if serial in unique else item
+        for serial, record in unique.items():
+            if record is not None:
+                yield serial, record
+
+    def fresh_charger_observations(
+        self, allowed: Collection[str]
+    ) -> Iterator[tuple[str, dict[str, Any], GatewayConnectivity]]:
+        """Pair each tracked Summary row with its own gateway evidence."""
+        received = self.observed_at
+        if received is None:
+            return
+        for serial, record in self._unique_charger_rows(self.fresh_rows(), allowed):
+            if not record.get("isRetired"):
+                yield serial, record, gateway_connectivity(record, received)
+
     def gateway_connectivity(self, serial: str) -> GatewayConnectivity | None:
         """Interpret one cached charger observation without fetching or retaining IDs."""
         cache = self._get_cache()
-        if cache is None or not self._state["available"] or self._state["using_stale"]:
+        if cache is None:
             return None
-        matches = [
-            item
-            for item in cache[1]
-            if isinstance(item, dict) and str(item.get("serialNumber")) == serial
-        ]
-        if len(matches) != 1:
+        match = next(self._unique_charger_rows(cache[1], (serial,)), None)
+        if match is None:
             return None
-        return gateway_connectivity(matches[0], self._state["last_success_utc"])
+        return gateway_connectivity(match[1], self._state["last_success_utc"])
 
     def gateway_publication_state(
         self, serials: Iterable[str]

@@ -2591,14 +2591,14 @@ async def test_cold_recovery_starts_timeseries_while_optional_work_is_held(
         coord.finish_startup_readiness_warmup()
         assert readiness._stop_registry is not None
 
-        # An inconclusive response can restore transport health before discovery.
+        # An inconclusive response cannot reopen controls before discovery.
         with monkeypatch.context() as inconclusive:
             # Leave site-wide energy uncached so recovery must acquire it.
             inconclusive.setattr(
                 coord, "_async_run_post_session_refresh_pipeline", AsyncMock()
             )
             await coord.async_refresh()
-        assert coord.evse_status_available
+        assert not coord.evse_status_available
         assert not coord.has_authoritative_evse_status()
         assert readiness._stop_registry is not None
         assert not coord.data
@@ -2610,11 +2610,20 @@ async def test_cold_recovery_starts_timeseries_while_optional_work_is_held(
             monkeypatch.setattr(
                 coord.client,
                 "summary_v2",
-                AsyncMock(return_value=[{"serialNumber": serial, "status": "NORMAL"}]),
+                AsyncMock(
+                    return_value=[
+                        {
+                            "serialNumber": serial,
+                            "status": "NORMAL",
+                            "lastReportedAt": dt_util.utcnow().isoformat(),
+                        }
+                    ]
+                ),
             )
             await coord.refresh_runner.async_refresh_evse_summary_for_warmup()
-            assert coord.data[serial]["status"] == "NORMAL"
-            assert coord.data[serial].get("actual_charging") is None
+            # An outage summary cannot discover a previously untracked charger.
+            assert serial not in coord.data
+            assert serial not in coord.serials
 
         monkeypatch.setattr(coord.summary, "async_fetch", read_summary)
         history_read = AsyncMock(side_effect=read_history)
@@ -2648,8 +2657,8 @@ async def test_cold_recovery_starts_timeseries_while_optional_work_is_held(
                 await coord.async_refresh()
             await summary_started.wait()
         assert coord.data[serial]["actual_charging"] is False
-        if summary_first:
-            assert coord.data[serial]["status"] == "NORMAL"
+        assert coord.evse_status_available
+        assert coord.has_authoritative_evse_status()
         assert not release_history.is_set()
         history_read.assert_awaited_once()
         assert readiness._stop_registry is not None
@@ -2811,14 +2820,15 @@ async def test_cached_reload_accepts_fresh_summary_during_status_cooldown(
     coord.publish_enrichment({serial: {"status": "available", "phase_mode": "1P"}})
     assert not EnphaseStatusSensor(coord, serial).available
 
-    monkeypatch.setattr(
-        coord.summary,
-        "async_fetch",
-        AsyncMock(
-            return_value=[
-                {"serialNumber": serial, "status": "available", "phaseMode": "1P"}
-            ]
-        ),
+    coord.client.summary_v2 = AsyncMock(
+        return_value=[
+            {
+                "serialNumber": serial,
+                "status": "available",
+                "phaseMode": "1P",
+                "lastReportedAt": now.isoformat(),
+            }
+        ]
     )
     await coord.refresh_runner.async_refresh_evse_summary_for_warmup()
     coord.async_set_update_error(UpdateFailed("core refresh failed"))
@@ -2854,7 +2864,15 @@ def test_reload_restores_recent_summary_during_core_status_cooldown(
     monkeypatch.setattr(previous.summary, "read_deadline", lambda: expiry)
     update = {}
     previous.apply_warmup_evse_summary(
-        [{"serialNumber": serial, "status": "available", "phaseMode": "1P"}], update
+        [
+            {
+                "serialNumber": serial,
+                "status": "available",
+                "phaseMode": "1P",
+                "lastReportedAt": dt_util.utcnow().isoformat(),
+            }
+        ],
+        update,
     )
     previous.publish_enrichment(update)
     previous.evse_status_health.restore_cooldown(
@@ -4059,24 +4077,31 @@ async def test_degraded_poll_reconciles_history_without_mutating_published_rows(
         return fallback
 
     monkeypatch.setattr(coord, "_async_run_site_only_refresh_pipeline", hold_fallback)
-    monkeypatch.setattr(
-        coord.summary,
-        "async_fetch",
-        AsyncMock(return_value=[{"serialNumber": serial, "phaseMode": 3}]),
+    from custom_components.enphase_ev.summary_fallback import outage_readings
+
+    coord.client.summary_v2 = AsyncMock(
+        return_value=[
+            {
+                "serialNumber": serial,
+                "phaseMode": 3,
+                "lastReportedAt": dt_util.utcnow().isoformat(),
+            }
+        ]
     )
     poll = asyncio.create_task(coord.async_refresh())
     try:
         await asyncio.wait_for(fallback_ready.wait(), timeout=1)
         await coord.refresh_runner.async_refresh_evse_summary_for_warmup()
         enriched = coord.data
-        assert enriched[serial]["phase_mode"] == 3
+        assert outage_readings(enriched[serial])["phase_mode"] == 3
     finally:
         release_poll.set()
         await poll
     assert published[serial][EVSE_SESSION_HISTORY_DAY] == yesterday
     assert published[serial]["energy_today_sessions_kwh"] == 15.0
+    assert not outage_readings(published[serial])
     assert "phase_mode" not in published[serial]
     assert enriched[serial][EVSE_SESSION_HISTORY_DAY] == yesterday
-    assert coord.data[serial]["phase_mode"] == 3
+    assert outage_readings(coord.data[serial])["phase_mode"] == 3
     assert coord.data[serial][EVSE_SESSION_HISTORY_DAY] == today
     assert coord.data[serial]["energy_today_sessions_kwh"] == 2.0

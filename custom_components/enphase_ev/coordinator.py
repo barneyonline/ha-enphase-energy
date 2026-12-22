@@ -271,7 +271,7 @@ from .session_history import (
 )
 from .coordinator_refresh_metrics import record_refresh_performance_sample
 from .request_metrics import RequestMetrics, request_metrics_scope
-from .summary_fallback import apply_outage_summary
+from .summary_fallback import CARRIED_METER, apply_outage_summary
 from .summary import (
     SummaryStore,
     apply_summary_amp_bounds,
@@ -709,7 +709,7 @@ class EnphaseCoordinator(
     def restore_cached_evse_power(self, chargers: dict[str, dict[str, object]]) -> None:
         """Restore the calculation baseline and original sample deadlines."""
         self.evse_runtime.restore_power_baseline(chargers)
-        self.evse_runtime.schedule_reload_read_expiry(chargers)
+        self.evse_runtime.schedule_charger_read_expiry(chargers)
 
     cached_reload = False
     _reload_core_pending = False
@@ -1320,8 +1320,7 @@ class EnphaseCoordinator(
         """Prevent new publications from this lifecycle and release its observers."""
 
         self._runtime_stopped = True
-        if self.cached_reload:
-            self.evse_runtime.finish_reload_readings()
+        self.evse_runtime.cancel_charger_read_expiry()
         if self.startup_readiness is not None:
             self.startup_readiness.stop()
         for name, method in (("summary", "stop"), ("evse_timeseries", "stop")):
@@ -1583,8 +1582,7 @@ class EnphaseCoordinator(
             or not current.snapshot.matches_enrichment(snapshot)
         ):
             self.data = CoordinatorData(data, snapshot)
-        if self.cached_reload or not self.evse_status_available:
-            self.evse_runtime.schedule_reload_read_expiry(data)
+        self.evse_runtime.schedule_charger_read_expiry(data)
         if dispatch:
             self._dispatch_snapshot(snapshot)
 
@@ -4101,6 +4099,8 @@ class EnphaseCoordinator(
         status_degraded: bool = False,
     ) -> dict[str, dict[str, object]]:
         phase_timings = context.phase_timings
+        self._status_charger_data_authoritative = False
+        self._status_charger_data_serials = None
         if status_degraded:
             # Switching from active to idle polling must not extend an
             # already accepted Summary observation's original deadline.
@@ -4110,10 +4110,8 @@ class EnphaseCoordinator(
             )
             context.status_used_stale = True
             self.payload_using_stale = True
-        self._status_charger_data_authoritative = False
-        self._status_charger_data_serials = None
-        self._empty_status_charger_data_count = 0
         if not status_degraded:
+            self._empty_status_charger_data_count = 0
             self._backoff_until = None
             self._clear_backoff_timer()
             self._clear_auth_repair_issues_on_success()
@@ -4458,6 +4456,11 @@ class EnphaseCoordinator(
     ) -> None:
         """Apply startup-critical summary fields without another status request."""
 
+        # A fresh status can already be staged while recovery persistence
+        # still holds control readiness closed.
+        if not self.evse_status_available and not self.has_authoritative_evse_status():
+            apply_outage_summary(self, target, removed_serials=removed_serials)
+            return
         previous = self.data if isinstance(self.data, dict) else {}
         _, using_stale, _ = self.summary.publication_health
         summary_until = self.summary.read_deadline()
@@ -4536,6 +4539,7 @@ class EnphaseCoordinator(
                 )
                 if filtered is not None:
                     current["lifetime_kwh"] = filtered
+                    current.pop(CARRIED_METER, None)
                     lifetime_accepted = True
             current.setdefault("nominal_v", self._nominal_v)
             self.evse_runtime.apply_power_observation(
@@ -4771,8 +4775,7 @@ class EnphaseCoordinator(
                 if not self.evse_status_available:
                     data = {sn: dict(row) for sn, row in data.items()}
                     apply_outage_summary(self, data)
-                if self.cached_reload or not self.evse_status_available:
-                    self.evse_runtime.schedule_reload_read_expiry(data)
+                self.evse_runtime.schedule_charger_read_expiry(data)
                 self.observe_cloud_incident(data)
                 snapshot = self._build_integration_snapshot(data)
                 completing_reload = (
@@ -4975,7 +4978,9 @@ class EnphaseCoordinator(
                             else:
                                 self.payload_using_stale = False
                             context.status_used_stale = self.payload_using_stale
-                if not status_empty_preserved:
+                if not status_empty_preserved and (
+                    self.evse_status_available or status_charger_data_authoritative
+                ):
                     self._status_payload_cache = fresh_status_payload
             if status_empty_preserved:
                 confirmation_count = min(
@@ -4990,6 +4995,14 @@ class EnphaseCoordinator(
                         f"{EVSE_EMPTY_STATUS_CONFIRMATIONS})"
                     ),
                     using_stale=self.payload_using_stale,
+                )
+            elif (
+                not self.evse_status_available and not status_charger_data_authoritative
+            ):
+                self._note_payload_endpoint_failure(
+                    "status",
+                    error="Incomplete charger status during recovery",
+                    using_stale=False,
                 )
             else:
                 status_received_at = dt_util.utcnow()
@@ -5267,6 +5280,15 @@ class EnphaseCoordinator(
                 await self._async_cancel_first_refresh_followups(context)
             self.latency_ms = int((time.monotonic() - t0) * 1000)
 
+        if not self.evse_status_available:
+            if status_received_at is None:
+                # An inconclusive retry still belongs to the current outage.
+                return await self._async_run_site_only_refresh_pipeline(
+                    context, status_degraded=True
+                )
+            # Recovery must acquire its own evidence before the normal meter
+            # reset and derived power paths can consume Summary again.
+            self.summary.invalidate()
         self._record_status_refresh_success(context)
         if (
             self._cold_start_core_pending
@@ -6145,6 +6167,12 @@ class EnphaseCoordinator(
                 and EVSE_STATUS_VALID_UNTIL in previous_entry
             ):
                 cur[EVSE_STATUS_VALID_UNTIL] = previous_entry[EVSE_STATUS_VALID_UNTIL]
+            if (
+                sn not in lifetime_observations
+                and isinstance(previous_entry, dict)
+                and CARRIED_METER in previous_entry
+            ):
+                cur[CARRIED_METER] = previous_entry[CARRIED_METER]
             self.evse_runtime.apply_power_observation(
                 sn,
                 cur,

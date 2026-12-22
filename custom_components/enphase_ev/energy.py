@@ -1839,6 +1839,12 @@ class EnergyManager:
         else:
             self._clear_directional_battery_flows()
 
+    def outage_lifetime_kwh(
+        self, serial: str, raw: object, previous: dict[str, object]
+    ) -> float | None:
+        """Accept cumulative observations without confirming a meter reset."""
+        return self._apply_lifetime_guard(serial, raw, previous, allow_reset=False)
+
     def _apply_lifetime_guard(
         self,
         sn: str,

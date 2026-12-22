@@ -102,7 +102,14 @@ from .scalar_helpers import (
 )
 from .service_validation import MAX_START_AMPS, MIN_START_AMPS
 from .session_history import MIN_SESSION_HISTORY_CACHE_TTL
-from .summary_fallback import SUMMARY_UNTIL, REPORT_UNTIL
+from .summary_fallback import (
+    SUMMARY_UNTIL,
+    REPORT_UNTIL,
+    restored_report_deadline,
+    outage_readings,
+    uses_outage_summary,
+    READINGS,
+)
 from .summary import (
     charger_sample_datetime,
     evse_amp_evidence_ready,
@@ -374,14 +381,14 @@ class EvseRuntime:
         self._reload_needs_fresh_status = False
         self._reload_observed_evse_serials: frozenset[str] = frozenset()
         self._reload_read_expires_utc: datetime | None = None
-        self._cancel_reload_read_expiry: Callable[[], None] | None = None
+        self._cancel_charger_read_expiry: Callable[[], None] | None = None
 
     def begin_reload_readings(
         self, wait_for_status: bool, expires: datetime | None
     ) -> None:
         self._reload_needs_fresh_status = wait_for_status
         self._reload_read_expires_utc = expires
-        self.schedule_reload_read_expiry({})
+        self.schedule_charger_read_expiry({})
 
     def confirm_reload_status(self, serials: Iterable[str]) -> None:
         self._reload_needs_fresh_status = False
@@ -403,6 +410,11 @@ class EvseRuntime:
     def evse_summary_read_available(self, serial: str, field: str) -> bool:
         """Allow recent or live summary readings independently of core status."""
         charger = (self.coordinator.data or {}).get(serial, {})
+        if uses_outage_summary(self.coordinator, charger):
+            return (
+                self.coordinator.runtime_active
+                and outage_readings(charger).get(field) is not None
+            )
         source_available = self.cached_summary_source_available(charger, field)
         if source_available is not None:
             return source_available
@@ -427,9 +439,13 @@ class EvseRuntime:
         self, serial: str, summary_field: str | None = None
     ) -> bool:
         """Apply the original deadline of the attribute's source on reload."""
+        row = (self.coordinator.data or {}).get(serial, {})
+        if uses_outage_summary(self.coordinator, row):
+            return summary_field is not None and self.evse_summary_read_available(
+                serial, summary_field
+            )
         if not self.coordinator.cached_reload:
             return True
-        row = (self.coordinator.data or {}).get(serial, {})
         if summary_field is not None:
             source = self.cached_summary_source_available(row, summary_field)
             if source is not None:
@@ -446,6 +462,12 @@ class EvseRuntime:
         """Use the source's own expiry when the value is backed by Summary."""
         if not self.coordinator.cached_reload:
             return None
+        if (
+            not self.coordinator.evse_status_available
+            and field in {"phase_mode", "status"}
+            and not read_deadline_active(restored_report_deadline(charger))
+        ):
+            return False
         available = summary_read_available(charger, field)
         return (
             None if available is None else self.coordinator.runtime_active and available
@@ -539,10 +561,15 @@ class EvseRuntime:
             self.coordinator.cached_reload and not self._reload_observed_evse_serials
         )
 
-    def schedule_reload_read_expiry(
+    def schedule_charger_read_expiry(
         self, chargers: dict[str, dict[str, object]]
     ) -> None:
-        self.finish_reload_readings()
+        self.cancel_charger_read_expiry()
+        if (
+            not self.coordinator.cached_reload
+            and self.coordinator.evse_status_available
+        ):
+            return
         now = dt_util.utcnow()
         deadline_fields = [
             SUMMARY_UNTIL,
@@ -571,15 +598,26 @@ class EvseRuntime:
             and core_until > now
         ):
             deadlines.append(core_until)
+        if (
+            self.coordinator.cached_reload
+            and not self.coordinator.evse_status_available
+        ):
+            deadlines.extend(
+                deadline
+                for row in chargers.values()
+                if READINGS not in row
+                and (deadline := restored_report_deadline(row)) is not None
+                and deadline > now
+            )
         delays = [(deadline - now).total_seconds() for deadline in deadlines]
         now_mono = time.monotonic()
         if (expiry := self.next_settings_expiry(now_mono)) is not None:
             delays.append(expiry - now_mono)
         if delays:
-            self._cancel_reload_read_expiry = async_call_later(
+            self._cancel_charger_read_expiry = async_call_later(
                 self.coordinator.hass,
                 min(delays),
-                self._async_expire_reload_readings,
+                self._async_expire_charger_readings,
             )
 
     @property
@@ -597,14 +635,14 @@ class EvseRuntime:
         )
 
     @_callback
-    def _async_expire_reload_readings(self, _now: datetime) -> None:
-        self._cancel_reload_read_expiry = None
-        self.coordinator.publish_runtime_state_update("reload_read_expiry")
+    def _async_expire_charger_readings(self, _now: datetime) -> None:
+        self._cancel_charger_read_expiry = None
+        self.coordinator.publish_runtime_state_update("charger_read_expiry")
 
-    def finish_reload_readings(self) -> None:
-        if cancel := self._cancel_reload_read_expiry:
+    def cancel_charger_read_expiry(self) -> None:
+        if cancel := self._cancel_charger_read_expiry:
             cancel()
-            self._cancel_reload_read_expiry = None
+            self._cancel_charger_read_expiry = None
 
     @property
     def snapshot(self) -> EvseControlSnapshot:

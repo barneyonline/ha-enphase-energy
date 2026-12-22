@@ -1713,6 +1713,13 @@ Charger Status, Electrical Phase and Charger Power can publish independently
 verified values until their original source deadline, even when the core
 status request fails.
 
+During an outage, the coordinator continues polling Summary with the idle
+cache lifetime and independent retry backoff. Only a single non-retired record
+for a tracked serial can supply fallback readings. The summary receipt deadline
+bounds historical readings. Health, phase and connectivity also expire ten
+minutes after the charger report. These observations cannot confirm commands,
+supply charging or plug state, or establish a meter reset.
+
 Retries start at approximately one minute and grow to a maximum locally chosen
 wait of ten minutes, with jitter. A longer provider `Retry-After` takes precedence.
 An independent entry-owned timer requests recovery without pausing sibling polls;
