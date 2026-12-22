@@ -1844,6 +1844,8 @@ class EnergyManager:
         sn: str,
         raw_value: object,
         prev: dict[str, object] | None,
+        *,
+        allow_reset: bool = True,
     ) -> float | None:
         state = self._lifetime_guard.setdefault(sn, LifetimeGuardState())
         prev_val: float | None = None
@@ -1862,6 +1864,13 @@ class EnergyManager:
         except (TypeError, ValueError):
             sample = None
 
+        if not allow_reset and (
+            sample is None
+            or not math.isfinite(sample)
+            or sample < 0
+            or isinstance(raw_value, bool)
+        ):
+            return None
         if sample is not None:
             if sample > 200:
                 sample = sample / 1000.0
@@ -1880,6 +1889,9 @@ class EnergyManager:
             state.pending_count = 0
             return sample
 
+        # Replayed summary observations cannot confirm meter resets.
+        if not allow_reset and sample < last:
+            return None
         drop = last - sample
         if drop < 0:
             state.last = sample

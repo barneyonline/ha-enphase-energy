@@ -271,6 +271,7 @@ from .session_history import (
 )
 from .coordinator_refresh_metrics import record_refresh_performance_sample
 from .request_metrics import RequestMetrics, request_metrics_scope
+from .summary_fallback import apply_outage_summary
 from .summary import (
     SummaryStore,
     apply_summary_amp_bounds,
@@ -1582,7 +1583,7 @@ class EnphaseCoordinator(
             or not current.snapshot.matches_enrichment(snapshot)
         ):
             self.data = CoordinatorData(data, snapshot)
-        if self.cached_reload:
+        if self.cached_reload or not self.evse_status_available:
             self.evse_runtime.schedule_reload_read_expiry(data)
         if dispatch:
             self._dispatch_snapshot(snapshot)
@@ -4101,6 +4102,12 @@ class EnphaseCoordinator(
     ) -> dict[str, dict[str, object]]:
         phase_timings = context.phase_timings
         if status_degraded:
+            # Switching from active to idle polling must not extend an
+            # already accepted Summary observation's original deadline.
+            self.summary.prepare_refresh(want_fast=False, target_interval=None)
+            await self.summary.async_fetch(
+                force=not read_deadline_active(self.summary.read_deadline())
+            )
             context.status_used_stale = True
             self.payload_using_stale = True
         self._status_charger_data_authoritative = False
@@ -4761,7 +4768,10 @@ class EnphaseCoordinator(
                         _LOGGER.debug("EVSE timeseries reconciliation was unavailable")
                     else:
                         data = timeseries_rows
-                if self.cached_reload:
+                if not self.evse_status_available:
+                    data = {sn: dict(row) for sn, row in data.items()}
+                    apply_outage_summary(self, data)
+                if self.cached_reload or not self.evse_status_available:
                     self.evse_runtime.schedule_reload_read_expiry(data)
                 self.observe_cloud_incident(data)
                 snapshot = self._build_integration_snapshot(data)

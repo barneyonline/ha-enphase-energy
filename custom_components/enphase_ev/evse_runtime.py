@@ -102,6 +102,7 @@ from .scalar_helpers import (
 )
 from .service_validation import MAX_START_AMPS, MIN_START_AMPS
 from .session_history import MIN_SESSION_HISTORY_CACHE_TTL
+from .summary_fallback import SUMMARY_UNTIL, REPORT_UNTIL
 from .summary import (
     charger_sample_datetime,
     evse_amp_evidence_ready,
@@ -544,6 +545,8 @@ class EvseRuntime:
         self.finish_reload_readings()
         now = dt_util.utcnow()
         deadline_fields = [
+            SUMMARY_UNTIL,
+            REPORT_UNTIL,
             EVSE_RESTORED_POWER_UNTIL,
             EVSE_STATUS_VALID_UNTIL,
             EVSE_AMP_SUMMARY_VALID_UNTIL,

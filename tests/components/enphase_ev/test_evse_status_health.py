@@ -674,3 +674,170 @@ async def test_recovery_keeps_cached_charger_unavailable_until_fresh_data_is_rea
         await refresh
         unsub()
         await coord.async_cleanup_runtime_state()
+
+
+@pytest.mark.asyncio
+async def test_summary_during_status_outage(coordinator_factory, status_clock):
+    from custom_components.enphase_ev.binary_sensor import (
+        ChargingBinarySensor,
+        ConnectedBinarySensor,
+        GatewayConnectedBinarySensor,
+        PluggedInBinarySensor,
+    )
+    from custom_components.enphase_ev.sensor import (
+        EnphaseStatusSensor,
+        EnphaseLifetimeEnergySensor,
+        EnphaseElectricalPhaseSensor,
+        EnphaseLastReportedSensor,
+    )
+
+    clock, _ = status_clock
+    sn = RANDOM_SERIAL
+    coord = coordinator_factory(
+        data={
+            sn: {
+                "charging": True,
+                "faulted": True,
+                "lifetime_kwh": 690.0,
+                "dlb_active": True,
+            }
+        }
+    )
+    coord._has_successful_refresh = True
+    coord.client.status = AsyncMock(side_effect=server_error())
+    coord.energy._async_refresh_site_energy = AsyncMock()
+    report = NOW - timedelta(hours=5)
+    item = dict(
+        serialNumber=sn,
+        lastReportedAt=report.isoformat(),
+        status="NORMAL",
+        phaseMode=1,
+        lifeTimeConsumption=691982.13,
+        isConnected=True,
+        isLocallyConnected=True,
+        activeConnection="wifi",
+        gatewayConnectivityDetails=[{"gwConnStatus": 0}],
+    )
+    coord.client.summary_v2 = AsyncMock(return_value=[item])
+    try:
+        await coord.async_refresh()
+        assert coord.last_update_success
+        coord.client.summary_v2.assert_awaited_once()
+        last = EnphaseLastReportedSensor(coord, sn)
+        assert last.available and last.native_value == report
+        assert last.extra_state_attributes["is_connected"] is None
+        lifetime = EnphaseLifetimeEnergySensor(coord, sn)
+        assert lifetime.available and lifetime.native_value == 691.98
+        lifetime._last_value = 1500.0
+        assert lifetime.native_value == 1500.0
+        assert lifetime.extra_state_attributes["last_reset_at"] is None
+        assert GatewayConnectedBinarySensor(coord, sn).is_on is None
+        for sensor in (
+            EnphaseStatusSensor,
+            EnphaseElectricalPhaseSensor,
+            ConnectedBinarySensor,
+            ChargingBinarySensor,
+            PluggedInBinarySensor,
+        ):
+            assert not sensor(coord, sn).available
+        assert not coord.evse_control_status_available_for(sn)
+        await coord.async_refresh()
+        coord.client.summary_v2.assert_awaited_once()
+        coord.client.status.assert_awaited_once()
+        coord.summary.invalidate()
+        item = {
+            **item,
+            "lastReportedAt": (NOW - timedelta(minutes=9)).isoformat(),
+            "lifeTimeConsumption": 0,
+        }
+        coord.client.summary_v2.return_value = [item]
+        await coord.async_refresh()
+        health = EnphaseStatusSensor(coord, sn)
+        assert health.available and health.native_value == "Normal"
+        assert health.extra_state_attributes["charger_problem"] is None
+        phase = EnphaseElectricalPhaseSensor(coord, sn)
+        assert phase.available and phase.native_value == "Single Phase"
+        assert phase.extra_state_attributes["dlb_active"] is None
+        assert ConnectedBinarySensor(coord, sn).available
+        assert ConnectedBinarySensor(coord, sn).is_on
+        assert GatewayConnectedBinarySensor(coord, sn).is_on is True
+        assert not ChargingBinarySensor(coord, sn).available
+        assert not coord.evse_control_status_available_for(sn)
+        clock.now += timedelta(seconds=61)
+        clock.mono += 61
+        assert not health.available
+        assert GatewayConnectedBinarySensor(coord, sn).is_on is None
+        coord.summary.invalidate()
+        coord.client.summary_v2.side_effect = RuntimeError("summary down")
+        await coord.async_refresh()
+        assert coord.last_update_success
+        assert not EnphaseLastReportedSensor(coord, sn).available
+        coord.client.status.side_effect = None
+        coord.client.status.return_value = {
+            "evChargerData": [{"sn": sn, "charging": False}]
+        }
+        clock.now += timedelta(minutes=15)
+        clock.mono += 900
+        await coord.async_refresh()
+        assert coord.evse_status_available
+        assert ChargingBinarySensor(coord, sn).available
+    finally:
+        await coord.async_cleanup_runtime_state()
+
+
+@pytest.mark.asyncio
+async def test_outage_summary_requires_unique_report_and_matching_flags(
+    coordinator_factory, status_clock
+):
+    from custom_components.enphase_ev.summary_fallback import (
+        apply_outage_summary,
+        outage_readings,
+    )
+
+    clock, _ = status_clock
+    sn = RANDOM_SERIAL
+    coord = coordinator_factory(data={})
+    row = {
+        "serialNumber": sn,
+        "lastReportedAt": NOW.isoformat(),
+        "isConnected": False,
+        "status": "NORMAL",
+        "lifeTimeConsumption": "nan",
+    }
+    coord.client.summary_v2 = AsyncMock()
+    data = {}
+
+    async def observe(*items):
+        coord.client.summary_v2.return_value = list(items)
+        await coord.summary.async_fetch(force=True)
+        apply_outage_summary(coord, data)
+        return outage_readings(data.get(sn, {}))
+
+    try:
+        assert not await observe(row, row)
+        assert not await observe(
+            None, dict(row, isRetired=True), dict(row, serialNumber="other")
+        )
+        assert not await observe(dict(row, lastReportedAt=None))
+        assert not await observe(
+            dict(row, lastReportedAt=(NOW + timedelta(seconds=1)).isoformat())
+        )
+        assert not data
+        fields = await observe(row)
+        assert fields["status"] == "NORMAL"
+        assert "connected" not in fields
+        assert "lifetime_kwh" not in fields
+        assert "phase_mode" not in fields
+        assert "status" not in await observe(dict(row, status=" "))
+        assert (await observe(dict(row, status="OFFLINE")))["connected"] is False
+        clock.now += timedelta(minutes=10)
+        assert not outage_readings(data[sn])
+        coord.begin_cached_reload(None)
+        assert not await observe()
+        coord.data = data
+        await coord.evse_status_health.async_failure(server_error())
+        from custom_components.enphase_ev.sensor import EnphaseStatusSensor
+
+        assert not EnphaseStatusSensor(coord, sn).available
+    finally:
+        await coord.async_cleanup_runtime_state()

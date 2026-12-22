@@ -240,6 +240,12 @@ class ChargingBinarySensor(_EVBoolSensor):
 
 
 class ConnectedBinarySensor(_EVBoolSensor):
+    _outage_field = "connected"
+
+    @property
+    def is_on(self) -> bool:
+        return bool(self._summary_reading.get("connected"))
+
     def __init__(self, coord: EnphaseCoordinator, sn: str) -> None:
         super().__init__(coord, sn, "connected", "connected")
         self._attr_device_class = BinarySensorDeviceClass.CONNECTIVITY
@@ -247,11 +253,13 @@ class ConnectedBinarySensor(_EVBoolSensor):
 
     @property
     def available(self) -> bool:
-        return super().available and isinstance(self.data.get("connected"), bool)
+        return super().available and isinstance(
+            self._summary_reading.get("connected"), bool
+        )
 
     @property
     def extra_state_attributes(self) -> dict[str, object]:
-        connection = self.data.get("connection")
+        connection = self._summary_reading.get("connection")
         if isinstance(connection, str):
             connection = connection.strip()
             connection = {
@@ -262,7 +270,7 @@ class ConnectedBinarySensor(_EVBoolSensor):
             }.get(connection.casefold(), connection or None)
         else:
             connection = None
-        ip_attr = self.data.get("ip_address")
+        ip_attr = self._summary_reading.get("ip_address")
         if isinstance(ip_attr, str):
             ip_attr = ip_attr.strip() or None
         return {

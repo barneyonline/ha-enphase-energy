@@ -78,6 +78,22 @@ EV charging modes, current and session controls alongside battery reserve, grid 
   </picture>
 </p>
 
+### EV charger status outages
+
+When Enphase returns a server error for charger status, the integration continues
+checking the v2 charger summary on the normal idle schedule. **Last reported**
+and **Lifetime energy** can show historical readings from a successful summary
+for up to ten minutes. A lower meter reading cannot confirm a reset during an outage.
+
+**Charger status**, **Electrical phase** and connectivity also require a charger
+report less than ten minutes old. A new cloud response cannot renew an old report.
+Charger connectivity requires matching health and connection flags. Gateway
+connectivity remains unknown when the evidence is missing or inconsistent.
+
+The summary cannot establish whether a vehicle is plugged in or charging.
+Charger controls wait for live status to recover automatically. Site readings and
+the charger status retry schedule continue independently.
+
 ### EV charger gateway connectivity
 
 Each EV charger has a diagnostic **Gateway connectivity** binary sensor. It uses
