@@ -1,6 +1,6 @@
 {
-  "current_status": "Fully Operational",
-  "generated_at": "2026-12-22T17:23:40.004654Z",
+  "current_status": "Down",
+  "generated_at": "2026-12-22T22:17:23.268609Z",
   "incidents": [
     {
       "active": false,
@@ -124,6 +124,17 @@
       ],
       "last_seen_at": "2026-12-22T02:47:48.129152Z",
       "started_at": "2026-12-22T02:47:48.129152Z",
+      "status": "Down"
+    },
+    {
+      "active": true,
+      "duration_minutes": 0,
+      "ended_at": null,
+      "failed_checks": [
+        "auth"
+      ],
+      "last_seen_at": "2026-12-22T22:17:23.268609Z",
+      "started_at": "2026-12-22T22:17:23.268609Z",
       "status": "Down"
     }
   ],

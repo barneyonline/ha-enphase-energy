@@ -1,15 +1,9 @@
 {
   "cooldowns": {},
-  "current_status": "Fully Operational",
-  "generated_at": "2026-12-22T17:23:40.004654Z",
+  "current_status": "Down",
+  "generated_at": "2026-12-22T22:17:23.268609Z",
   "retention_days": 30,
   "samples": [
-    {
-      "checked_at": "2026-11-22T21:33:20.732205Z",
-      "checks_failed": 0,
-      "failed_check_names": [],
-      "status": "Fully Operational"
-    },
     {
       "checked_at": "2026-11-23T02:14:08.377640Z",
       "checks_failed": 0,
@@ -1438,6 +1432,17 @@
         "weather": true
       },
       "status": "Fully Operational"
+    },
+    {
+      "checked_at": "2026-12-22T22:17:23.268609Z",
+      "checks_failed": 1,
+      "failed_check_names": [
+        "auth"
+      ],
+      "services": {
+        "auth": false
+      },
+      "status": "Down"
     }
   ]
 }
