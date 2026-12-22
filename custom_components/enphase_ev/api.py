@@ -830,11 +830,13 @@ class EnphaseEVClient(MqttStreamSurface):
 
         return api_activation_surface._activation_cookie(self, token)
 
-    async def async_prepare_activation_auth(self, *, force: bool = False) -> bool:
+    async def async_prepare_activation_auth(
+        self, *, force: bool = False, propagate_transient: bool = False
+    ) -> bool:
         "Bootstrap the same Activation JWT embedded by the Enlighten settings UI."
 
         return await api_activation_surface.async_prepare_activation_auth(
-            self, force=force
+            self, force=force, propagate_transient=propagate_transient
         )
 
     async def _activation_payload(
@@ -1905,6 +1907,10 @@ class EnphaseEVClient(MqttStreamSurface):
 
     async def async_get_export_limit_settings(self) -> object:
         return await export_limit_surface.read_settings(self)
+
+    async def async_get_export_limit_gateway(self) -> dict[str, object]:
+        """Read fresh Activation inventory for Export Limit verification."""
+        return await export_limit_surface.read_gateway_status(self)
 
     async def async_get_export_limit_summary(self) -> object:
         """Return the site-level portal PEL summary for diagnostics."""

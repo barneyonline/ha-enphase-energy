@@ -150,7 +150,19 @@ The runtime persists pending intent, never form tokens, and resumes readback
 after reload. It polls at the configured fast interval for ten minutes after a
 write, then at the standard interval; an unconfirmed-request repair survives
 reload and is cleared on matching readback, disabling the feature or entry removal.
-Reads use direct settings matched to the active gateway. On a settings
+Reads use direct settings matched to the active gateway. If the dashboard
+inventory returns HTTP 5xx without a retry deadline, Export Limit alone
+can use the Activation v4 status GET. It requires a single normal gateway
+with a positive numeric ID and matching serial in the gateway list and
+provisioning record. Direct settings must match that ID and site. Activation
+v5 settings must match that serial. The final check before submission
+compares both the ID and serial with the preflight lookup, even if the
+provider changes. Denials, throttling, or ambiguous inventory do not
+trigger this fallback. When Activation starts a session for Export Limit,
+temporary network and server errors keep their retry information and
+allow the same bounded stale display as other temporary read failures.
+
+On a settings
 404 without a retry deadline, the integration reads Activation v5 site
 configuration using a separate OAuth token. It requires one matching
 gateway serial across the configuration and current inventory. Only
@@ -177,8 +189,9 @@ intent when delivery is uncertain. A rejected initial write saves the deadline a
 clearing the intent. Both defer readback until that deadline, including after reload. The
 pending observation deadline still updates the repair during backoff. A provider
 retry deadline from an explicit check or post-write readback also delays the
-next background request. While a request is unresolved, the runtime saves this
-read deadline with it so a reload cannot bypass the retry cooldown. A manual
+next background request. The runtime stores the read deadline even when
+no command is pending and the display has expired. It also saves the
+deadline with any unresolved request to protect against early retries. A manual
 refresh can still confirm the request during a read cooldown.
 A throttled first Grid Profile probe can retry after
 cooldown.
@@ -186,7 +199,21 @@ Export Limit settings and intent changes notify the associated entities.
 A transient background failure or deferred readback can retain a verified
 reading for up to ten minutes from acquisition. The sensor sets
 `readback_stale` and clears `gateway_identity_verified` during that interval.
-A retained reading cannot confirm a request or replace write preflight.
+A separate private, entry-scoped display cache stores the verified settings,
+site, verification time and a digest of the active gateway serial. Reloading
+restores only the remaining grace period. If the inventory request fails,
+direct settings must still match the cached gateway ID and site, or site
+configuration must match the cached serial digest. A mismatch clears the
+display. The dropdown is unavailable while stale. A retained reading cannot
+confirm a request or replace write preflight. Background reads retry after
+roughly one, two, four and then five minutes, honoring longer Retry-After
+deadlines. IQ Gateway Update Status reports the failed stage and HTTP
+status, exception type or identity mismatch reason in
+`updates.export_limit.read_error` and the UTC
+retry deadline in `next_retry_at` when scheduled. A provider cooldown
+restored after a restart reports `retry_after` until a fresh check can run.
+Update Status also reports the failing stage and retry time when Enphase
+throttles the form request or submission.
 Authentication failures and ambiguous gateway identity invalidate the reading.
 A background HTTP 404 from the settings service uses the same ten-minute
 expiry. A 404 during gateway identification or an explicit refresh clears
