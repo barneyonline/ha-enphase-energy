@@ -11,8 +11,11 @@ from homeassistant.util import dt as dt_util
 def _timestamp(value: object) -> datetime | None:
     if not isinstance(value, str):
         return None
-    parsed = dt_util.parse_datetime(value.replace("[UTC]", ""))
-    return dt_util.as_utc(parsed) if parsed is not None and parsed.tzinfo else None
+    try:
+        parsed = dt_util.parse_datetime(value.replace("[UTC]", ""))
+        return dt_util.as_utc(parsed) if parsed is not None and parsed.tzinfo else None
+    except (ValueError, OverflowError):
+        return None
 
 
 def _code(value: object) -> int | None:

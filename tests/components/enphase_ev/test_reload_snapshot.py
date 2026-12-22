@@ -151,7 +151,7 @@ def test_consecutive_handoffs_keep_original_reading_expiry(
     now = expiry
     schedule.call_args.args[2](now)
     assert not coord.evse_read_status_available
-    publish.assert_called_once_with("reload_read_expiry")
+    publish.assert_called_once_with("charger_read_expiry")
     assert ReloadSnapshot.capture(coord).charger_read_expires_utc == expiry
 
 

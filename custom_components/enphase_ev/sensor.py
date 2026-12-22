@@ -62,6 +62,7 @@ from .const import (
 from .coordinator import EnphaseCoordinator
 from .cloud_errors import cloud_error_code
 from .device_info_helpers import _cloud_device_info
+from .summary_fallback import CARRIED_METER, guarded_meter_reading
 from .entity import (
     EnphaseBaseEntity,
     ChargerAuthEntity,
@@ -1375,22 +1376,26 @@ class EnphaseElectricalPhaseSensor(EnphaseBaseEntity, SensorEntity):  # type: ig
 
     @property
     def native_value(self) -> Any:
-        friendly, _ = self._friendly_phase_mode(self.data.get("phase_mode"))
+        friendly, _ = self._friendly_phase_mode(self._summary_reading.get("phase_mode"))
         return friendly
 
     @property
     def extra_state_attributes(self) -> Any:
-        _, phase_raw = self._friendly_phase_mode(self.data.get("phase_mode"))
+        _, phase_raw = self._friendly_phase_mode(
+            self._summary_reading.get("phase_mode")
+        )
         return {
             "phase_mode_raw": phase_raw,
-            PHASE_SWITCH_CONFIG_SETTING: self.data.get(PHASE_SWITCH_CONFIG_SETTING),
+            PHASE_SWITCH_CONFIG_SETTING: self._summary_reading.get(
+                PHASE_SWITCH_CONFIG_SETTING
+            ),
             "dlb_enabled": (
-                charger_flag_truthiness(self.data.get("dlb_enabled"))
+                charger_flag_truthiness(self._summary_reading.get("dlb_enabled"))
                 if self._charger_read_attribute_available("dlb_enabled")
                 else None
             ),
             "dlb_active": (
-                charger_flag_truthiness(self.data.get("dlb_active"))
+                charger_flag_truthiness(self._summary_reading.get("dlb_active"))
                 if self._charger_read_attribute_available()
                 else None
             ),
@@ -2692,7 +2697,7 @@ class EnphaseLastReportedSensor(EnphaseBaseEntity, SensorEntity):  # type: ignor
     def native_value(self) -> Any:
         from datetime import datetime, timezone
 
-        s = self.data.get("last_reported_at")
+        s = self._summary_reading.get("last_reported_at")
         if not s:
             return None
         # Example: 2025-09-07T11:38:31Z[UTC]
@@ -2714,9 +2719,13 @@ class EnphaseLastReportedSensor(EnphaseBaseEntity, SensorEntity):  # type: ignor
                 return None
 
         return {
-            "reporting_interval": _as_int(self.data.get("reporting_interval")),
-            "connection": coerce_optional_text(self.data.get("connection")),
-            "is_connected": coerce_snapshot_bool(self.data.get("is_connected")),
+            "reporting_interval": _as_int(
+                self._summary_reading.get("reporting_interval")
+            ),
+            "connection": coerce_optional_text(self._summary_reading.get("connection")),
+            "is_connected": coerce_snapshot_bool(
+                self._summary_reading.get("is_connected")
+            ),
         }
 
 
@@ -2889,6 +2898,7 @@ class EnphaseChargerAuthenticationSensor(ChargerAuthEntity, SensorEntity):  # ty
 
 
 class EnphaseLifetimeEnergySensor(EnphaseBaseEntity, RestoreSensor):  # type: ignore[misc]
+    _outage_field = "lifetime_kwh"
     _attr_has_entity_name = True
     _attr_device_class = SensorDeviceClass.ENERGY
     _attr_native_unit_of_measurement = UnitOfEnergy.KILO_WATT_HOUR
@@ -2942,10 +2952,21 @@ class EnphaseLifetimeEnergySensor(EnphaseBaseEntity, RestoreSensor):  # type: ig
                 self._last_reset_at = reset_at_attr
 
     @property
+    def _meter_reading(self) -> dict[str, Any]:
+        if self._using_outage_summary:
+            return guarded_meter_reading(self._summary_reading, self._last_value)
+        if CARRIED_METER in self.data:
+            return guarded_meter_reading(
+                {"lifetime_kwh": self.data[CARRIED_METER]}, self._last_value
+            )
+        return self.data
+
+    @property
     def native_value(self) -> Any:
-        raw = self.data.get("lifetime_kwh")
+        reading = self._meter_reading
+        raw = reading.get("lifetime_kwh")
         if raw is None:
-            raw = self.data.get("evse_lifetime_energy_kwh")
+            raw = reading.get("evse_lifetime_energy_kwh")
         # Parse and validate
         val: float | None
         try:
@@ -2953,7 +2974,7 @@ class EnphaseLifetimeEnergySensor(EnphaseBaseEntity, RestoreSensor):  # type: ig
         except Exception:
             val = None
         if val is None:
-            fallback = self.data.get("evse_lifetime_energy_kwh")
+            fallback = reading.get("evse_lifetime_energy_kwh")
             try:
                 val = float(fallback) if fallback is not None else None
             except Exception:
@@ -2995,7 +3016,7 @@ class EnphaseLifetimeEnergySensor(EnphaseBaseEntity, RestoreSensor):  # type: ig
     @property
     def extra_state_attributes(self) -> Any:
         return {
-            "sampled_at_utc": self.data.get("sampled_at_utc"),
+            "sampled_at_utc": self._meter_reading.get("sampled_at_utc"),
             "last_reset_value": self._last_reset_value,
             "last_reset_at": self._last_reset_at,
         }
@@ -3043,15 +3064,15 @@ class EnphaseStatusSensor(EnphaseBaseEntity, SensorEntity):  # type: ignore[misc
 
     @property
     def native_value(self) -> Any:
-        return self._normalize_status(self.data.get("status"))
+        return self._normalize_status(self._summary_reading.get("status"))
 
     @property
     def extra_state_attributes(self) -> Any:
-        core = self.data if self._charger_read_attribute_available() else {}
+        core = self._summary_reading if self._charger_read_attribute_available() else {}
         return {
-            "status_raw": coerce_optional_text(self.data.get("status")),
+            "status_raw": coerce_optional_text(self._summary_reading.get("status")),
             "commissioned": (
-                charger_flag_truthiness(self.data.get("commissioned"))
+                charger_flag_truthiness(self._summary_reading.get("commissioned"))
                 if self._charger_read_attribute_available("commissioned")
                 else None
             ),
