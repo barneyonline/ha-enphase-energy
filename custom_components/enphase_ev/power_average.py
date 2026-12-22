@@ -9,6 +9,7 @@ from typing import Any
 
 from .power_validation import EXTREME_SITE_POWER_W, ExtremePowerValidator
 
+IMPORT_PENDING = "import_pending"
 WINDOW_SECONDS = 900.0
 MAX_GAP_SECONDS = 1800.0
 
@@ -75,6 +76,8 @@ class EnergyPowerAverage:
             self.clear()
             return self._result(AverageUpdate(None, None, interval.method))
         if not advanced:
+            if interval.method == IMPORT_PENDING:
+                return interval
             # A duplicate must retain quarantine too, rather than exposing the
             # differently scaled raw interval value on a second callback.
             return self._latest or self._result(
@@ -88,6 +91,7 @@ class EnergyPowerAverage:
         if reseeded or interval.method not in {
             "lifetime_energy_window",
             "no_change",
+            IMPORT_PENDING,
             "seeded",
         }:
             self.clear()
@@ -98,11 +102,29 @@ class EnergyPowerAverage:
             sum(values.get(key, 0) * sign for key, sign in signs.items()),
             "source" if source_clock else "receipt",
         )
-        if reseeded:
-            # A reset/reseed or confirmed extreme is a valid new baseline. Its
-            # first following increment belongs in the rolling energy window.
+        if reseeded or interval.method == IMPORT_PENDING:
+            # Retain a baseline without publishing an average across a reset
+            # or treating a delayed counter as confirmed zero demand.
             return self._result(interval)
         return self._validate_average(interval.method)
+
+    def spread_delayed_increment(
+        self, end: float, duration: float, increment: float
+    ) -> None:
+        """Distribute a confirmed catch-up across the stalled meter reports.
+
+        Keep the full elapsed time even if the start has rolled out of the
+        buffer. Later windows must also see only their share of the increment.
+        """
+        start = end - duration
+        self.samples = [
+            (
+                (stamp, energy + increment * (stamp - start) / duration)
+                if stamp > start
+                else (stamp, energy)
+            )
+            for stamp, energy in self.samples
+        ]
 
     def add_delta(
         self, baseline: float, timestamp: float, delta_kwh: float, method: str

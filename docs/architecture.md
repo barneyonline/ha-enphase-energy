@@ -1187,11 +1187,13 @@ history follow the shared Grid/Battery implementation. All three use a 30-minute
 source freshness limit; unchanged source timestamps, including overnight zeros,
 do not extend it. This differs from the former latest-power idle exception.
 
-In the default interval calculation, Grid Power still shows zero while grid
-counters are flat. If simultaneous consumption or battery charging exceeds
-solar generation and battery discharge beyond meter rounding, the next import
-increment spans those intervals. Consumption Power uses the resulting grid
-average in its power balance. Sites with batteries need both battery counters.
+In both polling modes, flat grid counters indicate pending import when
+simultaneous consumption or battery charging exceeds solar generation and
+battery discharge beyond meter rounding. Grid Power then shows Unknown with
+`method: import_pending`. Consumption Power also suppresses zero estimates
+during this wait. The next verified import increment spans the observed delay.
+Consumption Power uses the resulting grid average in its power balance.
+Sites with batteries need both battery counters.
 Sites with a known generator keep the ordinary window because generator
 output to local loads is missing from this balance.
 Consecutive reports can span more than 30 minutes, but a gap of 30 minutes
@@ -1201,8 +1203,11 @@ baseline across restarts. Missing, stale, reset or replaced demand meters
 cancel the extended window even on the report where import resumes.
 If local generation or discharge also arrives late, this estimate can
 understate a new load because the readings cannot identify which meter lagged.
-This calculation does not rewrite past readings or change the optional
-15-minute average.
+For the optional 15-minute average, the integration distributes the confirmed
+increment uniformly across the delay, subject to the meter’s minimum interval,
+before calculating the rolling window.
+Each subsequent window includes only its share of that increment, even if
+the delay began more than 15 minutes ago. Published history stays unchanged.
 
 Cloud energy corrections and batched delivery can be misaligned with the report
 clock, producing short-window spikes or under-reading even when daily energy
