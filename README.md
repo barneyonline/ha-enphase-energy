@@ -122,6 +122,13 @@ and expose the actual window in `last_window_seconds`. Changing the option reloa
 the integration and starts a new calculation history. Other power sensors and
 energy counters are unchanged.
 
+If the grid meters stop advancing while other meters show demand for grid
+power, Grid Power shows **Unknown**. Consumption Power also shows **Unknown**
+if its only available estimate is zero. When imports catch up, the integration
+spreads the increase over the observed delay, including when averaging is on.
+This is an estimate of past usage. The meters cannot show exactly when the
+power was used during the delay.
+
 ### Live Power
 
 On supported IQ Gateway sites, turn on **Live Power** to stream Production

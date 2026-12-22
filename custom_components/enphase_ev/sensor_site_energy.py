@@ -53,7 +53,12 @@ from .power_validation import (
     ExtremePowerValidator,
     site_power_sample_is_plausible,
 )
-from .power_average import AverageUpdate, EnergyPowerAverage, WINDOW_SECONDS
+from .power_average import (
+    AverageUpdate,
+    EnergyPowerAverage,
+    IMPORT_PENDING,
+    WINDOW_SECONDS,
+)
 from .power_restore import (
     PowerHistory,
     PowerReading,
@@ -1269,7 +1274,8 @@ class _EnphaseSiteLifetimePowerSensor(EnphaseRestorableLiveStatusSensor):
             self._last_window_s = window_s
             if abs(signed_delta_kwh) <= self._MIN_DELTA_KWH:
                 self._last_power_w = 0
-                self._last_method = "restored_no_change"
+                if self._last_method != IMPORT_PENDING:
+                    self._last_method = "restored_no_change"
             else:
                 restored_power_w = _energy_delta_to_power_w(
                     signed_delta_kwh,
@@ -1664,6 +1670,11 @@ class _EnphaseSiteLifetimePowerSensor(EnphaseRestorableLiveStatusSensor):
             self._using_restored_power = True
             return cached.watts
         value = self._calculate_power()
+        # Do not present an old zero (or export) as a new demand reading.
+        if self._last_method == IMPORT_PENDING:
+            self._using_restored_power = False
+            self._accepted_power_freshness = None
+            return None
         if value is not None and self._last_sample_ts != previous_sample:
             if self._last_method in {
                 "lifetime_energy_window",
@@ -1955,6 +1966,9 @@ class _EnphaseSiteLifetimePowerSensor(EnphaseRestorableLiveStatusSensor):
                 and current_values == previous_live_flow_kwh
             ):
                 self._last_energy_ts = self._previous_live_energy_ts
+                self._last_method = IMPORT_PENDING
+                self._extreme_power_validator.clear()
+                return None
             self._last_power_w = 0
             self._last_method = "no_change"
             self._extreme_power_validator.clear()
@@ -1983,6 +1997,16 @@ class _EnphaseSiteLifetimePowerSensor(EnphaseRestorableLiveStatusSensor):
             self._last_power_w = prior_last_power_w
             self._last_method = "outlier_ignored"
             return prior_last_power_w if prior_live_sample_count >= 2 else None
+        if (
+            self._averaging_enabled
+            and self._previous_live_energy_ts is not None
+            and previous_live_sample_ts is not None
+            and self._previous_live_energy_ts < previous_live_sample_ts
+            and "grid_import" in self._flow_signs
+        ):
+            self._average.spread_delayed_increment(
+                end=sample_ts, duration=window_s, increment=signed_delta_kwh
+            )
         self._last_power_w = candidate_power_w
         self._last_method = "lifetime_energy_window"
         return self._last_power_w
@@ -2138,7 +2162,9 @@ class EnphaseSiteConsumptionPowerSensor(EnphaseRestorableLiveStatusSensor):
         self._power_update_handle: asyncio.Handle | None = None
         self._tracking_power_sources = False
 
-    _POWER_SOURCES = ("current_production_power", "grid_power", "battery_power")
+    # Pending grid import also affects the bucket fallback, even when the
+    # production entity is unavailable and a balance cannot be calculated.
+    _POWER_SOURCES = ("grid_power", "current_production_power", "battery_power")
 
     @callback
     def _bind_power_sources(self) -> None:
@@ -2251,6 +2277,18 @@ class EnphaseSiteConsumptionPowerSensor(EnphaseRestorableLiveStatusSensor):
             )
             self._balance_blocker["reason"] = "missing_state"
             if state is None:
+                return
+            if state.attributes.get("method") == IMPORT_PENDING:
+                self._balance_blocker["reason"] = IMPORT_PENDING
+                # A fresh consumption bucket can supersede a cached balance
+                # while the grid meter has yet to catch up.
+                if (
+                    self._last_power_w
+                    and not self._restored_pending_validation
+                    and self._last_power_ts is not None
+                    and self._last_power_ts > (self._balance_power_ts or 0)
+                ):
+                    self._balance_power_w = None
                 return
             self._balance_blocker["reason"] = "invalid_power"
             try:
@@ -2990,13 +3028,20 @@ class EnphaseSiteConsumptionPowerSensor(EnphaseRestorableLiveStatusSensor):
     def _polled_native_value(self) -> int | None:
         if not self._averaging_enabled and not self._tracking_power_sources:
             self._process_current_sample()
-        if self._balance_power_w is None and self._restored_reading is not None:
-            return round(self._restored_reading.watts)
-        return (
-            self._balance_power_w
-            if self._balance_power_w is not None
-            else self._last_power_w
-        )
+        value = self._balance_power_w
+        if value is None:
+            value = (
+                round(self._restored_reading.watts)
+                if self._restored_reading is not None
+                else self._last_power_w
+            )
+        if (
+            value == 0
+            and self._balance_blocker
+            and self._balance_blocker["reason"] == IMPORT_PENDING
+        ):
+            return None
+        return value
 
     def _polled_attributes(self) -> dict[str, object]:
         if self._restored_reading is not None and self._balance_power_w is None:
@@ -3071,7 +3116,7 @@ class EnphaseGridPowerSensor(_EnphaseSiteLifetimePowerSensor):
         dropped. An invalid one must discard the extended window immediately.
         """
         previous, self._demand_sample = self._demand_sample, None
-        if self._averaging_enabled or source_ts is None:
+        if source_ts is None:
             return None
         # Generator output to local loads is absent from the energy balance.
         if self._coord.inventory_view.has_generator():

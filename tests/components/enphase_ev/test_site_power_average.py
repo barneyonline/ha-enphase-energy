@@ -543,6 +543,16 @@ async def test_untagged_legacy_cache_is_only_used_without_smoothing(
 async def test_consumption_rejects_missing_or_invalid_windows(averaged, hass, attrs):
     sensor = EnphaseSiteConsumptionPowerSensor(averaged)
     sensor.hass = hass
+    grid = source(hass, averaged, "grid_power", 0)
+    hass.states.async_set(
+        grid,
+        0,
+        {
+            "unit_of_measurement": "W",
+            "sampled_at_utc": dt_util.utcnow().isoformat(),
+            "last_window_seconds": 900,
+        },
+    )
     entity_id = source(hass, averaged, "current_production_power", 500)
     hass.states.async_set(entity_id, 500, {"unit_of_measurement": "W", **attrs})
     assert read(sensor) is None
