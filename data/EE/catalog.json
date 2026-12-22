@@ -7,14 +7,14 @@
       "product_media_name_id": 5002
     }
   },
-  "generated_at": "2026-12-15T23:13:32.755545Z",
+  "generated_at": "2026-12-22T10:19:20.280005Z",
   "schema_version": 1,
   "source": {
     "apps_url": "https://enphase.com/installers/resources/documentation/communication",
     "crawl": {
       "envoy": {
         "bootstrap_error_targets": [],
-        "count": 208,
+        "count": 214,
         "crawl_error_targets": [],
         "empty_release_targets": [
           "https://enphase.com/bg-bg/|bg-bg",
@@ -207,7 +207,7 @@
           "https://enphase.com/en-au/|en-au": {
             "apps_url": "https://enphase.com/en-au/installers/resources/documentation/communication",
             "bootstrap_error": null,
-            "count": 15,
+            "count": 16,
             "crawl_error": null,
             "pages": [
               "https://enphase.com/en-au/installers/resources/documentation/communication?product_type=141&f%5B0%5D=document%3A217&search_api_language=en-au&field_alternative_language=en-au&page=0&f%5B1%5D=product_media_name%3A5002"
@@ -415,7 +415,7 @@
           "https://enphase.com/fr-be/|fr-be": {
             "apps_url": "https://enphase.com/fr-be/installers/resources/documentation/communication",
             "bootstrap_error": null,
-            "count": 3,
+            "count": 4,
             "crawl_error": null,
             "pages": [
               "https://enphase.com/fr-be/installers/resources/documentation/communication?product_type=141&f%5B0%5D=document%3A217&search_api_language=fr-be&field_alternative_language=fr-be&page=0&f%5B1%5D=product_media_name%3A5002"
@@ -597,7 +597,7 @@
           "https://enphase.com/nl-be/|nl-be": {
             "apps_url": "https://enphase.com/nl-be/installers/resources/documentation/communication",
             "bootstrap_error": null,
-            "count": 3,
+            "count": 4,
             "crawl_error": null,
             "pages": [
               "https://enphase.com/nl-be/installers/resources/documentation/communication?product_type=141&f%5B0%5D=document%3A217&search_api_language=nl-be&field_alternative_language=nl-be&page=0&f%5B1%5D=product_media_name%3A5002"
@@ -610,7 +610,7 @@
           "https://enphase.com/nl-nl/|nl-nl": {
             "apps_url": "https://enphase.com/nl-nl/installers/resources/documentation/communication",
             "bootstrap_error": null,
-            "count": 4,
+            "count": 5,
             "crawl_error": null,
             "pages": [
               "https://enphase.com/nl-nl/installers/resources/documentation/communication?product_type=141&f%5B0%5D=document%3A217&search_api_language=nl-nl&field_alternative_language=nl-nl&page=0&f%5B1%5D=product_media_name%3A5002"
@@ -779,7 +779,7 @@
           "https://enphase.com/|en": {
             "apps_url": "https://enphase.com/installers/resources/documentation/communication",
             "bootstrap_error": null,
-            "count": 33,
+            "count": 35,
             "crawl_error": null,
             "pages": [
               "https://enphase.com/installers/resources/documentation/communication?product_type=141&f%5B0%5D=document%3A217&search_api_language=en&field_alternative_language=en&page=0&f%5B1%5D=product_media_name%3A5002",

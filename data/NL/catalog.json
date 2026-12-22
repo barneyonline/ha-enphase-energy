@@ -4,30 +4,30 @@
     "envoy": {
       "document_topic_id": 217,
       "latest": {
-        "countries_text": "Belgium, France, Germany, Great Britain, Luxembourg, and Netherlands",
+        "countries_text": "Belgium, the Netherlands",
         "document_topic_id": 217,
-        "media_id": "20052",
+        "media_id": "38575",
         "product_media_name_id": 5002,
         "product_type": "141",
-        "release_date": "2024-11-01",
-        "summary": "IQ Gateway software version 8.2.4264 supports grid-tied systems with IQ8 Series Microinverters, IQ7 Series Microinverters, M Series Microinverters, or third-party string inverters along with the IQ Battery 3T/10T, IQ Battery 5P, or AC Batteries in Belgium, France, Germany, Great Britain, Luxembourg, and Netherlands. Countries: Belgium, France, Germany, Great Britain, Luxembourg, and Netherlands Gateways supported: IQ Gateway Metered, IQ Gateway Standard Microinverters supported: IQ8 Series, I...",
-        "title": "IQ Gateway software release notes (8.2.4264)",
+        "release_date": "2026-12-09",
+        "summary": "The IQ Gateway software version 8.3.6057 adds support for integrating the Chargee Sparky P1 dongle with the Shelly Pro EM-50 and Shelly Pro 3EM 3CT63 in the Enphase Energy System. Supported regions : Belgium, the Netherlands. # Feature classification Feature Description 1 New feature Support for integrating Chargee Sparky P1 dongle, Shelly Pro EM-50, and Shelly Pro 3EM 3CT63 The Chargee Sparky P1 dongle enables simple, low-cost whole-home consumption monitoring via Dutch Smart Meter Requireme...",
+        "title": "IQ Gateway software release notes (8.3.6057)",
         "urls_by_locale": {
           "nl-nl": "https://enphase.com/nl-nl/installers/resources/documentation/communication?product_type=141&f%5B0%5D=document%3A217&search_api_language=nl-nl&field_alternative_language=nl-nl&f%5B1%5D=product_media_name%3A5002"
         },
-        "version": "8.2.4264"
+        "version": "8.3.6057"
       },
       "product_media_name_id": 5002
     }
   },
-  "generated_at": "2026-12-15T23:13:32.755545Z",
+  "generated_at": "2026-12-22T10:19:20.280005Z",
   "schema_version": 1,
   "source": {
     "apps_url": "https://enphase.com/installers/resources/documentation/communication",
     "crawl": {
       "envoy": {
         "bootstrap_error_targets": [],
-        "count": 208,
+        "count": 214,
         "crawl_error_targets": [],
         "empty_release_targets": [
           "https://enphase.com/bg-bg/|bg-bg",
@@ -220,7 +220,7 @@
           "https://enphase.com/en-au/|en-au": {
             "apps_url": "https://enphase.com/en-au/installers/resources/documentation/communication",
             "bootstrap_error": null,
-            "count": 15,
+            "count": 16,
             "crawl_error": null,
             "pages": [
               "https://enphase.com/en-au/installers/resources/documentation/communication?product_type=141&f%5B0%5D=document%3A217&search_api_language=en-au&field_alternative_language=en-au&page=0&f%5B1%5D=product_media_name%3A5002"
@@ -428,7 +428,7 @@
           "https://enphase.com/fr-be/|fr-be": {
             "apps_url": "https://enphase.com/fr-be/installers/resources/documentation/communication",
             "bootstrap_error": null,
-            "count": 3,
+            "count": 4,
             "crawl_error": null,
             "pages": [
               "https://enphase.com/fr-be/installers/resources/documentation/communication?product_type=141&f%5B0%5D=document%3A217&search_api_language=fr-be&field_alternative_language=fr-be&page=0&f%5B1%5D=product_media_name%3A5002"
@@ -610,7 +610,7 @@
           "https://enphase.com/nl-be/|nl-be": {
             "apps_url": "https://enphase.com/nl-be/installers/resources/documentation/communication",
             "bootstrap_error": null,
-            "count": 3,
+            "count": 4,
             "crawl_error": null,
             "pages": [
               "https://enphase.com/nl-be/installers/resources/documentation/communication?product_type=141&f%5B0%5D=document%3A217&search_api_language=nl-be&field_alternative_language=nl-be&page=0&f%5B1%5D=product_media_name%3A5002"
@@ -623,7 +623,7 @@
           "https://enphase.com/nl-nl/|nl-nl": {
             "apps_url": "https://enphase.com/nl-nl/installers/resources/documentation/communication",
             "bootstrap_error": null,
-            "count": 4,
+            "count": 5,
             "crawl_error": null,
             "pages": [
               "https://enphase.com/nl-nl/installers/resources/documentation/communication?product_type=141&f%5B0%5D=document%3A217&search_api_language=nl-nl&field_alternative_language=nl-nl&page=0&f%5B1%5D=product_media_name%3A5002"
@@ -792,7 +792,7 @@
           "https://enphase.com/|en": {
             "apps_url": "https://enphase.com/installers/resources/documentation/communication",
             "bootstrap_error": null,
-            "count": 33,
+            "count": 35,
             "crawl_error": null,
             "pages": [
               "https://enphase.com/installers/resources/documentation/communication?product_type=141&f%5B0%5D=document%3A217&search_api_language=en&field_alternative_language=en&page=0&f%5B1%5D=product_media_name%3A5002",
