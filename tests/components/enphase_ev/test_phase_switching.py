@@ -1,10 +1,13 @@
 """Automatic phase switching contracts from Enlighten discussion #814."""
 
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 
+from custom_components.enphase_ev import coordinator, evse_runtime
+from custom_components.enphase_ev.const import DEFAULT_CHARGE_LEVEL_SETTING as LEVEL
 from custom_components.enphase_ev.const import PHASE_SWITCH_CONFIG_SETTING as KEY
 from custom_components.enphase_ev.runtime_data import EnphaseRuntimeData
 from custom_components.enphase_ev.switch import (
@@ -184,9 +187,6 @@ async def test_stuck_request_resumes_normal_config_polling(charger):
 
 
 async def test_phase_expiry_blocks_write(charger, monkeypatch):
-    from types import SimpleNamespace
-    from custom_components.enphase_ev import evse_runtime
-
     switch = await read_switch(charger)
     assert switch.available
     future = evse_runtime.time.monotonic() + evse_runtime.CHARGER_CONFIG_CACHE_TTL
@@ -197,7 +197,18 @@ async def test_phase_expiry_blocks_write(charger, monkeypatch):
     charger.client.set_automatic_phase_switching.assert_not_awaited()
 
 
-async def test_phase_confirmation_through_coordinator(charger):
+@pytest.fixture
+def enphase_phase_clock(monkeypatch):
+    clock = SimpleNamespace(now=10000)
+    timer = MagicMock(wraps=evse_runtime.time)
+    timer.monotonic.side_effect = lambda: clock.now
+    monkeypatch.setattr(evse_runtime, "time", timer)
+    monkeypatch.setattr(coordinator, "time", timer)
+    return clock
+
+
+@pytest.fixture
+def enphase_polling_charger(charger):
     charger._has_successful_refresh = True
     charger.client.status = AsyncMock(
         return_value={
@@ -221,6 +232,30 @@ async def test_phase_confirmation_through_coordinator(charger):
         return_value=[{"serialNumber": SN, "phaseCount": 3}]
     )
     charger.energy._async_refresh_site_energy = AsyncMock()
+    return charger
+
+
+async def test_external_phase_change_through_coordinator(
+    enphase_polling_charger, enphase_phase_clock
+):
+    charger = enphase_polling_charger
+    api = charger.client.charger_config
+    api.return_value = [{"key": LEVEL, "value": 32}, phase("3")]
+    charger.data = await charger._async_update_data()
+    switch = AutomaticPhaseSwitchingSwitch(charger, SN)
+    assert switch.is_on is False
+    api.reset_mock()
+    api.return_value = [phase("auto")]
+    enphase_phase_clock.now += 300
+    charger.data = await charger._async_update_data()
+    api.assert_awaited_once_with(SN, [KEY])
+    assert charger.data[SN][KEY] == "auto"
+    assert charger.data[SN]["default_charge_level"] == 32
+    assert switch.is_on is True
+
+
+async def test_phase_confirmation_through_coordinator(enphase_polling_charger):
+    charger = enphase_polling_charger
     result = await charger._async_update_data()
     assert result[SN]["phase_count"] == 3
     charger.data = result
@@ -392,3 +427,106 @@ async def test_phase_discovery_uses_site_country(charger, delayed):
     coord.client.evse_feature_flags.assert_awaited_with(country="FR")
     assert not switch.available
     assert not runtime.refresh_due()
+
+
+async def test_external_phase_change_does_not_renew_default_level(
+    charger, enphase_phase_clock
+):
+    runtime = charger.evse_runtime
+    api = charger.client.charger_config
+    keys = [LEVEL, KEY]
+
+    async def refresh():
+        return (await runtime.async_resolve_charger_config([SN], keys=keys))[SN]
+
+    api.return_value = [{"key": LEVEL, "value": 32}, phase("3")]
+    assert await refresh() == {LEVEL: 32, KEY: "3"}
+    switch = AutomaticPhaseSwitchingSwitch(charger, SN)
+    assert runtime.next_settings_expiry(enphase_phase_clock.now) == 13600
+    api.return_value = [phase("auto")]
+    enphase_phase_clock.now = 10299
+    assert await refresh() == {LEVEL: 32, KEY: "3"}
+    assert switch.is_on is False
+    api.assert_awaited_once_with(SN, keys)
+    enphase_phase_clock.now = 10300
+    assert await refresh() == {LEVEL: 32, KEY: "auto"}
+    api.assert_awaited_with(SN, [KEY])
+    assert switch.is_on is True
+
+    enphase_phase_clock.now = 13599
+    assert await refresh() == {LEVEL: 32, KEY: "auto"}
+    api.assert_awaited_with(SN, [KEY])
+    enphase_phase_clock.now = 13600
+    api.return_value = [{"key": LEVEL, "value": 16}]
+    assert await refresh() == {LEVEL: 16, KEY: "auto"}
+    api.assert_awaited_with(SN, [LEVEL])
+    assert runtime.next_settings_expiry(enphase_phase_clock.now) == 17199
+    enphase_phase_clock.now = 13899
+    api.side_effect = TimeoutError
+    assert await refresh() == {LEVEL: 16}
+    api.assert_awaited_with(SN, [KEY])
+    assert switch.available and switch.is_on is True
+    api.reset_mock()
+    assert await refresh() == {LEVEL: 16}
+    api.assert_not_awaited()
+
+
+async def test_phase_cache_tracks_capability_and_missing_readings(
+    charger, enphase_phase_clock
+):
+    charger.data[SN]["phase_count"] = 1
+    api = charger.client.charger_config
+    api.return_value = []
+    assert await read(charger) == {SN: {}}
+    assert charger.evse_runtime.next_settings_expiry(enphase_phase_clock.now) == 13600
+    enphase_phase_clock.now += 300
+    assert await read(charger) == {SN: {}}
+    api.assert_awaited_once()
+    charger.data[SN]["phase_count"] = 3
+    api.return_value = [phase("auto", 2)]
+    assert await read(charger) == {SN: {}}
+    assert api.await_count == 2
+    enphase_phase_clock.now += 299
+    assert await read(charger) == {SN: {}}
+    assert api.await_count == 2
+    enphase_phase_clock.now += 1
+    api.return_value = [phase("auto")]
+    assert await read(charger) == {SN: {KEY: "auto"}}
+
+
+async def test_failed_default_read_does_not_revoke_support(
+    charger, enphase_phase_clock
+):
+    api = charger.client.charger_config
+    runtime = charger.evse_runtime
+    keys = [LEVEL, KEY]
+    api.return_value = [{"key": LEVEL, "value": 32}, phase("3")]
+    await runtime.async_resolve_charger_config([SN], keys=keys)
+    enphase_phase_clock.now += 3500
+    api.return_value = [phase("auto")]
+    await read(charger)
+    enphase_phase_clock.now += 100
+    api.side_effect = TimeoutError
+    for _ in range(2):
+        config = await runtime.async_resolve_charger_config([SN], keys=keys)
+        row = {}
+        evse_runtime.apply_evse_settings_payload(row, config=dict(config[SN]))
+        assert row == {KEY: "auto"}
+    api.assert_awaited_with(SN, [LEVEL])
+    assert api.await_count == 3
+
+
+async def test_phase_refresh_due_does_not_block_local_write(
+    charger, enphase_phase_clock
+):
+    switch = await read_switch(charger)
+    enphase_phase_clock.now += 3599
+    assert switch.available
+    await switch.async_turn_on()
+    charger.client.set_automatic_phase_switching.assert_awaited_once_with(
+        SN, enabled=True
+    )
+    charger.client.charger_config.return_value = [phase("auto")]
+    await read(charger)
+    assert charger.control_updates.status(SN) == "idle"
+    assert switch.is_on is True

@@ -24,7 +24,7 @@
 ## Key features
 
 - **Energy monitoring:** Solar, grid, battery and site telemetry, Energy Dashboard support, and optional per-microinverter sensors.
-- **EV charging:** Charge modes, current limits, charging status, session history and automatic phase switching on supported three-phase chargers.
+- **EV charging:** Charge modes, current limits, charging status, session history and automatic phase switching on supported three-phase chargers. Home Assistant checks for phase switching changes made in the Enphase app on the first normal poll after five minutes. The default charge level retains its hourly refresh interval.
 - **Battery controls:** Profiles, reserve settings, grid charging, schedules and supported PowerMatch controls.
 - **System controls:** Editable tariffs, supported export limits, Storm Guard and installer grid controls.
 - **Heat-pump monitoring:** Status, SG-Ready mode and energy usage.
