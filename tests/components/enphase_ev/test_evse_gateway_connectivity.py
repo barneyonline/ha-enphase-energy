@@ -96,6 +96,7 @@ def test_invalid_receipt_timestamp_is_optional_metadata(received):
         123,
         "bad",
         "2026-11-11T12:00:00",
+        "0001-01-01T00:00:00+01:00",
     ],
 )
 def test_invalid_charger_report_timestamp_is_optional_metadata(reported):

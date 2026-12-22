@@ -21,6 +21,7 @@ from .feature_snapshot import FeatureSnapshot
 from .current_power_runtime import CurrentPowerSample
 from .evse_feature_flags_runtime import EvseFeatureFlagsSnapshot
 from .snapshot_helpers import freeze_snapshot_value, matches_frozen_snapshot
+from .summary_fallback import REPORT_UNTIL, SUMMARY_UNTIL, LATEST_REPORT
 from .state_models import AIOptimisationSettings, EndpointFamilyHealth
 from .vpp_runtime import VppSnapshot
 
@@ -34,6 +35,9 @@ type ChargerPayloads = Mapping[str, ChargerPayload]
 
 _ACQUISITION_FIELDS = {
     "fetched_at_utc",
+    REPORT_UNTIL,
+    SUMMARY_UNTIL,
+    LATEST_REPORT,
     EVSE_AMP_SUMMARY_VALID_UNTIL,
     EVSE_POWER_VALID_UNTIL,
     EVSE_STATUS_VALID_UNTIL,

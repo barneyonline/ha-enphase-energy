@@ -20,6 +20,7 @@ class GatewayConnectedBinarySensor(EnphaseBaseEntity, BinarySensorEntity):  # ty
     _attr_device_class = BinarySensorDeviceClass.CONNECTIVITY
     _attr_entity_category = EntityCategory.DIAGNOSTIC
     _attr_translation_key = "gateway_connected"
+    _outage_field = "gateway_connected"
 
     def __init__(self, coord: EnphaseCoordinator, sn: str) -> None:
         super().__init__(coord, sn)

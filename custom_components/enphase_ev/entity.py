@@ -10,6 +10,7 @@ from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.event import async_call_later
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
+from .summary_fallback import uses_outage_summary, outage_readings
 from .control_updates import evse_control_status_ready
 from .const import DOMAIN, EVSE_AUTOMATIC_CURRENT_MODES
 from .scalar_helpers import coerce_snapshot_bool
@@ -134,6 +135,17 @@ class EnphaseBaseEntity(
                 self._ever_had_data = True
 
     _summary_read_field: str | None = None
+    _outage_field: str | None = None
+
+    @property
+    def _using_outage_summary(self) -> bool:
+        return uses_outage_summary(self._coord, self.data)
+
+    @property
+    def _summary_reading(self) -> dict[str, Any]:
+        if self._using_outage_summary:
+            return outage_readings(self.data)
+        return self.data
 
     def _charger_read_attribute_available(
         self, summary_field: str | None = None
@@ -142,10 +154,13 @@ class EnphaseBaseEntity(
         return not callable(ready) or ready(self._sn, summary_field) is True
 
     def _charger_read_status_available(self) -> bool:
-        if self._summary_read_field is not None:
+        field = self._summary_read_field
+        if self._outage_field and self._using_outage_summary:
+            field = self._outage_field
+        if field is not None:
             ready = getattr(self._coord, "evse_summary_read_available", None)
             if callable(ready):
-                return bool(ready(self._sn, self._summary_read_field))
+                return bool(ready(self._sn, field))
         ready = getattr(self._coord, "evse_core_read_status_available_for", None)
         if callable(ready):
             return bool(ready(self._sn))
