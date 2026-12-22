@@ -1,6 +1,6 @@
 {
-  "current_status": "Fully Operational",
-  "generated_at": "2026-12-21T21:13:11.551641Z",
+  "current_status": "Down",
+  "generated_at": "2026-12-22T02:47:48.129152Z",
   "incidents": [
     {
       "active": false,
@@ -101,6 +101,30 @@
       "last_seen_at": "2026-12-20T05:31:43.931947Z",
       "started_at": "2026-12-20T05:31:43.931947Z",
       "status": "Degraded"
+    },
+    {
+      "active": true,
+      "duration_minutes": 0,
+      "ended_at": null,
+      "failed_checks": [
+        "activation",
+        "alarms",
+        "arrays",
+        "bootstrap",
+        "events",
+        "evse_runtime",
+        "export_limit",
+        "grid_outage",
+        "microinverters",
+        "system_dashboard",
+        "tariff",
+        "topology",
+        "vpp",
+        "weather"
+      ],
+      "last_seen_at": "2026-12-22T02:47:48.129152Z",
+      "started_at": "2026-12-22T02:47:48.129152Z",
+      "status": "Down"
     }
   ],
   "retention_days": 30
