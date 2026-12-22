@@ -1,5 +1,5 @@
 {
-  "checked_at": "2026-12-22T02:47:48.129152Z",
+  "checked_at": "2026-12-22T09:50:54.659775Z",
   "checks": [
     {
       "affects": true,
@@ -34,7 +34,7 @@
       ],
       "group": "main",
       "name": "evse_runtime",
-      "ok": false
+      "ok": true
     },
     {
       "affects": true,
@@ -129,7 +129,7 @@
       ],
       "group": "degraded",
       "name": "system_dashboard",
-      "ok": false
+      "ok": true
     },
     {
       "affects": false,
@@ -180,7 +180,7 @@
       ],
       "group": "degraded",
       "name": "microinverters",
-      "ok": false
+      "ok": true
     },
     {
       "affects": false,
@@ -199,12 +199,11 @@
       "affects_broad_outage": false,
       "category": "export_limit",
       "endpoints": [
-        "export_settings",
         "export_summary"
       ],
       "group": "other",
       "name": "export_limit",
-      "ok": false
+      "ok": true
     },
     {
       "affects": false,
@@ -372,12 +371,12 @@
       "category": "evse_runtime",
       "check_group": "evse_runtime",
       "check_mode": "all",
-      "error": "HTTP 500",
+      "error": null,
       "group": "main",
       "method": "GET",
       "name": "charger_status",
-      "ok": false,
-      "status": 500,
+      "ok": true,
+      "status": 200,
       "url": "/service/evse_controller/{site_id}/ev_chargers/status"
     },
     {
@@ -657,12 +656,12 @@
       "category": "system_dashboard",
       "check_group": "system_dashboard",
       "check_mode": "all",
-      "error": "HTTP 406",
+      "error": null,
       "group": "degraded",
       "method": "GET",
       "name": "system_dashboard_summary",
-      "ok": false,
-      "status": 406,
+      "ok": true,
+      "status": 200,
       "url": "/service/system_dashboard/api_internal/cs/sites/{site_id}/summary"
     },
     {
@@ -785,12 +784,12 @@
       "category": "microinverters",
       "check_group": "microinverters",
       "check_mode": "all",
-      "error": "HTTP 406",
+      "error": null,
       "group": "degraded",
       "method": "GET",
       "name": "inverters_inventory",
-      "ok": false,
-      "status": 406,
+      "ok": true,
+      "status": 200,
       "url": "/app-api/{site_id}/inverters.json"
     },
     {
@@ -813,12 +812,12 @@
       "category": "microinverters",
       "check_group": "microinverters",
       "check_mode": "all",
-      "error": "HTTP 406",
+      "error": null,
       "group": "degraded",
       "method": "GET",
       "name": "inverter_production",
-      "ok": false,
-      "status": 406,
+      "ok": true,
+      "status": 200,
       "url": "/systems/{site_id}/inverter_data_x/energy.json"
     },
     {
@@ -842,12 +841,12 @@
       "category": "arrays",
       "check_group": "arrays",
       "check_mode": "all",
-      "error": "HTTP 406",
+      "error": null,
       "group": "other",
       "method": "GET",
       "name": "panel_ratings",
-      "ok": false,
-      "status": 406,
+      "ok": true,
+      "status": 200,
       "url": "/panel_ratings"
     },
     {
@@ -856,12 +855,13 @@
       "category": "export_limit",
       "check_group": "export_limit",
       "check_mode": "all",
-      "error": "HTTP 406",
+      "error": "unsupported or missing",
       "group": "other",
       "method": "POST",
       "name": "export_settings",
-      "ok": false,
-      "status": 406,
+      "ok": null,
+      "outcome": "unsupported or missing",
+      "status": 404,
       "url": "/export_settings"
     },
     {
@@ -870,12 +870,12 @@
       "category": "export_limit",
       "check_group": "export_limit",
       "check_mode": "all",
-      "error": "HTTP 406",
+      "error": null,
       "group": "other",
       "method": "GET",
       "name": "export_summary",
-      "ok": false,
-      "status": 406,
+      "ok": true,
+      "status": 200,
       "url": "/export_summary"
     },
     {
@@ -912,12 +912,12 @@
       "category": "tariff",
       "check_group": "tariff",
       "check_mode": "all",
-      "error": "HTTP 406",
+      "error": null,
       "group": "other",
       "method": "GET",
       "name": "tariff_current",
-      "ok": false,
-      "status": 406,
+      "ok": true,
+      "status": 200,
       "url": "/tariff_current"
     },
     {
@@ -1107,18 +1107,18 @@
       "url": "/vpp_events"
     }
   ],
-  "status": "Down",
+  "status": "Fully Operational",
   "summary": {
-    "checks_failed": 14,
-    "checks_failed_affecting": 1,
-    "checks_failed_broad_outage": 3,
-    "checks_failed_non_affecting": 13,
-    "checks_ok": 12,
+    "checks_failed": 10,
+    "checks_failed_affecting": 0,
+    "checks_failed_broad_outage": 0,
+    "checks_failed_non_affecting": 10,
+    "checks_ok": 16,
     "checks_total": 26,
-    "endpoints_failed": 21,
-    "endpoints_ok": 25,
+    "endpoints_failed": 13,
+    "endpoints_ok": 32,
     "endpoints_total": 56,
-    "endpoints_unmeasured": 10,
+    "endpoints_unmeasured": 11,
     "rate_limited": 0
   }
 }
