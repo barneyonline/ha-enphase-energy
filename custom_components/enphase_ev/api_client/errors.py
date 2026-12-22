@@ -219,6 +219,8 @@ class ActivationAccessDenied(OptionalEndpointUnavailable):
 class ActivationReadDeferred(OptionalEndpointUnavailable):
     """An Activation read is waiting for a provider retry deadline."""
 
+    retry_after: str | None = None
+
 
 class ActivationWriteOutcomeUnknown(OptionalEndpointUnavailable):
     """An Activation write response did not establish its outcome."""

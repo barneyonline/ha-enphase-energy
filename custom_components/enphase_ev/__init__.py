@@ -61,7 +61,7 @@ from .entity_cleanup import (
     iter_device_registry_entries,
     iter_entity_registry_entries,
 )
-from .export_limit_runtime import clear_export_limit_entry_access
+from .export_limit_runtime import async_clear_export_limit_entry_access
 from .grid_profile_runtime import clear_grid_profile_entry_writes
 from .log_redaction import redact_site_id, redact_text
 from .runtime_data import EnphaseConfigEntry, EnphaseRuntimeData, get_runtime_data
@@ -972,7 +972,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: EnphaseConfigEntry) -> b
 
 async def async_remove_entry(hass: HomeAssistant, entry: EnphaseConfigEntry) -> None:
     """Clean up retained control state and Repairs on entry removal."""
-    clear_export_limit_entry_access(hass, entry.entry_id)
+    await async_clear_export_limit_entry_access(hass, entry.entry_id)
     clear_grid_profile_entry_writes(hass, entry.entry_id)
     async_remove_entry_issues(hass, entry)
 
