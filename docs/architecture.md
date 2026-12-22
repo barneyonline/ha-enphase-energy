@@ -657,6 +657,12 @@ Runtime managers keep endpoint-family behavior out of the main coordinator:
   A later Profile read can supersede it. AI-managed controls retain their live
   context.
 - `evse_runtime.py` handles charger commands, fast polling, streaming, charge-mode cache, auth settings, and EVSE control side effects.
+  On supported three-phase chargers, the first normal refresh after five minutes
+  requests `phase_switch_config` independently of the hourly default charge level.
+  The last applied phase reading remains usable for up to one hour between
+  polls or during transport failures. Missing and unsettled responses clear
+  the reading immediately and start another five-minute interval. Pending local
+  commands bypass the cache for their own key while respecting charger backoff.
   Scheduler preference reads retain each charger's visible Smart/Green choices
   separately from its enabled mode. Charge Mode selects use those choices during
   Manual/Scheduled intervals, preserving the distinct scheduler write values.

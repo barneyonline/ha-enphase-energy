@@ -131,6 +131,7 @@ AUTH_SETTINGS_CACHE_TTL = 300.0
 CHARGE_MODE_CACHE_TTL = 300.0
 CHARGE_MODE_CONFIRMATION_FAST_S = 600.0
 CHARGER_CONFIG_CACHE_TTL = 3600.0
+PHASE_SWITCH_CONFIG_CACHE_TTL = 300.0
 CHARGER_CONFIG_FAILURE_BACKOFF_S = 900.0
 EVSE_TOGGLE_PENDING_HOLD_S = 15.0
 EVSE_LOOKUP_CONCURRENCY = 5
@@ -162,6 +163,8 @@ _START_NOOP_STATUSES = ("not_ready", "already_charging")
 AMP_RESTART_DELAY_S = 30.0
 STREAMING_DEFAULT_DURATION_S = 900.0
 _MISSING_CHARGER_CONFIG_VALUE = object()
+# Internal publication metadata. A failed read is not evidence of missing support.
+_DEFAULT_LEVEL_UNOBSERVED = "_default_level_unobserved"
 
 
 @dataclass(slots=True)
@@ -268,6 +271,8 @@ def apply_evse_settings_payload(
     if config is not None:
         if PHASE_SWITCH_CONFIG_SETTING in config:
             payload["phase_switch_config"] = config[PHASE_SWITCH_CONFIG_SETTING]
+        if config.get(_DEFAULT_LEVEL_UNOBSERVED):
+            return
         default_supported = DEFAULT_CHARGE_LEVEL_SETTING in config
         payload["default_charge_level_supported"] = default_supported
         payload["default_charge_level_supported_source"] = "charger_config"
@@ -374,7 +379,7 @@ class EvseRuntime:
         self._charge_mode_submitting: dict[str, asyncio.Event] = {}
         self._charge_mode_scheduler_received_at: dict[str, datetime] = {}
         self._charge_mode_status_readbacks: dict[str, tuple[str, datetime]] = {}
-        self._phase_readbacks: dict[str, tuple[bool, float]] = {}
+        self._phase_readbacks: dict[str, tuple[bool | None, float]] = {}
         self._auto_resume_evidence: dict[str, _AutoResumeEvidence] = {}
         self._auto_resume_retry_at: dict[str, float] = {}
         self._auto_resume_status_revision = object()
@@ -2579,19 +2584,46 @@ class EvseRuntime:
             )
         return settings_row
 
-    def _charger_config_pending(self, sn: str) -> bool:
-        return self.control_pending("default_charge_level", sn) or self.control_pending(
-            "automatic_phase_switching", sn
+    def _phase_refresh_due_at(self, sn: str, observed: float) -> float:
+        """Use the shorter polling interval only on supported installations."""
+        return observed + (
+            PHASE_SWITCH_CONFIG_CACHE_TTL
+            if self.phase_switching_supported(sn)
+            else CHARGER_CONFIG_CACHE_TTL
         )
 
-    @control_readback("evse:default_charge_level")
+    def _fresh_charger_config(self, sn: str, now: float) -> dict[str, object]:
+        """Keep negative cache entries so missing settings do not trigger retries."""
+        values, observed = self.state._charger_config_cache.get(sn, ({}, now))
+        fresh = dict(values) if now - observed < CHARGER_CONFIG_CACHE_TTL else {}
+        if PHASE_SWITCH_CONFIG_SETTING in values:
+            _, phase_at = self._phase_readbacks.get(sn, (None, observed))
+            if now < self._phase_refresh_due_at(sn, phase_at):
+                fresh[PHASE_SWITCH_CONFIG_SETTING] = values[PHASE_SWITCH_CONFIG_SETTING]
+            else:
+                fresh.pop(PHASE_SWITCH_CONFIG_SETTING, None)
+        return fresh
+
+    def _charger_config_backoff_active(self, sn: str, now: float) -> bool:
+        until = self.state._charger_config_backoff_until.get(sn)
+        return until is not None and until > now
+
+    def _charger_config_due(
+        self, sn: str, keys: Iterable[str], now: float
+    ) -> list[str]:
+        fresh = self._fresh_charger_config(sn, now)
+        if self.control_pending("default_charge_level", sn):
+            fresh.pop(DEFAULT_CHARGE_LEVEL_SETTING, None)
+        if self.control_pending("automatic_phase_switching", sn):
+            fresh.pop(PHASE_SWITCH_CONFIG_SETTING, None)
+        return [key for key in keys if key not in fresh]
+
     async def async_get_charger_config(
         self,
         sn: str,
         *,
         keys: Iterable[str],
     ) -> dict[str, object] | None:
-        coord = self.coordinator
         now = time.monotonic()
         requested: list[str] = []
         seen: set[str] = set()
@@ -2607,55 +2639,39 @@ class EvseRuntime:
         if not requested:
             return {}
 
-        cached = self.state._charger_config_cache.get(sn)
-        cached_values: dict[str, object] = {}
-        cache_fresh = False
-        if (
-            cached
-            and (now - cached[1] < CHARGER_CONFIG_CACHE_TTL)
-            and not self._charger_config_pending(sn)
-        ):
-            cache_fresh = True
-            cached_values = dict(cached[0])
-            if all(key in cached_values for key in requested):
-                return {
-                    key: cached_values[key]
-                    for key in requested
-                    if cached_values[key] is not _MISSING_CHARGER_CONFIG_VALUE
-                }
-        elif cached:
-            cached_values = dict(cached[0])
-
-        backoff_until = self.state._charger_config_backoff_until.get(sn)
-        if backoff_until is not None and backoff_until > now:
-            if cache_fresh:
-                return {
-                    key: cached_values[key]
-                    for key in requested
-                    if (
-                        key in cached_values
-                        and cached_values[key] is not _MISSING_CHARGER_CONFIG_VALUE
-                    )
-                }
+        due = self._charger_config_due(sn, requested, now)
+        if due and not self._charger_config_backoff_active(sn, now):
+            response = await self._async_read_charger_config(sn, due)
+            if response is not None:
+                # A phase read racing a write may have been discarded.
+                if (
+                    PHASE_SWITCH_CONFIG_SETTING in due
+                    and PHASE_SWITCH_CONFIG_SETTING not in response
+                ):
+                    seen.discard(PHASE_SWITCH_CONFIG_SETTING)
+                return self.resolve_cached_charger_config((sn,), keys=seen).get(sn, {})
+        if DEFAULT_CHARGE_LEVEL_SETTING in due:
             return None
+        return self.resolve_cached_charger_config((sn,), keys=seen.difference(due)).get(
+            sn
+        )
 
+    @control_readback("evse:default_charge_level")
+    async def _async_read_charger_config(
+        self, sn: str, due: list[str]
+    ) -> dict[str, object] | None:
+        """Only freshly fetched keys may confirm a pending control."""
+        coord = self.coordinator
+        now = time.monotonic()
+        seen = set(due)
         tokens = coord.control_updates.read_tokens()
         try:
             with runtime_read_scope(lambda: coord.runtime_active):
-                settings = await coord.client.charger_config(sn, requested)
+                settings = await coord.client.charger_config(sn, due)
         except Exception:
             self.state._charger_config_backoff_until[sn] = (
                 time.monotonic() + CHARGER_CONFIG_FAILURE_BACKOFF_S
             )
-            if cache_fresh:
-                return {
-                    key: cached_values[key]
-                    for key in requested
-                    if (
-                        key in cached_values
-                        and cached_values[key] is not _MISSING_CHARGER_CONFIG_VALUE
-                    )
-                }
             return None
 
         if not isinstance(settings, list):
@@ -2672,11 +2688,11 @@ class EvseRuntime:
         ):
             # Discard only stale phase feedback, preserving independent config reads.
             seen.remove(PHASE_SWITCH_CONFIG_SETTING)
-            requested.remove(PHASE_SWITCH_CONFIG_SETTING)
-            if not requested:
+            if not seen:
                 return None
         phase: dict[str, object] = {}
-        merged = dict(self.state._charger_config_cache.get(sn, ({}, now))[0])
+        previous, observed = self.state._charger_config_cache.get(sn, ({}, now))
+        merged = dict(previous)
         returned_keys: set[str] = set()
         for item in settings:
             if not isinstance(item, dict):
@@ -2702,7 +2718,7 @@ class EvseRuntime:
                 merged[key_text] = item.get("reqValue")
             else:
                 merged[key_text] = _MISSING_CHARGER_CONFIG_VALUE
-        for key in requested:
+        for key in seen:
             if key not in returned_keys:
                 merged[key] = _MISSING_CHARGER_CONFIG_VALUE
 
@@ -2721,7 +2737,7 @@ class EvseRuntime:
                     "automatic_phase_switching", sn, {"enabled": enabled}, tokens
                 )
             else:
-                self._phase_readbacks.pop(sn, None)
+                self._phase_readbacks[sn] = (None, now)
                 if (
                     phase.get("status") == PHASE_SWITCH_ACCEPTED
                     or phase.get("reqValue") is not None
@@ -2730,12 +2746,15 @@ class EvseRuntime:
                     # command should bypass the normal configuration interval.
                     merged[PHASE_SWITCH_CONFIG_SETTING] = _MISSING_CHARGER_CONFIG_VALUE
 
-        self.state._charger_config_cache[sn] = (merged, now)
+        # A phase-only refresh must not renew the hourly settings.
+        if seen != {PHASE_SWITCH_CONFIG_SETTING}:
+            observed = now
+        self.state._charger_config_cache[sn] = (merged, observed)
         self.state._charger_config_backoff_until.pop(sn, None)
         return {
             key: merged[key]
-            for key in requested
-            if (key in merged and merged[key] is not _MISSING_CHARGER_CONFIG_VALUE)
+            for key in seen
+            if merged[key] is not _MISSING_CHARGER_CONFIG_VALUE
         }
 
     def set_charge_mode_cache(self, sn: str, mode: str) -> None:
@@ -3083,6 +3102,11 @@ class EvseRuntime:
             for cached in self.state._charger_config_cache.values()
         )
         deadlines.extend(
+            # Polling eligibility does not invalidate a confirmed switch reading.
+            observed + CHARGER_CONFIG_CACHE_TTL
+            for _, observed in self._phase_readbacks.values()
+        )
+        deadlines.extend(
             cached[2] + GREEN_BATTERY_CACHE_TTL
             for cached in self.state._green_battery_cache.values()
         )
@@ -3237,20 +3261,6 @@ class EvseRuntime:
                             identifiers=(sn,),
                         ),
                     )
-                    cached = self.state._charger_config_cache.get(sn)
-                    if cached:
-                        cached_values = dict(cached[0])
-                        filtered = {
-                            key: cached_values[key]
-                            for key in requested
-                            if (
-                                key in cached_values
-                                and cached_values[key]
-                                is not _MISSING_CHARGER_CONFIG_VALUE
-                            )
-                        }
-                        if filtered:
-                            results[sn] = filtered
                     continue
                 if response is not None:
                     results[sn] = response
@@ -3406,16 +3416,19 @@ class EvseRuntime:
         requested = tuple(keys)
         results: dict[str, dict[str, object]] = {}
         for sn in self._unique_serials(serials):
-            cached = self.state._charger_config_cache.get(sn)
-            if not cached or now - cached[1] >= CHARGER_CONFIG_CACHE_TTL:
-                continue
-            cached_values = dict(cached[0])
-            if all(key in cached_values for key in requested):
-                results[sn] = {
-                    key: cached_values[key]
+            fresh = self._fresh_charger_config(sn, now)
+            if any(key in fresh for key in requested):
+                visible = {
+                    key: fresh[key]
                     for key in requested
-                    if cached_values[key] is not _MISSING_CHARGER_CONFIG_VALUE
+                    if key in fresh and fresh[key] is not _MISSING_CHARGER_CONFIG_VALUE
                 }
+                if (
+                    DEFAULT_CHARGE_LEVEL_SETTING in requested
+                    and DEFAULT_CHARGE_LEVEL_SETTING not in fresh
+                ):
+                    visible[_DEFAULT_LEVEL_UNOBSERVED] = True
+                results[sn] = visible
         return results
 
     def apply_power_observation(
@@ -3533,17 +3546,11 @@ class EvseRuntime:
         if now is None:
             now = time.monotonic()
         requested = tuple(keys)
-        cached_results = self.resolve_cached_charger_config(
-            serials,
-            keys=requested,
-            now=now,
-        )
         candidates: list[str] = []
         for sn in self._unique_serials(serials):
-            if sn in cached_results and not self._charger_config_pending(sn):
+            if not self._charger_config_due(sn, requested, now):
                 continue
-            backoff_until = self.state._charger_config_backoff_until.get(sn)
-            if backoff_until is not None and backoff_until > now:
+            if self._charger_config_backoff_active(sn, now):
                 continue
             candidates.append(sn)
         return candidates
