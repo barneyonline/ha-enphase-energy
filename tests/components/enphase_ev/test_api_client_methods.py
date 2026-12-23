@@ -2190,6 +2190,21 @@ async def test_json_handles_text_failure() -> None:
 
 
 @pytest.mark.asyncio
+async def test_malformed_json_preserves_retry_after_without_exposing_headers():
+    from custom_components.enphase_ev.cloud_retry import retry_after_delay
+
+    response = _FakeResponse(
+        status=200, json_body=ValueError("decode failed"), text_body="{"
+    )
+    response.headers = {"Content-Type": "application/json", "Retry-After": "900"}
+    client = _make_client(_FakeSession([response]))
+    with pytest.raises(api.InvalidPayloadError) as raised:
+        await client.get_schedules("SN123")
+    assert retry_after_delay(raised.value) == 900
+    assert "retry_after" not in raised.value.signature_dict()
+
+
+@pytest.mark.asyncio
 async def test_json_raises_invalid_payload_with_sanitized_summary() -> None:
     response = _FakeResponse(
         status=200,
@@ -3339,6 +3354,27 @@ async def test_status_reraises_non_optional_invalid_payload() -> None:
         await client.status()
 
     assert raised.value is err
+
+
+async def _read_evse_endpoint(client, endpoint):
+    if endpoint == "status":
+        return await client.status()
+    return await client.get_schedules("SN123")
+
+
+@pytest.mark.parametrize("endpoint", ["status", "schedules"])
+async def test_evse_invalid_shape_preserves_provider_deadline(endpoint):
+    from custom_components.enphase_ev.cloud_retry import retry_after_delay
+
+    response = _FakeResponse(
+        status=200, json_body=[] if endpoint == "status" else {"data": {}}
+    )
+    response.headers = {"Retry-After": "900"}
+    client = _make_client(_FakeSession([response]))
+    with pytest.raises(api.InvalidPayloadError) as raised:
+        await _read_evse_endpoint(client, endpoint)
+    assert raised.value.failure_kind == "shape"
+    assert retry_after_delay(raised.value) == 900
 
 
 @pytest.mark.asyncio
@@ -10782,3 +10818,35 @@ async def test_scheduler_error_without_structured_code_retains_http_status():
         )
     assert caught.value.status == 403
     assert not hasattr(caught.value, "enphase_scheduler_error")
+
+
+@pytest.mark.parametrize("status", [204, 205, 401])
+async def test_schedule_read_preserves_delay_before_json_or_reauth(status):
+    from custom_components.enphase_ev.api_client.errors import HttpUnauthorized
+    from custom_components.enphase_ev.cloud_retry import retry_after_delay
+
+    response = _FakeResponse(status=status, json_body=None)
+    response.headers = {"Retry-After": "2400"}
+    client = _make_client(_FakeSession([response]))
+    reauth = AsyncMock(return_value=True)
+    client.set_reauth_callback(reauth)
+    with pytest.raises(
+        HttpUnauthorized if status == 401 else api.InvalidPayloadError
+    ) as raised:
+        await client.get_schedules("SN123")
+    assert retry_after_delay(raised.value) == 2400
+    reauth.assert_not_awaited()
+
+
+@pytest.mark.parametrize("endpoint", ["status", "schedules"])
+@pytest.mark.parametrize("error_type", [TimeoutError, aiohttp.ClientPayloadError])
+async def test_evse_response_body_failure_retains_provider_delay(endpoint, error_type):
+    from custom_components.enphase_ev.cloud_retry import retry_after_delay
+
+    response = _FakeResponse(status=200, json_body=error_type())
+    response.headers = {"Retry-After": "3600"}
+    client = _make_client(_FakeSession([response]))
+    with pytest.raises(error_type) as raised:
+        await _read_evse_endpoint(client, endpoint)
+    assert retry_after_delay(raised.value) == 3600
+    assert not getattr(raised.value, "enphase_unreachable", False)

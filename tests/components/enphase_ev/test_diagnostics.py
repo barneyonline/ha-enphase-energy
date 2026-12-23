@@ -1317,6 +1317,9 @@ async def test_config_diagnostics_redacts_profile_and_scheduler_identifiers(
         "enabled": True,
         "last_status": "success",
         "cached_serials": [*serials, cached_only_serial, serials[0]],
+        "read_cooldowns": [
+            {"charger": "[schedule_charger_1]", "failures": 2, "retry_in_s": 520}
+        ],
         "details": {"slot_count": 4},
     }
     coord.schedule_sync = SimpleNamespace(diagnostics=lambda: sync_payload)
@@ -1375,6 +1378,9 @@ async def test_config_diagnostics_redacts_profile_and_scheduler_identifiers(
         "enabled": True,
         "last_status": "success",
         "cached_serials": ["**REDACTED**"] * 4,
+        "read_cooldowns": [
+            {"charger": "[schedule_charger_1]", "failures": 2, "retry_in_s": 520}
+        ],
         "details": {"slot_count": 4},
     }
     assert source == original

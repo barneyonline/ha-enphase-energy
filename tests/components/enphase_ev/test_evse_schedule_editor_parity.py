@@ -367,7 +367,7 @@ async def test_evse_schedule_save_selects_only_acknowledged_create(
                         dict(slot, id="server-id", enabled=False),
                     ]
                 }
-                await sync._sync_serial(sn)
+                await sync.async_refresh(serials=[sn])
             if edit_during_save:
                 editor.set_edit_limit(sn, 12)
             return {"data": {"id": "server-id"}}
@@ -510,7 +510,7 @@ async def test_evse_schedule_disabled_flag_and_draft_survive_refresh(
         other_slot, selected_slot = slots["slot-1"], slots["slot-2"]
         selected_slot["enabled"] = disabled
         coord.client.get_schedules.return_value = {"slots": [other_slot, selected_slot]}
-        await sync._sync_serial(sn)
+        await sync.async_refresh(serials=[sn])
         assert editor.is_creating(sn)
         assert editor.form_state(sn).limit == 12
         assert editor.get_schedule(sn, "slot-2").enabled is False
@@ -519,13 +519,13 @@ async def test_evse_schedule_disabled_flag_and_draft_survive_refresh(
         coord.client.get_schedules.return_value = {
             "slots": [dict(other_slot, chargingLevelAmp=8), selected_slot]
         }
-        await sync._sync_serial(sn)
+        await sync.async_refresh(serials=[sn])
         assert editor.form_state(sn).start_time == "10:15"
         assert "changed the schedule during editing" not in caplog.text
         coord.client.get_schedules.return_value = {
             "slots": [other_slot, dict(selected_slot, endTime="12:00")]
         }
-        await sync._sync_serial(sn)
+        await sync.async_refresh(serials=[sn])
         await EvseScheduleSaveButton(coord, config_entry, sn).async_press()
         _, slot_id, body = coord.client.patch_schedule.await_args.args
         assert slot_id == "slot-2"
@@ -1000,7 +1000,7 @@ async def test_cached_reload_empty_schedule_read_notifies_controls(
     assert not save.available
     coord.client.get_schedules = AsyncMock(return_value={"slots": []})
     try:
-        await coord.schedule_sync._sync_serial(RANDOM_SERIAL)
+        await coord.schedule_sync.async_refresh(serials=[RANDOM_SERIAL])
         notify.assert_called_once_with()
         assert save.available
     finally:
@@ -1034,13 +1034,13 @@ async def test_evse_create_cannot_select_an_unconfirmed_or_existing_slot(
         assert editor.is_creating(sn)
         assert list(sync._slot_cache[sn].values()) == old_slots
         coord.client.get_schedules.return_value = {"slots": old_slots}
-        await sync._sync_serial(sn)
+        await sync.async_refresh(serials=[sn])
         assert editor.is_creating(sn)
         assert editor.form_state(sn).limit == 10
         coord.client.patch_schedule.assert_not_awaited()
         if not response:
             coord.client.get_schedules.return_value = {"slots": [*old_slots, submitted]}
-            await sync._sync_serial(sn)
+            await sync.async_refresh(serials=[sn])
             assert editor.current_selection(sn) == submitted["id"]
 
 
@@ -1078,7 +1078,7 @@ async def test_evse_schedule_select_schedules_follow_scheduler_reads(
         notifications: list[bool] = []
         unsub = editor.async_add_listener(lambda: notifications.append(True))
         coord.client.get_schedules.return_value = {"slots": [day_slot, night_slot]}
-        await sync._sync_serial(sn)  # noqa: SLF001
+        await sync.async_refresh(serials=[sn])
         assert notifications
         assert schedule_select.extra_state_attributes == {
             "schedules": [
@@ -1108,7 +1108,7 @@ async def test_evse_schedule_select_schedules_follow_scheduler_reads(
         coord.client.get_schedules.return_value = {
             "slots": [day_slot, dict(night_slot, enabled=True)]
         }
-        await sync._sync_serial(sn)  # noqa: SLF001
+        await sync.async_refresh(serials=[sn])
         assert notifications
         schedules = schedule_select.extra_state_attributes["schedules"]
         assert [schedule["enabled"] for schedule in schedules] == [True, True]
@@ -1134,7 +1134,7 @@ async def test_evse_schedule_select_schedules_notify_when_first_read_is_empty(
         notifications: list[bool] = []
         unsub = editor.async_add_listener(lambda: notifications.append(True))
         coord.client.get_schedules.return_value = {"slots": []}
-        await sync._sync_serial(sn)  # noqa: SLF001
+        await sync.async_refresh(serials=[sn])
         assert notifications
         assert schedule_select.extra_state_attributes == {"schedules": []}
         unsub()
@@ -1155,7 +1155,7 @@ async def test_evse_schedule_select_schedules_omit_limit_the_slot_does_not_repor
     async with _synced_editor(hass, coord, config_entry, {}) as (sync, editor):
         schedule_select = EvseScheduleSelect(coord, config_entry, sn)
         coord.client.get_schedules.return_value = {"slots": [reported, unreported]}
-        await sync._sync_serial(sn)  # noqa: SLF001
+        await sync.async_refresh(serials=[sn])
         schedules = schedule_select.extra_state_attributes["schedules"]
         assert [schedule["limit"] for schedule in schedules] == [24, None]
         # The editor and its option labels keep the charger default for that slot.

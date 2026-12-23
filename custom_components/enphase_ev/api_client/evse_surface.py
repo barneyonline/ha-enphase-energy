@@ -36,6 +36,7 @@ from .errors import (
     AuthSettingsUnavailable,
     ChargerConfigUnavailable,
     InvalidPayloadError,
+    PayloadRetry,
     OptionalEndpointUnavailable,
     SchedulerUnavailable,
     Unauthorized,
@@ -69,8 +70,11 @@ class VerifiedChargeModeResult(dict[str, Any]):
 async def status(self: EnphaseEVClient) -> JsonDict:
     url = f"{BASE_URL}/service/evse_controller/{self._site}/ev_chargers/status"
     endpoint = f"/service/evse_controller/{self._site}/ev_chargers/status"
+    retry = PayloadRetry()
     try:
-        data = await self._json("GET", url, headers=self._today_headers)
+        data = await self._json(
+            "GET", url, headers=self._today_headers, payload_retry=retry
+        )
     except InvalidPayloadError as err:
         if _is_optional_non_json_payload(err) or _is_optional_html_payload(err):
             raise OptionalEndpointUnavailable(err.summary) from err
@@ -81,6 +85,7 @@ async def status(self: EnphaseEVClient) -> JsonDict:
             summary="EVSE status payload must be an object",
             failure_kind="shape",
             payload=data,
+            retry_after=retry.retry_after,
         )
 
     # If response is { data: { chargers: [...] } }, map to evChargerData.
@@ -940,8 +945,17 @@ async def get_schedules(self: EnphaseEVClient, sn: str) -> JsonDict:
         f"SCHEDULED_CHARGING/{self._site}/{sn}/schedules"
     )
     headers = partial(self._control_request_headers, self._today_json_headers)
+    retry = PayloadRetry()
     try:
-        payload = await self._json("GET", url, headers=headers)
+        payload = await self._json(
+            "GET",
+            url,
+            headers=headers,
+            # ScheduleSync owns the per-charger warning through recovery.
+            log_invalid_payload=False,
+            payload_retry=retry,
+            retry_after_from_headers=True,
+        )
     except aiohttp.ClientResponseError as err:
         if is_scheduler_unavailable_error(err.message, err.status, url):
             raise SchedulerUnavailable(str(err)) from err
@@ -954,6 +968,8 @@ async def get_schedules(self: EnphaseEVClient, sn: str) -> JsonDict:
             summary="Scheduler response must include a valid slots list",
             failure_kind="shape",
             payload=payload,
+            log_warning=False,
+            retry_after=retry.retry_after,
         )
     return {
         "meta": payload.get("meta"),

@@ -40,6 +40,7 @@ if TYPE_CHECKING:
     from weakref import ReferenceType
 
     from .coordinator import EnphaseCoordinator
+    from .schedule_sync import ScheduleReadCooldown
 
 _IDENTITY_FIELDS = (
     CONF_SITE_ID,
@@ -124,6 +125,7 @@ class ReloadCooldowns:
     cloud_until: float | None = None
     endpoints: tuple[tuple[str, ReadCooldown], ...] = ()
     scheduler: ReadCooldown | None = None
+    schedule_reads: tuple[tuple[str, ScheduleReadCooldown], ...] = ()
     auth_settings: ReadCooldown | None = None
     summary: ReadCooldown | None = None
     charger_status: ReadCooldown | None = None

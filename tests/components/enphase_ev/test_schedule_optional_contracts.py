@@ -95,7 +95,7 @@ async def test_schedule_toggle_tolerates_cache_replaced_while_request_pending(
 
 async def test_recent_schedule_sync_does_not_refresh(hass):
     sync = ScheduleSync(hass, SimpleNamespace())
-    sync._last_sync = datetime.now(timezone.utc)
+    sync._last_refresh_check = datetime.now(timezone.utc)
     sync.async_refresh = AsyncMock()
     await sync._refresh_if_stale()
     sync.async_refresh.assert_not_awaited()
