@@ -8,6 +8,7 @@ All notable changes to this project will be documented in this file.
 
 - Keep charger status and cloud read retries staggered during prolonged Enphase outages. Longer retry delays requested by Enphase still take precedence. (#1119)
 - Log a warning when EV charger status becomes unavailable after a server error, including the HTTP status and next retry time. Log recovery at info level with the outage duration and failed request count when available. (#1118)
+- Retry the main cloud refresh within five minutes during outages unless a longer slow polling interval or Enphase retry delay applies. Repeated individual schedule read failures slow polling and log one warning per affected charger until recovery. Shared scheduler outages still pause all chargers. (#1120)
 
 ## v5.8.8 - 2026-12-22
 

@@ -27,6 +27,7 @@ from .errors import (
     EnphaseLoginWallUnauthorized,
     EnlightenReadSuperseded,
     InvalidPayloadError,
+    PayloadRetry,
     HttpUnauthorized,
     UnclassifiedForbiddenResponse,
     _interpret_start_error,
@@ -64,6 +65,7 @@ from .common import (
 @dataclass(slots=True)
 class _JsonRequestPhase:
     awaiting_headers: bool = False
+    retry_after: str | None = None
 
 
 @asynccontextmanager
@@ -91,11 +93,22 @@ async def _json_request_deadline(seconds: float) -> AsyncIterator[_JsonRequestPh
     try:
         async with _request_deadline(seconds):
             yield phase
-    except (aiohttp.ClientConnectionError, TimeoutError) as err:
+    except (
+        aiohttp.ClientConnectionError,
+        aiohttp.ClientPayloadError,
+        TimeoutError,
+    ) as err:
+        if phase.retry_after:
+            setattr(err, "retry_after", phase.retry_after)
         # The same timeout can expire in the local queue, while awaiting
         # headers, or while reading the body or refreshing credentials.
         if phase.awaiting_headers and not isinstance(
-            err, (aiohttp.ClientSSLError, aiohttp.ServerFingerprintMismatch)
+            err,
+            (
+                aiohttp.ClientSSLError,
+                aiohttp.ServerFingerprintMismatch,
+                aiohttp.ClientPayloadError,
+            ),
         ):
             setattr(err, "enphase_unreachable", True)
         raise
@@ -153,6 +166,7 @@ def _invalid_payload_error(
     decode_error: str | None = None,
     payload: object = None,
     log_warning: bool = True,
+    retry_after: str | None = None,
 ) -> InvalidPayloadError:
     """Build and log a structured invalid payload error."""
 
@@ -171,6 +185,7 @@ def _invalid_payload_error(
         body_sha256=body_sha256,
         body_preview_redacted=body_preview,
     )
+    err.retry_after = retry_after
     if log_warning:
         self._log_invalid_payload(err)
     return err
@@ -205,6 +220,7 @@ async def _json(
     mark_payload_success: bool = True,
     log_invalid_payload: bool = True,
     retry_after_from_headers: bool = False,
+    payload_retry: PayloadRetry | None = None,
     **kwargs: Any,
 ) -> Any:
     """Perform an HTTP request returning JSON with sane header handling.
@@ -311,6 +327,12 @@ async def _json(
                     ) as r:
                         phase.awaiting_headers = False
                         check_enlighten_read_current()
+                        try:
+                            retry_after = r.headers.get("Retry-After")
+                        except (
+                            Exception
+                        ):  # noqa: BLE001 - tolerate unavailable response headers
+                            retry_after = None
                         if r.status == 401 or (
                             check_forbidden_login and await is_forbidden_login_page(r)
                         ):
@@ -319,7 +341,6 @@ async def _json(
                             hems_api_endpoint = self._is_hems_api_endpoint(
                                 endpoint or None
                             )
-                            retry_after = r.headers.get("Retry-After")
                             reauth_allowed = (
                                 allow_reauth
                                 and not hems_api_endpoint
@@ -384,6 +405,8 @@ async def _json(
                                     attempt += 1
                                     continue
                             raise HttpUnauthorized(retry_after=retry_after)
+                        if payload_retry is not None:
+                            phase.retry_after = payload_retry.retry_after = retry_after
                         if r.status in (204, 205):
                             if mark_payload_success:
                                 self._mark_payload_healthy(endpoint or None)
@@ -396,8 +419,7 @@ async def _json(
                                         ("/start_charging", "/stop_charging")
                                     )
                                 )
-                                or retry_after_seconds(r.headers.get("Retry-After"))
-                                is not None
+                                or retry_after_seconds(retry_after) is not None
                             ):
                                 raise make_response_error(r, None)
                             if (
@@ -538,7 +560,6 @@ async def _json(
                             payload = await _timed_response_json(r)
                         except (aiohttp.ContentTypeError, ValueError) as err:
                             status = int(getattr(r, "status", 0) or 0)
-                            content_type = ""
                             try:
                                 content_type = str(
                                     r.headers.get("Content-Type", "")
@@ -558,7 +579,6 @@ async def _json(
                                 expected_html=strict_login_html,
                             ):
                                 self._last_unauthorized_request = safe_request_label
-                                retry_after = r.headers.get("Retry-After")
                                 if (
                                     allow_reauth
                                     and not self._is_hems_api_endpoint(endpoint or None)
@@ -611,6 +631,7 @@ async def _json(
                                 decode_error=err.__class__.__name__,
                                 payload=None if sensitive_response else body_text,
                                 log_warning=log_invalid_payload,
+                                retry_after=phase.retry_after,
                             ) from err
                         check_enlighten_read_current()
                         if allow_empty_success and payload is None:

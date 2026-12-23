@@ -297,8 +297,17 @@ class PayloadFailureSignature:
         return f"{label} ({', '.join(detail_parts)})"
 
 
+@dataclass(slots=True)
+class PayloadRetry:
+    """Carry a response's retry hint through endpoint-specific validation."""
+
+    retry_after: str | None = None
+
+
 class InvalidPayloadError(aiohttp.ClientError):  # type: ignore[misc, unused-ignore]
     """Raised when an endpoint returns malformed or non-JSON payload data."""
+
+    retry_after: str | None = None
 
     def __init__(
         self,

@@ -799,15 +799,13 @@ async def test_saved_schedule_uses_get_feedback_and_ignores_malformed_reads(
     coord.client.get_schedules = AsyncMock(
         return_value={"slots": [dict(slot, enabled=True)]}
     )
-    response, err = await sync._async_fetch_serial_sync("EV1")
-    assert err is None
-    sync._apply_sync_serial_result("EV1", response, None)
+    await sync.async_refresh(serials=["EV1"])
     assert update.status == "pending"
     coord.control_updates.finish(("evse_schedule_enabled", "EV1"), update)
     assert update.status == "confirmed"
     assert sync.get_slot("EV1", "1")["enabled"] is True
     coord.client.get_schedules.return_value = {"slots": [None]}
-    sync._apply_sync_serial_result("EV1", *await sync._async_fetch_serial_sync("EV1"))
+    await sync.async_refresh(serials=["EV1"])
     assert (
         coord.control_updates.values[("evse_schedule_enabled", "EV1")]["slots"]["1"][
             "enabled"
@@ -1341,12 +1339,12 @@ async def test_new_schedule_confirmation_requires_its_created_id(
     coord.client.get_schedules = AsyncMock(
         return_value={"slots": [dict(slot, id="old")]}
     )
-    await sync._sync_serial("EV1")
+    await sync.async_refresh(serials=["EV1"])
     assert update.status == "pending"
     coord.client.get_schedules.return_value = {
         "slots": [dict(slot, id="old"), dict(slot, id="new")]
     }
-    await sync._sync_serial("EV1")
+    await sync.async_refresh(serials=["EV1"])
     assert update.status == "confirmed"
 
 
@@ -2595,7 +2593,7 @@ async def test_schedule_confirmation_accepts_equivalent_wire_values(
         chargingLevelAmp="24",
     )
     coord.client.get_schedules = AsyncMock(return_value={"slots": [feedback]})
-    await sync._sync_serial("EV1")
+    await sync.async_refresh(serials=["EV1"])
     assert update.status == "confirmed"
 
 
@@ -2625,14 +2623,14 @@ async def _assert_schedule_confirmation(
     coord.client.get_schedules = AsyncMock(
         return_value={"slots": [{**feedback, **conflict}]}
     )
-    await sync._sync_serial("EV1")
+    await sync.async_refresh(serials=["EV1"])
     assert sensor.native_value == "pending"
     with pytest.raises(ServiceValidationError) as caught:
         await sync.async_upsert_slot("EV1", feedback)
     assert caught.value.translation_key == "control_change_pending"
 
     coord.client.get_schedules.return_value = {"slots": [feedback]}
-    await sync._sync_serial("EV1")
+    await sync.async_refresh(serials=["EV1"])
     assert sensor.native_value == "idle"
     details = sensor.extra_state_attributes["updates"][control]
     assert details["status"] == "confirmed"

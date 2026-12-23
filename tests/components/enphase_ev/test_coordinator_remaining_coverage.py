@@ -700,8 +700,11 @@ async def test_async_update_data_invalid_payload_uses_payload_source(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("retry_after", "delay"), [(None, None), ("1", 600), ("900", 900)]
+)
 async def test_async_update_data_invalid_payload_reuses_cached_status_within_stale_window(
-    coordinator_factory, mock_issue_registry
+    coordinator_factory, mock_issue_registry, retry_after, delay, monkeypatch
 ) -> None:
     from custom_components.enphase_ev.const import ISSUE_CLOUD_ERRORS
 
@@ -737,6 +740,8 @@ async def test_async_update_data_invalid_payload_reuses_cached_status_within_sta
         body_sha256="deadbeef",
         body_preview_redacted='{"bad":true}',
     )
+    monkeypatch.setattr(coord, "_slow_interval_floor", lambda: 600)
+    err.retry_after = retry_after
     coord.client.status = AsyncMock(side_effect=err)
     coord._schedule_backoff_timer = MagicMock()
 
@@ -749,7 +754,11 @@ async def test_async_update_data_invalid_payload_reuses_cached_status_within_sta
     assert coord.last_failure_source == "payload"
     assert coord.last_failure_endpoint == err.endpoint
     assert coord._payload_errors == 0
-    assert coord._backoff_until is None
+    if retry_after:
+        coord._schedule_backoff_timer.assert_called_once_with(delay)
+        assert coord.cloud_retry_delay == pytest.approx(delay, abs=2)
+    else:
+        assert coord._backoff_until is None
     assert coord._payload_health["status"]["using_stale"] is True  # noqa: SLF001
     assert (
         coord._payload_health["status"]["last_payload_signature"]["endpoint"]

@@ -10,7 +10,8 @@ from datetime import datetime, time as dt_time, timedelta
 import inspect
 import json
 import logging
-from typing import TYPE_CHECKING, Any, Callable, Protocol, TypeVar, cast
+import time
+from typing import TYPE_CHECKING, Any, Callable, Literal, Protocol, TypeVar, cast
 
 from homeassistant.components import websocket_api
 from homeassistant.components.schedule.const import (
@@ -31,6 +32,8 @@ from homeassistant.util import dt as dt_util
 
 from .api import EnphaseLoginWallUnauthorized, InvalidPayloadError, SchedulerUnavailable
 from .api_client.common import evse_write_dispatch_scope
+from .cloud_retry import retry_after_delay
+from .endpoint_policies import EVSE_SCHEDULE_READ_POLICY
 from .control_updates import (
     current_control_value,
     require_evse_control_status,
@@ -70,10 +73,34 @@ class ScheduleStorageCollection(Protocol):
 
 SYNC_INTERVAL = timedelta(minutes=5)
 SYNC_REFRESH_CONCURRENCY = 3
+type RefreshReason = Literal[
+    "startup",
+    "interval",
+    "coordinator",
+    "manual",
+    "patch",
+    "replace_prepare",
+    "service",
+    "editor_refresh",
+]
 # Scheduler writes often return before reads reflect the new slot state.
 PATCH_REFRESH_DELAY_S = 1.0
 SCHEDULE_SYNC_STOP_TIMEOUT_S = 10.0
 SYNC_CAPTURE_ERRORS = (RuntimeError, TypeError, ValueError, AttributeError)
+
+
+@dataclass(frozen=True, slots=True)
+class ScheduleReadCooldown:
+    """Allow explicit reads to bypass local delays only."""
+
+    until: float
+    failures: int
+    provider_until: float
+    warned: bool
+
+    def allows_read(self, now: float, *, automatic: bool) -> bool:
+        """Always honor the provider deadline, including for verification."""
+        return now >= (self.until if automatic else self.provider_until)
 
 
 @dataclass(frozen=True, slots=True)
@@ -82,6 +109,9 @@ class _ScheduleRead:
     timestamp: str | None
     config: dict[str, Any] | None
     tokens: dict[tuple[str, str | None], object]
+
+
+type _ReadResult = tuple[str, _ScheduleRead | Exception]
 
 
 class ScheduleSync:
@@ -97,6 +127,7 @@ class ScheduleSync:
         self._coordinator = coordinator
         self._config_entry = config_entry
         self._slot_cache: dict[str, dict[str, dict[str, Any]]] = {}
+        self._read_cooldowns: dict[str, ScheduleReadCooldown] = {}
         self._read_serials: set[str] = set()
         self._schedule_confirmed_until: dict[str, datetime] = {}
         self._cancel_schedule_authority_expiry: Callable[[], None] | None = None
@@ -113,7 +144,8 @@ class ScheduleSync:
         self._listeners: list[Callable[[], None]] = []
         self._disabled_cleanup_done = False
         self._storage_sanitize_done = False
-        self._last_sync: datetime | None = None
+        self._last_refresh_check: datetime | None = None
+        self._last_read_attempt: datetime | None = None
         self._last_error: str | None = None
         self._last_status: str | None = None
         self._pending_patch_refresh: set[str] = set()
@@ -201,12 +233,37 @@ class ScheduleSync:
         """Reject work resumed after stop, including an intervening restart."""
         return not self._stopping and generation == self._lifecycle_generation
 
+    def capture_read_cooldowns(self) -> tuple[tuple[str, ScheduleReadCooldown], ...]:
+        """Keep active retry limits across an entry reload."""
+        now = time.monotonic()
+        return tuple(
+            (sn, state)
+            for sn, state in self._read_cooldowns.items()
+            if state.until > now
+        )
+
+    def restore_read_cooldowns(
+        self, states: tuple[tuple[str, ScheduleReadCooldown], ...]
+    ) -> None:
+        """Restore deadlines without carrying over slots or edit authority."""
+        self._read_cooldowns.update(states)
+
     def diagnostics(self) -> dict[str, Any]:
         return {
             "enabled": self._sync_enabled(),
-            "last_sync": self._last_sync.isoformat() if self._last_sync else None,
+            "last_sync": (
+                self._last_read_attempt.isoformat() if self._last_read_attempt else None
+            ),
             "last_status": self._last_status,
             "last_error": self._last_error,
+            "read_cooldowns": [
+                {
+                    "charger": f"[schedule_charger_{index}]",
+                    "failures": cooldown.failures,
+                    "retry_in_s": max(0, round(cooldown.until - time.monotonic())),
+                }
+                for index, cooldown in enumerate(self._read_cooldowns.values(), start=1)
+            ],
             "cached_serials": sorted(self._slot_cache.keys()),
         }
 
@@ -266,8 +323,21 @@ class ScheduleSync:
             return True
         return bool(eligible)
 
+    def _defer_verification(self, sn: str, shared_until: float = 0.0) -> None:
+        """Keep a single verification timer until both provider limits expire."""
+        if sn in self._pending_patch_refresh_cancels:
+            return
+        cooldown = self._read_cooldowns.get(sn)
+        deadline = max(shared_until, cooldown.provider_until if cooldown else 0.0)
+        self._pending_patch_refresh.discard(sn)
+        self._schedule_post_patch_refresh(
+            sn, delay=max(PATCH_REFRESH_DELAY_S, deadline - time.monotonic())
+        )
+
     @callback
-    def _schedule_post_patch_refresh(self, sn: str) -> None:
+    def _schedule_post_patch_refresh(
+        self, sn: str, *, delay: float = PATCH_REFRESH_DELAY_S
+    ) -> None:
         if self._stopping:
             return
         generation = self._lifecycle_generation
@@ -299,12 +369,13 @@ class ScheduleSync:
             def _clear(completed: asyncio.Future[None]) -> None:
                 if self._pending_patch_refresh_tasks.get(sn) is completed:
                     self._pending_patch_refresh_tasks.pop(sn, None)
-                    self._pending_patch_refresh.discard(sn)
+                    if sn not in self._pending_patch_refresh_cancels:
+                        self._pending_patch_refresh.discard(sn)
 
             task.add_done_callback(_clear)
 
         self._pending_patch_refresh_cancels[sn] = async_call_later(
-            self.hass, PATCH_REFRESH_DELAY_S, _run
+            self.hass, delay, _run
         )
 
     def control_available(self, serial: str) -> bool:
@@ -355,7 +426,25 @@ class ScheduleSync:
         except SYNC_CAPTURE_ERRORS:
             return False
 
+    def _scheduler_read_blocked(
+        self, serials: Iterable[str], verification: bool
+    ) -> bool:
+        """Recheck shared admission after waiting for either lock or semaphore."""
+        if self._scheduler_backoff_active():
+            self._last_status = "scheduler_unavailable"
+            self._last_error = getattr(self._coordinator, "scheduler_last_error", None)
+            if verification:
+                for sn in serials:
+                    self._defer_verification(
+                        sn, self._coordinator.scheduler_backoff_until or 0.0
+                    )
+            return True
+        return False
+
     def _mark_scheduler_available(self) -> None:
+        # A request dispatched before a sibling failed cannot clear its guard.
+        if self._scheduler_backoff_active():
+            return
         mark_available = getattr(self._coordinator, "mark_scheduler_available", None)
         if callable(mark_available):
             mark_available()
@@ -685,12 +774,27 @@ class ScheduleSync:
         self._refresh_tasks.add(task)
         task.add_done_callback(self._refresh_tasks.discard)
 
+    def _coordinator_read_targets(self) -> list[str] | None:
+        """Return all chargers (None) when stale, otherwise only retries due now."""
+        if (
+            self._last_refresh_check is None
+            or dt_util.utcnow() - self._last_refresh_check >= SYNC_INTERVAL
+        ):
+            return None
+        if not self._read_cooldowns or self._scheduler_backoff_active():
+            return []
+        now = time.monotonic()
+        return [
+            sn
+            for sn in self._coordinator.iter_serials()
+            if (cooldown := self._read_cooldowns.get(sn)) is not None
+            and cooldown.allows_read(now, automatic=True)
+        ]
+
     @callback
     def _handle_coordinator_update(self) -> None:
-        if self._last_sync is not None:
-            age = dt_util.utcnow() - self._last_sync
-            if age < SYNC_INTERVAL:
-                return
+        if self._coordinator_read_targets() == []:
+            return
         self._schedule_refresh_task(
             self._refresh_if_stale(),
             f"{DOMAIN}_schedule_coordinator_refresh",
@@ -698,100 +802,112 @@ class ScheduleSync:
         )
 
     async def _refresh_if_stale(self) -> None:
-        if not self._last_sync:
-            await self.async_refresh(reason="coordinator")
-            return
-        age = dt_util.utcnow() - self._last_sync
-        if age >= SYNC_INTERVAL:
-            await self.async_refresh(reason="coordinator")
+        targets = self._coordinator_read_targets()
+        if targets != []:
+            await self.async_refresh(reason="coordinator", serials=targets)
 
     async def async_refresh(
-        self, *, reason: str = "manual", serials: Iterable[str] | None = None
+        self, *, reason: RefreshReason = "manual", serials: Iterable[str] | None = None
     ) -> None:
-        with request_metrics_scope("schedule_sync"):
-            await self._async_refresh_impl(reason=reason, serials=serials)
+        await self._async_refresh_impl(reason=reason, serials=serials)
 
     async def _async_refresh_impl(
-        self, *, reason: str, serials: Iterable[str] | None
-    ) -> None:
+        self, *, reason: RefreshReason, serials: Iterable[str] | None
+    ) -> bool:
+        """Return whether every requested read was published successfully."""
         if self._stopping:
-            return
+            return False
         generation = self._lifecycle_generation
         if not self._sync_enabled():
             self._last_status = "disabled"
             await self._disable_support()
-            return
-        if self._scheduler_backoff_active():
-            self._last_status = "scheduler_unavailable"
-            self._last_error = getattr(self._coordinator, "scheduler_last_error", None)
-            return
-        if not self._has_scheduler_bearer():
-            self._last_status = "missing_bearer"
-            return
-        if self._lock.locked() and reason not in {"patch", "replace_prepare"}:
+            return False
+        verification = reason == "patch"
+        write_related_read = verification or reason == "replace_prepare"
+        automatic = not write_related_read and reason not in {
+            "manual",
+            "editor_refresh",
+            "service",
+        }
+        if self._lock.locked() and not write_related_read:
             # Coordinator updates can arrive while an interval refresh is still
             # running; the next scheduled tick will catch up.
-            return
+            return False
         async with self._lock:
             if not self._lifecycle_active(generation):
-                return
+                return False
             serial_list = (
                 list(serials)
                 if serials is not None
                 else self._coordinator.iter_serials()
             )
             unique_serials = [sn for sn in dict.fromkeys(serial_list) if sn]
+            if self._scheduler_read_blocked(unique_serials, verification):
+                return False
+            if not self._has_scheduler_bearer():
+                self._last_status = "missing_bearer"
+                return False
+            now = time.monotonic()
+            due = []
+            for sn in unique_serials:
+                cooldown = self._read_cooldowns.get(sn)
+                if cooldown is None or cooldown.allows_read(now, automatic=automatic):
+                    due.append(sn)
+                elif verification:
+                    self._defer_verification(sn)
             success = True
-            if unique_serials:
+            results: list[_ReadResult] = []
+            if due:
                 semaphore = asyncio.Semaphore(SYNC_REFRESH_CONCURRENCY)
 
                 async def _fetch_one(
                     sn: str,
-                ) -> tuple[str, _ScheduleRead | None, Exception | None]:
+                ) -> _ReadResult | None:
                     async with semaphore:
+                        if self._scheduler_read_blocked((sn,), verification):
+                            return None
                         read_revisions[sn] = self._mutation_revisions.get(sn, 0)
-                        return (sn, *await self._async_fetch_serial_sync(sn))
+                        outcome = await self._async_fetch_serial_sync(sn)
+                        # A sibling may still be waiting when a reload begins.
+                        # Record completed reads before the batch can be cancelled.
+                        if self._lifecycle_active(generation):
+                            self._record_read_outcome(sn, outcome)
+                        return sn, outcome
 
                 read_revisions: dict[str, int] = {}
                 tasks = []
-                async with asyncio.TaskGroup() as group:
-                    for sn in unique_serials:
-                        tasks.append(
-                            group.create_task(
-                                _fetch_one(sn),
-                                name=f"{DOMAIN}_schedule_fetch_{redact_identifier(sn)}",
+                with request_metrics_scope("schedule_sync"):
+                    async with asyncio.TaskGroup() as group:
+                        for sn in due:
+                            tasks.append(
+                                group.create_task(
+                                    _fetch_one(sn),
+                                    name=f"{DOMAIN}_schedule_fetch_{redact_identifier(sn)}",
+                                )
                             )
-                        )
                 if not self._lifecycle_active(generation):
-                    return
-                results = [
-                    result
-                    for task in tasks
-                    if read_revisions[(result := task.result())[0]]
-                    == self._mutation_revisions.get(result[0], 0)
-                ]
-                auth_result = next(
-                    (
-                        result
-                        for result in results
-                        if isinstance(result[2], EnphaseLoginWallUnauthorized)
-                    ),
-                    None,
-                )
-                success = auth_result is None and all(
-                    result[2] is None for result in results
-                )
-                if auth_result is not None:
-                    self._apply_sync_serial_result(*auth_result)
-                    self._revoke_schedule_authority(
-                        sn for sn, _, err in results if err is not None
-                    )
-                else:
-                    for sn, response, err in results:
-                        self._apply_sync_serial_result(sn, response, err)
-            self._last_sync = dt_util.utcnow()
-            if success:
+                    return False
+                for task in tasks:
+                    result = task.result()
+                    if result is None:
+                        continue
+                    sn, outcome = result
+                    current = read_revisions[sn] == self._mutation_revisions.get(sn, 0)
+                    if verification and not current:
+                        self._defer_verification(sn)
+                    if isinstance(outcome, Exception) or current:
+                        results.append(result)
+                if read_revisions:
+                    self._last_read_attempt = dt_util.utcnow()
+                success = self._apply_read_batch(results) and len(
+                    read_revisions
+                ) == len(due)
+            self._last_refresh_check = dt_util.utcnow()
+            if success and any(sn in self._read_cooldowns for sn in unique_serials):
+                self._last_status = "read_cooldown"
+            elif success:
                 self._last_status = f"ok:{reason}"
+            return success and len(results) == len(unique_serials)
 
     async def _patch_slot(
         self, sn: str, slot_id: str, slot_patch: dict[str, Any]
@@ -962,39 +1078,67 @@ class ScheduleSync:
         self._notify_listeners()
         return True
 
-    async def _sync_serial(self, sn: str) -> None:
-        generation = self._lifecycle_generation
-        revision = self._mutation_revisions.get(sn, 0)
-        response, err = await self._async_fetch_serial_sync(sn)
-        if self._lifecycle_active(
-            generation
-        ) and revision == self._mutation_revisions.get(sn, 0):
-            self._apply_sync_serial_result(sn, response, err)
+    def _record_read_outcome(self, sn: str, outcome: _ScheduleRead | Exception) -> None:
+        """Track schedule transport health independently of cache publication."""
+        if isinstance(outcome, _ScheduleRead):
+            self._read_cooldowns.pop(sn, None)
+            return
+        error = outcome
+        if (
+            isinstance(error, SchedulerUnavailable)
+            and not self._scheduler_backoff_active()
+        ):
+            # Start the shared guard immediately so a reload can transfer it
+            # even while a sibling read is still pending.
+            self._note_scheduler_unavailable(error)
+        provider_delay = retry_after_delay(error) or 0.0
+        login_wall = isinstance(error, EnphaseLoginWallUnauthorized)
+        if login_wall and not provider_delay:
+            return
+        previous = self._read_cooldowns.get(sn)
+        failures = previous.failures + 1 if previous else 1
+        now = time.monotonic()
+        provider_until = now + provider_delay
+        delay = EVSE_SCHEDULE_READ_POLICY.failure_delay(failures)
+        warned = previous is not None and previous.warned
+        individual = not login_wall and not isinstance(error, SchedulerUnavailable)
+        self._read_cooldowns[sn] = ScheduleReadCooldown(
+            until=max(now + delay, provider_until),
+            failures=failures,
+            provider_until=provider_until,
+            warned=warned or individual,
+        )
+        if individual and not warned:
+            _LOGGER.warning(
+                "Failed to fetch schedules for %s: %s",
+                redact_identifier(sn),
+                self._read_error_text(sn, error),
+            )
 
-    async def _async_fetch_serial_sync(
-        self, sn: str
-    ) -> tuple[_ScheduleRead | None, Exception | None]:
+    def _read_error_text(self, sn: str, error: Exception) -> str:
+        return redact_text(
+            error,
+            site_ids=(getattr(self._coordinator, "site_id", None),),
+            identifiers=(sn,),
+        )
+
+    async def _async_fetch_serial_sync(self, sn: str) -> _ScheduleRead | Exception:
         runtime = getattr(self._coordinator, "control_updates", None)
         tokens = runtime.read_tokens() if runtime else {}
         try:
             response = await self._coordinator.client.get_schedules(sn)
         except Exception as err:  # noqa: BLE001
-            return None, err
+            return err
         if (
             not isinstance(response, dict)
             or (slots := accepted_slot_map(response.get("slots"))) is None
         ):
-            return None, InvalidPayloadError(
-                "Scheduler response contained invalid slots"
-            )
+            return InvalidPayloadError("Scheduler response contained invalid slots")
         meta = response.get("meta")
         timestamp = meta.get("serverTimeStamp") if isinstance(meta, dict) else None
         config = response.get("config")
-        return (
-            _ScheduleRead(
-                slots, timestamp, config if isinstance(config, dict) else None, tokens
-            ),
-            None,
+        return _ScheduleRead(
+            slots, timestamp, config if isinstance(config, dict) else None, tokens
         )
 
     def _revoke_schedule_authority(self, serials: Iterable[str]) -> None:
@@ -1005,36 +1149,37 @@ class ScheduleSync:
             self._schedule_authority_expiry()
             self._notify_listeners()
 
-    def _apply_sync_serial_result(
-        self,
-        sn: str,
-        response: _ScheduleRead | None,
-        err: Exception | None,
-    ) -> None:
-        if err is not None:
-            if isinstance(err, EnphaseLoginWallUnauthorized):
-                self._note_login_wall_unauthorized(err)
-            else:
-                self._last_error = redact_text(
-                    err,
-                    site_ids=(getattr(self._coordinator, "site_id", None),),
-                    identifiers=(sn,),
-                )
-                if isinstance(err, SchedulerUnavailable):
-                    self._last_status = "scheduler_unavailable"
-                    self._note_scheduler_unavailable(err)
-                else:
-                    _LOGGER.warning(
-                        "Failed to fetch schedules for %s: %s",
-                        redact_identifier(sn),
-                        self._last_error,
-                    )
-            self._revoke_schedule_authority((sn,))
-            return
-        assert response is not None
-        self._mark_scheduler_available()
-        self._last_error = None
+    def _apply_read_batch(self, results: list[_ReadResult]) -> bool:
+        """Resolve shared scheduler health once, regardless of charger order."""
+        errors = [(sn, err) for sn, err in results if isinstance(err, Exception)]
+        reads = [(sn, read) for sn, read in results if isinstance(read, _ScheduleRead)]
+        self._revoke_schedule_authority(sn for sn, _ in errors)
+        outage = next(
+            ((sn, err) for sn, err in errors if isinstance(err, SchedulerUnavailable)),
+            None,
+        )
+        if outage:
+            sn, outage_error = outage
+            self._last_error = self._read_error_text(sn, outage_error)
+            self._last_status = "scheduler_unavailable"
+        # Authentication takes display precedence without losing a sibling's
+        # shared outage deadline.
+        for _, error in errors:
+            if isinstance(error, EnphaseLoginWallUnauthorized):
+                self._note_login_wall_unauthorized(error)
+                return False
+        if not outage:
+            if reads:
+                self._mark_scheduler_available()
+                self._last_error = None
+            if errors:
+                self._last_status = "read_cooldown"
+                self._last_error = self._read_error_text(*errors[0])
+        for sn, response in reads:
+            self._publish_schedule_read(sn, response)
+        return not errors
 
+    def _publish_schedule_read(self, sn: str, response: _ScheduleRead) -> None:
         if response.timestamp:
             self._meta_cache[sn] = response.timestamp
         else:
@@ -1087,12 +1232,18 @@ class ScheduleSync:
         if not server_timestamp:
             # Collection writes need the server timestamp as optimistic
             # concurrency metadata.
-            await self.async_refresh(reason="replace_prepare", serials=[sn])
+            prepared = await self._async_refresh_impl(
+                reason="replace_prepare", serials=[sn]
+            )
             server_timestamp = self._meta_cache.get(sn)
             if not self._lifecycle_active(generation):
                 return False
             require_evse_control_status(self._coordinator, sn)
-            if self._scheduler_backoff_active() or not self.control_available(sn):
+            if (
+                not prepared
+                or self._scheduler_backoff_active()
+                or not self.control_available(sn)
+            ):
                 return False
         payload_slots: list[dict[str, Any]] = []
         for slot in slots:
