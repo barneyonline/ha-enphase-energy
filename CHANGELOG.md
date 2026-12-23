@@ -7,6 +7,7 @@ All notable changes to this project will be documented in this file.
 ### 🐛 Bug fixes
 
 - Keep charger status and cloud read retries staggered during prolonged Enphase outages. Longer retry delays requested by Enphase still take precedence. (#1119)
+- Log a warning when EV charger status becomes unavailable after a server error, including the HTTP status and next retry time. Log recovery at info level with the outage duration and failed request count when available. (#1118)
 
 ## v5.8.8 - 2026-12-22
 
