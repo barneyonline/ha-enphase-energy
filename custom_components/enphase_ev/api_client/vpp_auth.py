@@ -1,4 +1,4 @@
-"""VPP-only credential selection without login or cookie transmission."""
+"""VPP selection and shared credential checks for Enphase read requests."""
 
 from __future__ import annotations
 
@@ -68,7 +68,9 @@ def _expiry_state(token: str | None, now: float) -> str:
     return "unknown"
 
 
-def credential_diagnostics(snapshot: object) -> dict[str, object]:
+def credential_diagnostics(
+    snapshot: object, *, stored_only: bool = False
+) -> dict[str, object]:
     """Export only bounded categories from the last request-time selection."""
 
     data = snapshot if isinstance(snapshot, dict) else {}
@@ -77,7 +79,12 @@ def credential_diagnostics(snapshot: object) -> dict[str, object]:
     candidates = data.get("candidates")
     candidates = candidates if isinstance(candidates, dict) else {}
     safe_candidates = {}
-    for category in ("stored_manager", "stored_access", "live_manager"):
+    categories = (
+        ("stored_manager", "stored_access")
+        if stored_only
+        else ("stored_manager", "stored_access", "live_manager")
+    )
+    for category in categories:
         candidate = candidates.get(category)
         candidate = candidate if isinstance(candidate, dict) else {}
         expiry = candidate.get("expiry")
@@ -89,21 +96,21 @@ def credential_diagnostics(snapshot: object) -> dict[str, object]:
             ),
             "eligible": candidate.get("eligible") is True,
         }
-    return {
-        "source": (
-            source
-            if source in ("live_manager", "stored_manager", "stored_access", "none")
-            else "not_attempted"
-        ),
+    result: dict[str, object] = {
+        "source": (source if source in (*categories, "none") else "not_attempted"),
         "account_match": (
             account_match
             if account_match in ("match", "mismatch", "unknown", "conflicting_context")
             else "not_evaluated"
         ),
-        "retained_candidate_excluded": data.get("retained_candidate_excluded") is True,
         "fallback_attempted": data.get("fallback_attempted") is True,
         "candidates": safe_candidates,
     }
+    if not stored_only:
+        result["retained_candidate_excluded"] = (
+            data.get("retained_candidate_excluded") is True
+        )
+    return result
 
 
 def live_manager_token(jar: AbstractCookieJar | None) -> str | None:

@@ -6,6 +6,7 @@ All notable changes to this project will be documented in this file.
 
 ### 🐛 Bug fixes
 
+- Heat pump inventory, operating status and energy reads can recover from an expired or rejected HEMS bearer using a valid stored access token for the same account. Event history no longer reports false authentication recovery. Diagnostics now show credential selection and expiry status without exposing tokens. (#1117)
 - Keep charger status and cloud read retries staggered during prolonged Enphase outages. Longer retry delays requested by Enphase still take precedence. (#1119)
 - Log a warning when EV charger status becomes unavailable after a server error, including the HTTP status and next retry time. Log recovery at info level with the outage duration and failed request count when available. (#1118)
 - Retry the main cloud refresh within five minutes during outages unless a longer slow polling interval or Enphase retry delay applies. Repeated individual schedule read failures slow polling and log one warning per affected charger until recovery. Shared scheduler outages still pause all chargers. (#1120)

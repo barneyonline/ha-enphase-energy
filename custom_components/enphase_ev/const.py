@@ -167,6 +167,7 @@ BASE_URL = "https://enlighten.enphaseenergy.com"
 ACTIVATION_REFERENCE_DATA_URL = (
     "https://api.enphaseenergy.com/api/v4/details/reference_data"
 )
+HEMS_API_BASE_URL = "https://hems-integration.enphaseenergy.com/api/v1/hems/"
 GS_BASE_URL = "https://gs.enphaseenergy.com"
 ENTREZ_URL = "https://entrez.enphaseenergy.com"
 SELF_TOKEN_URL = f"{BASE_URL}/users/self/token"

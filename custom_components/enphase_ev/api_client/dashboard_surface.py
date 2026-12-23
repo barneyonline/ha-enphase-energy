@@ -27,6 +27,7 @@ from ..api_models import (
 from ..cloud_retry import live_status_retry_delay, retry_after_delay
 from ..const import (
     BASE_URL,
+    HEMS_API_BASE_URL,
 )
 from ..log_redaction import (
     redact_site_id,
@@ -1007,6 +1008,19 @@ async def hems_consumption_lifetime(self: EnphaseEVClient) -> JsonDict | None:
     return self._normalize_lifetime_energy_payload(data)
 
 
+async def _hems_get(self: EnphaseEVClient, url: str) -> Any:
+    """Use entry-bound bearer fallback without allowing a password login."""
+    data = await self._json(
+        "GET",
+        url,
+        headers=self._hems_headers,
+        hems_token_fallback=True,
+        allow_reauth=False,
+    )
+    self._hems_site_supported = True
+    return data
+
+
 async def hems_heatpump_state(
     self: EnphaseEVClient, device_uid: str, *, timezone: str | None = None
 ) -> JsonDict | None:
@@ -1015,19 +1029,11 @@ async def hems_heatpump_state(
     device_uid = str(device_uid or "").strip()
     if not device_uid:
         return None
-    url = URL(
-        f"https://hems-integration.enphaseenergy.com/api/v1/hems/{self._site}/heatpump/{device_uid}/state"
-    )
+    url = URL(f"{HEMS_API_BASE_URL}{self._site}/heatpump/{device_uid}/state")
     if timezone:
         url = url.update_query({"timezone": str(timezone).strip()})
     try:
-        data = await self._json(
-            "GET",
-            str(url),
-            headers=self._hems_headers,
-            allow_reauth=False,
-        )
-        self._hems_site_supported = True
+        data = await _hems_get(self, str(url))
     except Unauthorized:
         _LOGGER.debug(
             "HEMS heat pump state endpoint unavailable for site %s (unauthorized)",
@@ -1075,9 +1081,7 @@ async def hems_energy_consumption(
     """Return HEMS daily device energy-consumption buckets when available."""
 
     url = str(
-        URL(
-            f"https://hems-integration.enphaseenergy.com/api/v1/hems/{self._site}/energy-consumption"
-        ).update_query(
+        URL(f"{HEMS_API_BASE_URL}{self._site}/energy-consumption").update_query(
             {
                 "from": start_at,
                 "to": end_at,
@@ -1087,13 +1091,7 @@ async def hems_energy_consumption(
         )
     )
     try:
-        data = await self._json(
-            "GET",
-            url,
-            headers=self._hems_headers,
-            allow_reauth=False,
-        )
-        self._hems_site_supported = True
+        data = await _hems_get(self, url)
     except Unauthorized:
         _LOGGER.debug(
             "HEMS energy consumption endpoint unavailable for site %s (unauthorized)",
@@ -1786,18 +1784,12 @@ async def hems_devices(
     """
 
     url = str(
-        URL(
-            f"https://hems-integration.enphaseenergy.com/api/v1/hems/{self._site}/hems-devices"
-        ).update_query({"refreshData": str(bool(refresh_data)).lower()})
+        URL(f"{HEMS_API_BASE_URL}{self._site}/hems-devices").update_query(
+            {"refreshData": str(bool(refresh_data)).lower()}
+        )
     )
     try:
-        data = await self._json(
-            "GET",
-            url,
-            headers=self._hems_headers,
-            allow_reauth=False,
-        )
-        self._hems_site_supported = True
+        data = await _hems_get(self, url)
     except Unauthorized:
         _LOGGER.debug(
             "HEMS devices endpoint unavailable for site %s (unauthorized)",

@@ -618,7 +618,8 @@ class HeatpumpRuntime:
                                     or err.__class__.__name__
                                 )
                         else:
-                            self.auth.note_hems_auth_success(endpoint=endpoint)
+                            # Enlighten events use session headers. Even a missing
+                            # endpoint can return None without validating a HEMS bearer.
                             # Event payloads can include opaque device links and
                             # identifiers.
                             redacted_payload = self._redact_battery_payload(payload)
@@ -1803,7 +1804,8 @@ class HeatpumpRuntime:
                         or err.__class__.__name__
                     )
             else:
-                self.auth.note_hems_auth_success(endpoint="hems_energy_consumption")
+                if split_payload is not None:
+                    self.auth.note_hems_auth_success(endpoint="hems_energy_consumption")
         elif callable(split_fetcher):
             split_error = split_error or "HEMS auth backoff active"
         else:

@@ -3714,7 +3714,7 @@ Otherwise it tries the stored manager and existing access-token fallback. JWTs
 with known-expired numeric `exp` claims are excluded, while opaque or unknown-expiry
 stored tokens retain compatibility. Decoded claims do not prove authentication:
 the server still validates the token, and token choice does not establish VPP
-entitlement. Scheduler, control and HEMS credential selection is unchanged.
+entitlement. VPP selects credentials independently of scheduler, control and HEMS requests.
 An explicit credential change excludes a different manager token retained in the
 shared jar from VPP selection. This exclusion lasts while that token remains in
 the jar; a later eligible jar token can be adopted. The shared jar is not mutated,
@@ -4615,6 +4615,7 @@ The endpoints below are read-oriented HEMS/IQ Energy Router APIs observed in Enl
 
 Implementation note:
 - The current client treats HEMS as a bearer-preferred family. It builds requests with bearer auth first, then adds shared Enlighten headers/cookies plus `requestId` and `username` when a JWT-derived user id is available.
+- Inventory, heat-pump state and energy split GETs prefer a stored manager bearer with a future expiry. If its expiry is unknown or past, a distinct unexpired access token with matching account claims takes precedence. A manager bearer rejected with HTTP 401 permits one retry with that same-account alternative unless credentials changed or Enphase sent `Retry-After`. These reads never initiate password login.
 - Heat-pump runtime preflights `system_dashboard_summary`, caches `is_hems`, and suppresses HEMS runtime/daily/power calls when the site is known unsupported.
 
 ### 2.17 HEMS Device Inventory (Router + Heat Pump Stack)
