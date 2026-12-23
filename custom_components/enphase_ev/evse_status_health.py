@@ -67,24 +67,55 @@ def _store(hass: HomeAssistant, identity: str) -> Store[dict[str, Any]]:
     return Store(hass, 1, f"{DOMAIN}.evse_status_health.{identity}")
 
 
+@dataclass(slots=True)
+class _StatusOutage:
+    """Track a server outage independently of retry timers and publication."""
+
+    started: datetime | None = None
+    failures: int = 0
+
+    def log_recovery(self, now: datetime) -> None:
+        if self.started is None:
+            # Legacy storage has only a bounded history spanning multiple outages.
+            _LOGGER.info("EV charger status recovered")
+            return
+        _LOGGER.info(
+            "EV charger status recovered after %d seconds (failed requests: %d)",
+            max(0, int((now - self.started).total_seconds())),
+            self.failures,
+        )
+
+
 async def async_load_status_history(
     hass: HomeAssistant, identity: str
 ) -> dict[str, Any]:
     """Read safe incident evidence even when config-entry setup is retrying."""
+    history, _ = await _async_load(hass, identity)
+    return history
+
+
+async def _async_load(
+    hass: HomeAssistant, identity: str
+) -> tuple[dict[str, Any], _StatusOutage | None]:
     try:
         saved = await _store(hass, identity).async_load()
     except Exception:
         _LOGGER.warning("Unable to restore charger-status incident history")
-        return {}
+        return {}, None
     if not isinstance(saved, dict):
-        return {}
+        return {}, None
     values = saved.get("failures")
     records = values[-_HISTORY_LIMIT:] if isinstance(values, list) else []
-    return {
+    history = {
         "last_success_utc": _timestamp(saved.get("last_success_utc")),
         "next_retry_utc": _timestamp(saved.get("next_retry_utc")),
         "failures": [record for value in records if (record := _safe_record(value))],
     }
+    started = _timestamp(saved.get("outage_started_utc"))
+    count = saved.get("outage_failures")
+    if started and type(count) is int and count > 0:
+        return history, _StatusOutage(dt_util.parse_datetime(started), count)
+    return history, None
 
 
 @dataclass(frozen=True, slots=True)
@@ -110,6 +141,7 @@ class EvseStatusHealth:
         self._next_retry_mono: float | None = None
         self._failures: list[dict[str, object]] = []
         self._consecutive_failures = 0
+        self._outage: _StatusOutage | None = None
         self._cancel: Callable[[], None] | None = None
 
     @property
@@ -153,17 +185,19 @@ class EvseStatusHealth:
         remaining = cooldown.until - time.monotonic()
         if remaining > 0:
             self.available = False
+            self._outage = self._outage or _StatusOutage()
             self._consecutive_failures = cooldown.failures
             self._schedule(remaining)
 
     async def async_restore(self) -> None:
-        saved = await async_load_status_history(self.coordinator.hass, self.identity)
+        saved, outage = await _async_load(self.coordinator.hass, self.identity)
         if not self.coordinator.runtime_active:
             return
         self.last_success_utc = saved.get("last_success_utc")
         self._failures = saved.get("failures", [])
         if not self.coordinator._evse_status_refresh_enabled():
             self.available = True
+            self._outage = None
             self.stop()
             self.coordinator.diagnostics.clear_evse_status_issue()
             return
@@ -173,6 +207,7 @@ class EvseStatusHealth:
         deadline = dt_util.parse_datetime(value)
         assert deadline is not None
         self.available = False
+        self._outage = outage or _StatusOutage()
         remaining = (deadline - dt_util.utcnow()).total_seconds()
         if remaining > 0 and not self.cooldown_active:
             self._schedule(remaining)
@@ -180,7 +215,11 @@ class EvseStatusHealth:
     async def async_failure(self, error: aiohttp.ClientResponseError) -> None:
         if not self.coordinator.runtime_active:
             raise asyncio.CancelledError
+        first_failure = self._outage is None
         self.available = False
+        now = dt_util.utcnow()
+        self._outage = self._outage or _StatusOutage(now)
+        self._outage.failures += 1
         self._consecutive_failures += 1
         # Server errors differ from account-wide 429 limits. Bound locally chosen
         # recovery delays to ten minutes, while respecting longer provider waits.
@@ -190,9 +229,15 @@ class EvseStatusHealth:
         delay = max(delay, retry_after_delay(error) or 0.0)
         self._schedule(delay)
         assert self.next_retry_utc is not None
+        _LOGGER.log(
+            logging.WARNING if first_failure else logging.DEBUG,
+            "EV charger status unavailable (HTTP %s). Next retry at %s",
+            error.status,
+            self.next_retry_utc.isoformat(),
+        )
         record = _safe_record(
             {
-                "failed_at": dt_util.utcnow().isoformat(),
+                "failed_at": now.isoformat(),
                 "http_status": error.status,
                 "next_retry_utc": self.next_retry_utc.isoformat(),
                 "error_code": getattr(error, "enphase_error_status", None),
@@ -209,9 +254,14 @@ class EvseStatusHealth:
         if not self.coordinator.runtime_active:
             raise asyncio.CancelledError
         recovered = not self.available
-        self.last_success_utc = dt_util.utcnow().isoformat()
+        now = dt_util.utcnow()
+        self.last_success_utc = now.isoformat()
         self._consecutive_failures = 0
         self.stop()
+        # Endpoint recovery precedes publication during a cached reload.
+        if self._outage is not None:
+            self._outage.log_recovery(now)
+            self._outage = None
         if recovered:
             await self._async_save()
         if publish:
@@ -225,6 +275,12 @@ class EvseStatusHealth:
         try:
             await _store(self.coordinator.hass, self.identity).async_save(
                 {
+                    "outage_started_utc": (
+                        self._outage.started.isoformat()
+                        if self._outage and self._outage.started
+                        else None
+                    ),
+                    "outage_failures": (self._outage.failures if self._outage else 0),
                     "last_success_utc": self.last_success_utc,
                     "next_retry_utc": (
                         self.next_retry_utc.isoformat() if self.next_retry_utc else None
