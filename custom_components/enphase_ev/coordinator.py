@@ -2238,13 +2238,7 @@ class EnphaseCoordinator(
         policy = self._endpoint_family_policy(family)
         if policy is None or not policy.failure_backoff_schedule_s:
             return 0.0
-        index = min(
-            max(consecutive_failures - 1, 0),
-            len(policy.failure_backoff_schedule_s) - 1,
-        )
-        delay = float(policy.failure_backoff_schedule_s[index])
-        if policy.max_backoff_s is not None:
-            delay = min(delay, float(policy.max_backoff_s))
+        delay = policy.failure_delay(consecutive_failures)
         return delay * random.uniform(1.0, 1.1)
 
     def _endpoint_family_failure_is_cooldown_worthy(
@@ -2957,6 +2951,7 @@ class EnphaseCoordinator(
                 )
                 is not None
             ),
+            schedule_reads=self.schedule_sync.capture_read_cooldowns(),
             scheduler=ReadCooldown.active(
                 self._scheduler_backoff_until, self._scheduler_failures
             ),
@@ -2985,6 +2980,7 @@ class EnphaseCoordinator(
             health.next_retry_mono = family_cooldown.until
             health.next_retry_utc = family_cooldown.utc_deadline
             health.cooldown_active = True
+        self.schedule_sync.restore_read_cooldowns(cooldowns.schedule_reads)
         if cooldown := cooldowns.scheduler:
             self._scheduler_available = False
             self._scheduler_failures = cooldown.failures
@@ -4194,6 +4190,8 @@ class EnphaseCoordinator(
     def _record_status_refresh_success(
         self,
         context: RefreshPipelineContext,
+        *,
+        preserve_backoff: bool = False,
     ) -> None:
         if self._unauth_errors:
             self._clear_auth_repair_issues_on_success()
@@ -4206,8 +4204,9 @@ class EnphaseCoordinator(
             self.diagnostics.clear_network_issue()
             self._network_errors = 0
         self.diagnostics.clear_cloud_issue()
-        self._backoff_until = None
-        self._clear_backoff_timer()
+        if not preserve_backoff:
+            self._backoff_until = None
+            self._clear_backoff_timer()
         self._last_error = None
         if not getattr(context, "status_stale_dns_failure", False):
             self.diagnostics.clear_dns_issue()
@@ -4910,6 +4909,7 @@ class EnphaseCoordinator(
         if context.first_refresh and not context.minimal_setup_refresh:
             self._start_first_refresh_followups(context)
         status_refresh_succeeded = False
+        provider_delay: float | None = None
         status_received_at: datetime | None = None
         status_charger_data_authoritative = False
         status_charger_data_serials: list[str] | None = None
@@ -5025,6 +5025,7 @@ class EnphaseCoordinator(
                 raise self._auth_block_update_failed() from err
             raise ConfigEntryAuthFailed from err
         except OptionalEndpointUnavailable as err:
+            provider_delay = self._retry_after_delay(err)
             reason = (str(err) or "EVSE status endpoint unavailable").strip()
             can_reuse_status = self._status_payload_reusable(
                 first_refresh=context.first_refresh
@@ -5092,8 +5093,7 @@ class EnphaseCoordinator(
                 data = dict(self._status_payload_cache)
                 context.status_used_stale = True
                 self._payload_errors = 0
-                self._backoff_until = None
-                self._clear_backoff_timer()
+                provider_delay = self._retry_after_delay(err)
                 self.diagnostics.clear_cloud_issue()
                 status_refresh_succeeded = True
             else:
@@ -5105,12 +5105,8 @@ class EnphaseCoordinator(
                     using_stale=False,
                 )
                 self._payload_errors += 1
-                jitter = random.uniform(1.0, 2.5)
-                backoff_multiplier = 2 ** min(self._payload_errors - 1, 3)
-                slow_floor = self._slow_interval_floor()
-                backoff = max(slow_floor, slow_floor * backoff_multiplier * jitter)
-                self._backoff_until = time.monotonic() + backoff
-                self._schedule_backoff_timer(backoff)
+                backoff = self._refresh_backoff_delay(self._payload_errors, 2.5, err)
+                self._start_refresh_backoff(backoff)
                 if self._payload_errors >= 2:
                     self.diagnostics.report_cloud_issue()
                 raise UpdateFailed(
@@ -5152,14 +5148,8 @@ class EnphaseCoordinator(
             # Respect Retry-After and create a warning issue on repeated 429
             self._last_error = f"HTTP {err.status}"
             self._http_errors += 1
-            delay = self._retry_after_delay(err) or 0.0
-            # Exponential backoff anchored to configured slow poll interval
-            jitter = random.uniform(1.0, 3.0)
-            backoff_multiplier = 2 ** min(self._http_errors - 1, 3)
-            slow_floor = self._slow_interval_floor()
-            backoff = max(delay, slow_floor * backoff_multiplier * jitter)
-            self._backoff_until = time.monotonic() + backoff
-            self._schedule_backoff_timer(backoff)
+            backoff = self._refresh_backoff_delay(self._http_errors, 3.0, err)
+            self._start_refresh_backoff(backoff)
             if err.status == 429:
                 self._rate_limit_hits += 1
                 if self._rate_limit_hits >= 2:
@@ -5233,6 +5223,7 @@ class EnphaseCoordinator(
                 assert self._status_payload_cache is not None
                 data = dict(self._status_payload_cache)
                 context.status_used_stale = True
+                provider_delay = self._retry_after_delay(err)
                 context.status_stale_network_failure = True
                 context.status_stale_dns_failure = bool(
                     dns_failure
@@ -5243,12 +5234,8 @@ class EnphaseCoordinator(
                     self.diagnostics.report_dns_issue()
                 status_refresh_succeeded = True
             else:
-                backoff_multiplier = 2 ** min(self._network_errors - 1, 3)
-                jitter = random.uniform(1.0, 2.5)
-                slow_floor = self._slow_interval_floor()
-                backoff = max(slow_floor, slow_floor * backoff_multiplier * jitter)
-                self._backoff_until = time.monotonic() + backoff
-                self._schedule_backoff_timer(backoff)
+                backoff = self._refresh_backoff_delay(self._network_errors, 2.5, err)
+                self._start_refresh_backoff(backoff)
                 if self._network_errors >= 3:
                     self.diagnostics.report_network_issue()
                 if dns_failure and self._dns_failures >= 2:
@@ -5280,6 +5267,10 @@ class EnphaseCoordinator(
                 await self._async_cancel_first_refresh_followups(context)
             self.latency_ms = int((time.monotonic() - t0) * 1000)
 
+        if provider_delay:
+            # Reusing cached status does not cancel a provider retry deadline.
+            backoff = max(provider_delay, self._slow_interval_floor())
+            self._start_refresh_backoff(backoff)
         if not self.evse_status_available:
             if status_received_at is None:
                 # An inconclusive retry still belongs to the current outage.
@@ -5289,7 +5280,9 @@ class EnphaseCoordinator(
             # Recovery must acquire its own evidence before the normal meter
             # reset and derived power paths can consume Summary again.
             self.summary.invalidate()
-        self._record_status_refresh_success(context)
+        self._record_status_refresh_success(
+            context, preserve_backoff=bool(provider_delay)
+        )
         if (
             self._cold_start_core_pending
             and not context.first_refresh
@@ -7286,6 +7279,25 @@ class EnphaseCoordinator(
     def _slow_interval_floor(self) -> int:
         return self.evse_runtime.slow_interval_floor()
 
+    def _refresh_backoff_delay(
+        self, failures: int, jitter_max: float, error: Exception
+    ) -> float:
+        """Bound local retries while preserving slow polling and provider limits."""
+        floor = float(self._slow_interval_floor())
+        ceiling = max(300.0, floor)
+        base = floor * float(2 ** min(failures - 1, 3))
+        # Sample inside the window so clients stay staggered at saturation.
+        low = max(floor, min(base, ceiling * 0.9))
+        high = min(ceiling, base * jitter_max)
+        return max(
+            low, random.uniform(low, high), self._retry_after_delay(error) or 0.0
+        )
+
+    def _start_refresh_backoff(self, delay: float) -> None:
+        """Keep the request guard and recovery timer on the same schedule."""
+        self._backoff_until = time.monotonic() + delay
+        self._schedule_backoff_timer(delay)
+
     def _clear_backoff_timer(self) -> None:
         if self._backoff_cancel:
             try:
@@ -7295,9 +7307,14 @@ class EnphaseCoordinator(
             self._backoff_cancel = None
         self.backoff_ends_utc = None
 
+    @property
+    def scheduler_backoff_until(self) -> float | None:
+        """Return the shared monotonic scheduler deadline for deferred reads."""
+        return getattr(self, "_scheduler_backoff_until", None)
+
     def _scheduler_backoff_active(self) -> bool:
         """Return True when scheduler requests are in backoff."""
-        backoff_until = getattr(self, "_scheduler_backoff_until", None)
+        backoff_until = self.scheduler_backoff_until
         return bool(backoff_until and time.monotonic() < backoff_until)
 
     def scheduler_backoff_active(self) -> bool:

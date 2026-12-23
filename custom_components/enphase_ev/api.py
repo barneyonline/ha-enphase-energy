@@ -559,6 +559,7 @@ class EnphaseEVClient(MqttStreamSurface):
         decode_error: str | None = None,
         payload: object = None,
         log_warning: bool = True,
+        retry_after: str | None = None,
     ) -> InvalidPayloadError:
         "Build and log a structured invalid payload error."
 
@@ -572,6 +573,7 @@ class EnphaseEVClient(MqttStreamSurface):
             decode_error=decode_error,
             payload=payload,
             log_warning=log_warning,
+            retry_after=retry_after,
         )
 
     def _login_wall_unauthorized(

@@ -395,6 +395,10 @@ The coordinator distinguishes core failures from optional endpoint failures:
 
 - Auth failures can trigger Home Assistant reauth or an auth-block repair issue.
 - Rate limits and cloud outages enter bounded backoff and expose diagnostic sensors.
+  The main refresh samples a delay up to five minutes for HTTP, network and
+  invalid payload failures. At saturation the default range is 270–300 seconds.
+  A longer slow polling interval or provider Retry-After takes precedence.
+  Charger status 5xx responses retain their separate recovery policy.
   The active backoff guard requests at least one second before a coordinator retry
   to avoid immediate rescheduling from Home Assistant clock rounding. The separate
   expiry timer still clears backoff state and requests recovery at the deadline.
@@ -403,6 +407,18 @@ The coordinator distinguishes core failures from optional endpoint failures:
   TLS validation failures, local queue timeouts, and failures after headers arrive
   retain their existing error handling.
 - Optional endpoint failures mark that family stale, preserve recent useful data where safe, and report repairs when needed.
+
+EVSE schedule reads use a separate in-memory cooldown per charger. After a
+failure, automatic reads resume on the first poll after 5, 10, 20, then 30
+minutes. A successful read resets the delay. Explicit refreshes and write
+verification can bypass the local delay but respect provider Retry-After and
+the shared scheduler outage guard. A provider deadline applies to the charger
+that received it. A shared outage also pauses other chargers until the shared
+guard expires. Active deadlines survive entry reloads.
+Schedule sync diagnostics use local `[schedule_charger_N]` aliases and include failure
+counts and remaining seconds under `read_cooldowns`. A blocked post-write read waits
+for both provider and shared scheduler deadlines. A replacement that requires a
+preparation read stops if that read is blocked or fails.
 
 `endpoint_policies.py` defines immutable cache and cooldown policies separately
 from the coordinator. Each config entry receives its own policy mapping and
@@ -1398,8 +1414,9 @@ a config-entry update listener can be waiting for schedule shutdown during reloa
 
 Writes are serialized per charger, including collection preparation and the
 read-modify-write enabled-state map. Reads capture the mutation revision before
-requesting data and discard results superseded by accepted writes or lifecycle
-changes. Different chargers can still operate concurrently. Scheduler responses
+requesting data. An accepted write invalidates older slot data. Read errors
+still update retry deadlines and revoke cached edit authority. A lifecycle
+change discards the entire result. Different chargers can operate concurrently. Scheduler responses
 must contain an explicit slot list; malformed envelopes cannot authorize an
 empty cache or remove known helper schedules.
 

@@ -31,6 +31,22 @@ class EndpointFamilyPolicy:
     retry_first_disconnect_early: bool = False
     service_group: str | None = None
 
+    def failure_delay(self, consecutive_failures: int) -> float:
+        """Return the capped delay for a nonempty retry schedule before jitter."""
+        index = min(
+            max(consecutive_failures - 1, 0),
+            len(self.failure_backoff_schedule_s) - 1,
+        )
+        delay = float(self.failure_backoff_schedule_s[index])
+        if self.max_backoff_s is not None:
+            delay = min(delay, float(self.max_backoff_s))
+        return delay
+
+
+EVSE_SCHEDULE_READ_POLICY = EndpointFamilyPolicy(
+    failure_backoff_schedule_s=(300.0, 600.0, 1200.0, 1800.0),
+)
+
 
 def build_endpoint_family_policies() -> dict[str, EndpointFamilyPolicy]:
     """Return cooldown/cache policies for read-only endpoint families."""

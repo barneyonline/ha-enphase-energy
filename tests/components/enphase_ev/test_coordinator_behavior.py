@@ -8159,3 +8159,39 @@ async def test_live_scheduler_option_cannot_restart_retired_runtime(
     coord.schedule_sync.async_start.assert_not_awaited()
     await coord.async_apply_config_entry_options({OPT_SCHEDULE_SYNC_ENABLED: False})
     coord.schedule_sync.async_start.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["http", "network", "payload"])
+@pytest.mark.parametrize("upper", [True, False])
+async def test_outage_refresh_stays_jittered_at_cap(hass, monkeypatch, kind, upper):
+    from homeassistant.helpers.update_coordinator import UpdateFailed
+    from custom_components.enphase_ev import coordinator as coord_mod
+    from custom_components.enphase_ev.api import InvalidPayloadError
+
+    coord = _make_coordinator(hass, monkeypatch)
+    error = {
+        "http": _client_response_error(400),
+        "network": TimeoutError(),
+        "payload": InvalidPayloadError("bad response"),
+    }[kind]
+    coord.client.status = AsyncMock(side_effect=error)
+    setattr(coord, f"_{kind}_errors", 4)
+    monkeypatch.setattr(
+        coord_mod.random, "uniform", lambda low, high: high if upper else low
+    )
+    with pytest.raises(UpdateFailed) as raised:
+        await coord._async_update_data()
+    assert raised.value.retry_after == (300 if upper else 270)
+    assert coord._backoff_until - time.monotonic() == pytest.approx(
+        raised.value.retry_after, abs=1
+    )
+
+
+@pytest.mark.asyncio
+async def test_refresh_backoff_preserves_longer_limits(hass, monkeypatch):
+    coord = _make_coordinator(hass, monkeypatch)
+    monkeypatch.setattr(coord, "_slow_interval_floor", lambda: 600)
+    assert coord._refresh_backoff_delay(5, 3, TimeoutError()) == 600
+    error = _client_response_error(429, headers={"Retry-After": "900"})
+    assert coord._refresh_backoff_delay(5, 3, error) == 900
