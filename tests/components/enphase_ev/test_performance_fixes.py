@@ -43,15 +43,22 @@ def http_error(header=None, *, status=429):
     )
 
 
-@pytest.mark.parametrize("jitter", [1.0, 1.1])
-def test_transient_backoff_bounds(monkeypatch, jitter):
-    monkeypatch.setattr(cloud_retry.random, "uniform", lambda low, high: jitter)
+@pytest.mark.parametrize(
+    ("sample", "expected"),
+    [
+        (min, [60, 120, 240, 480]),
+        (max, [66, 132, 264, 528]),
+    ],
+)
+def test_transient_backoff_bounds(monkeypatch, sample, expected):
+    monkeypatch.setattr(cloud_retry.random, "uniform", sample)
     assert [
-        cloud_retry.transient_backoff_delay(n) for n in range(1, 8)
-    ] == pytest.approx(
-        [min(900, delay * jitter) for delay in (60, 120, 240, 480, 960, 960, 960)]
-    )
-    assert cloud_retry.transient_backoff_delay(0) == 60 * jitter
+        cloud_retry.transient_backoff_delay(n) for n in range(1, 5)
+    ] == pytest.approx(expected)
+    assert cloud_retry.transient_backoff_delay(0) == expected[0]
+    for failures, (bound, delay) in enumerate([(min, 810), (max, 900)] * 2, start=5):
+        monkeypatch.setattr(cloud_retry.random, "uniform", bound)
+        assert cloud_retry.transient_backoff_delay(failures) == delay
 
 
 async def test_energy_timeout_backoff_recovery_preserves_cache(
@@ -69,7 +76,7 @@ async def test_energy_timeout_backoff_recovery_preserves_cache(
     await energy._async_refresh_site_energy()
     accepted, source = energy.site_energy, energy.site_energy_meta
     client.lifetime_energy.side_effect = TimeoutError()
-    for delay in (30, 120, 240, 480, 900, 900):
+    for delay in (30, 120, 240, 480, 810, 810):
         now.value += 1000
         await energy._async_refresh_site_energy(force=True)
         assert energy._service_backoff_until == now.value + delay
@@ -100,7 +107,7 @@ async def test_timeseries_independent_transient_backoff(hass, monkeypatch, endpo
     await manager.async_refresh(day_local=DAY)
     fetch = getattr(client, f"evse_timeseries_{endpoint}_energy")
     fetch.side_effect = TimeoutError()
-    for delay in (60, 120, 240, 480, 900, 900):
+    for delay in (60, 120, 240, 480, 810, 810):
         now.value += 1000
         await manager.async_refresh(day_local=DAY, force=True)
         assert manager._endpoint_state[endpoint]["backoff_until"] == now.value + delay
