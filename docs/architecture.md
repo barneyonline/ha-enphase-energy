@@ -469,6 +469,17 @@ cooldowns; entities recover only after successful readback. Clearing backoff
 does not obtain missing credentials. Use the integration options' Authentication
 menu to start reauthentication when the stored credentials are incomplete.
 
+HEMS inventory, heat-pump state and energy split reads prefer the entry's
+manager bearer when it has a future expiry. If its expiry is unknown or past, these reads can
+use a distinct stored access token with matching account claims and a future
+expiry. A manager bearer rejected with HTTP 401 permits one such retry unless
+Enphase supplied `Retry-After` or the credentials changed. The retry never
+uses the shared cookie jar to select a bearer or initiates a password login.
+If the retry also fails with 401, the coordinator counts one failure.
+Enlighten event history and absent energy split responses cannot establish
+HEMS recovery. The `hems_credential_selection` diagnostic describes the last
+selection using source, account match, expiry categories and retry status.
+
 An entry's public `runtime_active` boundary prevents retired coordinators from
 publishing updates, refreshing, or retaining new background tasks. Entry unload
 waits for platform shutdown and runtime teardown even if its caller is cancelled,
@@ -884,8 +895,8 @@ Runtime managers keep endpoint-family behavior out of the main coordinator:
   identities cannot authorize adoption of a jar token. Known-expired JWTs are
   skipped before the stored-manager/access fallback; opaque or unknown-expiry
   stored tokens remain compatible. Requests still use raw Authorization without
-  cookies or a Bearer prefix. Global scheduler/control/HEMS token selection is
-  unchanged, and selection neither updates persisted credentials nor logs tokens.
+  cookies or a Bearer prefix. VPP selection is independent of scheduler, control
+  and HEMS reads and neither updates persisted credentials nor logs tokens.
   After an explicit credential change, a different manager token already present
   in the jar cannot override the updated credentials. A later eligible jar token
   can be adopted without another credential update or changing the shared jar.

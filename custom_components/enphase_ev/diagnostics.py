@@ -666,6 +666,9 @@ async def async_get_config_entry_diagnostics(
         "vpp_credential_selection": credential_diagnostics(
             getattr(client, "_vpp_credential_diagnostics", None)
         ),
+        "hems_credential_selection": credential_diagnostics(
+            getattr(client, "_hems_credential_diagnostics", None), stored_only=True
+        ),
         "heatpump_runtime": heatpump_runtime,
         "current_power": current_power,
         "scheduler": scheduler,
