@@ -2630,6 +2630,13 @@ class EnphaseChargingLevelSensor(EnphaseBaseEntity, SensorEntity):  # type: igno
             data.get("safe_limit_state")
         ) and self._charging_active(data.get("charging")):
             return self._safe_limit_amps(data)
+        runtime = self._coord.evse_runtime
+        if runtime.native_manual_charge_control(self._sn):
+            if self._charging_active(data.get("charging")):
+                session_level = self._coerce_amp(data.get("session_charge_level"))
+                if session_level is not None:
+                    return session_level
+            return runtime.native_default_charge_level(self._sn)
         lvl = data.get("charging_level")
         if lvl is None:
             # Fall back to coordinator helper which respects charger limits

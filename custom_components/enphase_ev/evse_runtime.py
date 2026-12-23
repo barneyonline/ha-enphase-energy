@@ -380,6 +380,7 @@ class EvseRuntime:
         self._charge_mode_scheduler_received_at: dict[str, datetime] = {}
         self._charge_mode_status_readbacks: dict[str, tuple[str, datetime]] = {}
         self._phase_readbacks: dict[str, tuple[bool | None, float]] = {}
+        self._native_default_charge_serials: set[str] = set()
         self._auto_resume_evidence: dict[str, _AutoResumeEvidence] = {}
         self._auto_resume_retry_at: dict[str, float] = {}
         self._auto_resume_status_revision = object()
@@ -954,6 +955,7 @@ class EvseRuntime:
         else:
             coord._serial_order = [sn for sn in keep_serials]
         self.state.prune(keep_serials)
+        self._native_default_charge_serials.intersection_update(keep_serials)
         for readbacks in (
             self._auto_resume_evidence,
             self._auto_resume_retry_at,
@@ -1486,6 +1488,61 @@ class EvseRuntime:
                     results[sn] = ChargeModeResolution(response, "scheduler_endpoint")
         return results
 
+    def native_default_charge_control(self, serial: str) -> bool:
+        """Recognize non-Gen1 chargers with a confirmed native current setting.
+
+        Capability survives optional read failures, but does not authorize stale
+        writes. It is discarded when the charger is removed.
+        """
+        row = mapping_or_empty((self.coordinator.data or {}).get(serial))
+        if serial in self._native_default_charge_serials:
+            return True
+        if (
+            row.get("default_charge_level_supported") is True
+            and row.get("default_charge_level_supported_source") == "charger_config"
+            and self.coordinator.evse_feature_flag_enabled(
+                "evse_charge_level_gen1", serial
+            )
+            is False
+        ):
+            self._native_default_charge_serials.add(serial)
+            return True
+        return False
+
+    def native_manual_charge_control(self, serial: str) -> bool:
+        """Use native current control only in the manual charging mode."""
+        return (
+            self.native_default_charge_control(serial)
+            and self.resolve_charge_mode_pref(serial) == "MANUAL_CHARGING"
+        )
+
+    def native_default_charge_level(self, serial: str) -> int | None:
+        """Use the same confirmed setting as the Default Charge Level entity."""
+        row = mapping_or_empty((self.coordinator.data or {}).get(serial))
+        if (
+            row.get("default_charge_level_supported") is not True
+            or row.get("default_charge_level_supported_source") != "charger_config"
+        ):
+            return None
+        return self._coerce_charge_level(
+            current_control_value(
+                self.coordinator,
+                "default_charge_level",
+                "amps",
+                row.get("default_charge_level"),
+                serial,
+            )
+        )
+
+    def native_default_charge_control_ready(self, serial: str) -> bool:
+        """Do not fall back to a restart when native settings are unavailable."""
+        row = mapping_or_empty((self.coordinator.data or {}).get(serial))
+        return (
+            row.get("default_charge_level_supported") is True
+            and row.get("default_charge_level_supported_source") == "charger_config"
+            and self.default_charge_level_control_ready(serial)
+        )
+
     def require_start_level(self, serial: str, requested: int | float | str) -> None:
         """Reject an unsupported explicit current before superseding a command."""
         require_evse_amp_capability(self.coordinator, serial)
@@ -1619,7 +1676,14 @@ class EvseRuntime:
         if requested_amps is not None:
             # An unknown mode must not allow a connector-only fallback.
             include_level, strict_preference = True, True
-        elif degraded or not amp_ready:
+        elif (
+            degraded
+            or not amp_ready
+            or (
+                prefs.mode == "MANUAL_CHARGING"
+                and self.native_default_charge_control(sn_str)
+            )
+        ):
             include_level, strict_preference = False, True
         else:
             include_level, strict_preference = prefs.include_level, prefs.strict
@@ -1639,7 +1703,9 @@ class EvseRuntime:
             if requested_amps is not None:
                 self.require_start_level(sn_str, requested_amps)
             elif has_level:
-                if self.charge_mode_start_preferences(sn_str).include_level is False:
+                if self.charge_mode_start_preferences(
+                    sn_str
+                ).include_level is False or self.native_manual_charge_control(sn_str):
                     raise _StartWithoutLevel
                 require_evse_amp_capability(coord, sn_str)
             level_dispatched = has_level

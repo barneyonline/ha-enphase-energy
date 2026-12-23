@@ -3994,3 +3994,93 @@ async def test_auth_write_requires_current_observation_at_dispatch(coordinator_f
         coord.control_updates.cleanup()
     coord.client.set_app_authentication.assert_awaited_once()
     sent.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("gen1", "source", "mode", "requested", "expected"),
+    [
+        (False, "charger_config", "MANUAL_CHARGING", None, None),
+        (True, "charger_config", "MANUAL_CHARGING", None, 16),
+        (None, "charger_config", "MANUAL_CHARGING", None, 16),
+        (False, "summary", "MANUAL_CHARGING", None, 16),
+        (False, "charger_config", "MANUAL_CHARGING", 12, 12),
+        (False, "charger_config", "SCHEDULED_CHARGING", None, 16),
+        (False, "charger_config", "GREEN_CHARGING", None, None),
+        (False, "charger_config", "SMART_CHARGING", None, None),
+    ],
+)
+@pytest.mark.usefixtures("loopback_sockets")
+async def test_native_default_current_start_payload(
+    coordinator_factory, monkeypatch, gen1, source, mode, requested, expected
+):
+    """Assert the actual request body, including legacy and explicit starts."""
+    coord = coordinator_factory()
+    serial = coord.iter_serials()[0]
+    coord.data[serial].update(
+        charging_amps_supported=True,
+        default_charge_level_supported=True,
+        default_charge_level_supported_source=source,
+        default_charge_level=8,
+        min_amp=6,
+        max_amp=16,
+        charge_mode_pref=mode,
+    )
+    monkeypatch.setattr(
+        coord, "evse_feature_flag_enabled", MagicMock(return_value=gen1)
+    )
+    coord.last_set_amps[serial] = 16
+    requests = []
+
+    async def start(request):
+        requests.append(await request.json())
+        return web.json_response({"status": "ok"})
+
+    monkeypatch.setattr(coord, "async_start_streaming", AsyncMock())
+    monkeypatch.setattr(coord, "async_request_refresh", AsyncMock())
+    monkeypatch.setattr(coord, "_ensure_charge_mode", AsyncMock())
+    async with _serve_guarded_charger_requests(coord, monkeypatch, start):
+        assert await coord.async_start_charging(
+            serial, allow_unplugged=True, requested_amps=requested
+        ) == {"status": "ok"}
+    payload = {"connectorId": 1}
+    if expected is not None:
+        payload["chargingLevel"] = expected
+    assert requests == [payload]
+    assert coord.last_set_amps[serial] == (expected or 16)
+
+
+@pytest.mark.parametrize("gen1", [False, True])
+@pytest.mark.usefixtures("loopback_sockets")
+async def test_native_default_current_auto_resume_payload(
+    coordinator_factory, monkeypatch, gen1
+):
+    """Auto-resume shares the generation-aware implicit start policy."""
+    coord = coordinator_factory()
+    serial = coord.iter_serials()[0]
+    coord.data[serial].update(
+        plugged=True,
+        charging_amps_supported=True,
+        default_charge_level_supported=True,
+        default_charge_level_supported_source="charger_config",
+        default_charge_level=8,
+        max_amp=16,
+        charge_mode_pref="MANUAL_CHARGING",
+    )
+    monkeypatch.setattr(
+        coord, "evse_feature_flag_enabled", MagicMock(return_value=gen1)
+    )
+    coord.client.charge_mode = AsyncMock(return_value="MANUAL_CHARGING")
+    coord.evse_runtime.set_charge_mode_cache(serial, "MANUAL_CHARGING")
+    coord.set_desired_charging(serial, True)
+    coord.async_request_refresh = AsyncMock()
+    requests = []
+
+    async def start(request):
+        requests.append(await request.json())
+        return web.json_response({"status": "not_ready"})
+
+    async with _serve_guarded_charger_requests(coord, monkeypatch, start):
+        await coord.evse_runtime.async_auto_resume(serial)
+    assert requests == [
+        {"chargingLevel": 16, "connectorId": 1} if gen1 else {"connectorId": 1}
+    ]

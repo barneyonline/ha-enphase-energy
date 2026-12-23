@@ -4,8 +4,13 @@ from unittest.mock import AsyncMock, MagicMock, call
 
 import pytest
 
+from homeassistant.exceptions import ServiceValidationError
+
 from custom_components.enphase_ev.const import DEFAULT_CHARGE_LEVEL_SETTING
-from custom_components.enphase_ev.number import DefaultChargeLevelNumber
+from custom_components.enphase_ev.number import (
+    ChargingAmpsNumber,
+    DefaultChargeLevelNumber,
+)
 from custom_components.enphase_ev.sensor import EnphaseChargingLevelSensor
 from tests.components.enphase_ev.random_ids import RANDOM_SERIAL
 
@@ -263,3 +268,135 @@ def test_warmup_refreshes_existing_summary_default(
         target,
     )
     assert target[RANDOM_SERIAL]["default_charge_level"] == 12
+
+
+def _native_current_coordinator(coordinator_factory, gen1=False, **row):
+    """Provide confirmed configuration support and a generation flag."""
+    coord = coordinator_factory(
+        data={
+            RANDOM_SERIAL: {
+                "charge_mode_pref": "MANUAL_CHARGING",
+                "default_charge_level_supported": True,
+                "default_charge_level_supported_source": "charger_config",
+                "default_charge_level": 8,
+                "charging_level": 16,
+                "charging_level_source": "last_set_amps",
+                "min_amp": 6,
+                "max_amp": 16,
+                **row,
+            }
+        }
+    )
+    coord._parse_evse_feature_flags_payload(  # noqa: SLF001
+        {"data": {RANDOM_SERIAL: {"evse_charge_level_gen1": gen1}}}
+    )
+    return coord
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("gen1", [False, True, None])
+@pytest.mark.parametrize("charging", [False, True])
+async def test_current_slider_uses_native_write_only_on_supported_generation(
+    coordinator_factory, gen1, charging
+):
+    """Native writes do not interrupt charging; the legacy contract is unchanged."""
+    coord = _native_current_coordinator(
+        coordinator_factory, gen1, charging=charging, amp_granularity=2
+    )
+    coord.client.set_default_charge_level = AsyncMock(return_value={})
+    coord.async_request_refresh = AsyncMock()
+    coord.schedule_amp_restart = MagicMock()
+    number = ChargingAmpsNumber(coord, RANDOM_SERIAL)
+    default = DefaultChargeLevelNumber(coord, RANDOM_SERIAL)
+
+    for entity in (number, default):
+        entity.async_write_ha_state = MagicMock()
+        coord.async_add_listener(entity._handle_coordinator_update)  # noqa: SLF001
+
+    assert number.available
+    assert number.native_value == (8 if gen1 is False else 16)
+    assert number.native_step == (2 if gen1 is False else 1)
+    await number.async_set_native_value(12)
+    if gen1 is False:
+        coord.client.set_default_charge_level.assert_awaited_once_with(
+            RANDOM_SERIAL, 12
+        )
+        coord.schedule_amp_restart.assert_not_called()
+        assert RANDOM_SERIAL not in coord.last_set_amps
+        assert number.native_value == default.native_value == 8
+        coord.client.charger_config = AsyncMock(
+            return_value=[{"key": DEFAULT_CHARGE_LEVEL_SETTING, "value": "12"}]
+        )
+        result = await coord.evse_runtime.async_get_charger_config(
+            RANDOM_SERIAL, keys=[DEFAULT_CHARGE_LEVEL_SETTING]
+        )
+        coord.data[RANDOM_SERIAL]["default_charge_level"] = result[
+            DEFAULT_CHARGE_LEVEL_SETTING
+        ]
+        coord.async_set_updated_data(coord.data)
+
+        assert number.native_value == default.native_value == 12
+        assert coord.control_updates.status(RANDOM_SERIAL) == "idle"
+    else:
+        coord.client.set_default_charge_level.assert_not_awaited()
+        assert coord.last_set_amps[RANDOM_SERIAL] == 12
+        assert coord.schedule_amp_restart.call_count == int(charging)
+        assert default.native_value == 8
+
+
+@pytest.mark.parametrize(
+    ("row", "expected"),
+    [
+        ({}, 8),
+        ({"charging": True}, 8),
+        (
+            {"charging": True, "charging_level_source": "status_payload"},
+            8,
+        ),
+        (
+            {
+                "charging": True,
+                "charging_level_source": "status_payload",
+                "charging_level": None,
+                "session_charge_level": 10,
+            },
+            10,
+        ),
+        ({"charging": True, "session_charge_level": 12}, 12),
+        ({"charging": True, "safe_limit_state": 1}, 6),
+        ({"default_charge_level": None}, None),
+        ({"charge_mode_pref": "SCHEDULED_CHARGING"}, 16),
+        ({"charge_mode_pref": "GREEN_CHARGING"}, None),
+        ({"charge_mode_pref": "SMART_CHARGING"}, None),
+        ({"default_charge_level_supported_source": "summary"}, 16),
+        ({"default_charge_level_supported": False}, 16),
+    ],
+)
+def test_native_current_sensor_readback(coordinator_factory, row, expected):
+    """Do not present a synthetic last-set current as native idle current."""
+    coord = _native_current_coordinator(coordinator_factory, **row)
+    assert EnphaseChargingLevelSensor(coord, RANDOM_SERIAL).native_value == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "missing",
+    ["default_charge_level_supported", "default_charge_level_supported_source"],
+)
+async def test_native_current_does_not_restart_on_missing_config(
+    coordinator_factory, missing
+):
+    """A discovered native charger must not revert to legacy restart behavior."""
+    coord = _native_current_coordinator(coordinator_factory, charging=True)
+    number = ChargingAmpsNumber(coord, RANDOM_SERIAL)
+    assert number.native_value == 8
+    coord.data[RANDOM_SERIAL].pop(missing)
+    coord.schedule_amp_restart = MagicMock()
+    coord.client.set_default_charge_level = AsyncMock()
+    assert not number.available
+    assert number.native_value is None
+    with pytest.raises(ServiceValidationError) as error:
+        await number.async_set_native_value(12)
+    assert error.value.translation_key == "default_charge_level_unavailable"
+    coord.client.set_default_charge_level.assert_not_awaited()
+    coord.schedule_amp_restart.assert_not_called()

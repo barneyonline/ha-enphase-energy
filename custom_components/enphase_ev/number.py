@@ -459,6 +459,11 @@ class ChargingAmpsNumber(EnphaseBaseEntity, NumberEntity):  # type: ignore[misc]
 
     @property
     def available(self) -> bool:
+        runtime = self._coord.evse_runtime
+        if runtime.native_manual_charge_control(self._sn):
+            return super().available and runtime.native_default_charge_control_ready(
+                self._sn
+            )
         return super().available and evse_amp_capability_ready(self._coord, self._sn)
 
     @staticmethod
@@ -480,6 +485,10 @@ class ChargingAmpsNumber(EnphaseBaseEntity, NumberEntity):  # type: ignore[misc]
     @property
     def native_value(self) -> float | None:
         data = self.data
+        runtime = self._coord.evse_runtime
+        if runtime.native_manual_charge_control(self._sn):
+            level = runtime.native_default_charge_level(self._sn)
+            return float(level) if level is not None else None
         if not evse_amp_control_applicable(self._coord, self._sn):
             return float(self._coord.pick_start_amps(self._sn))
         if self._safe_limit_active(
@@ -507,10 +516,22 @@ class ChargingAmpsNumber(EnphaseBaseEntity, NumberEntity):  # type: ignore[misc]
 
     @property
     def native_step(self) -> float:
+        if self._coord.evse_runtime.native_manual_charge_control(self._sn):
+            step = self._coerce_amp(self.data.get("amp_granularity"))
+            return float(step) if step is not None and step > 0 else 1.0
         return 1.0
 
     async def async_set_native_value(self, value: float) -> None:
         require_evse_control_status(self._coord, self._sn)
+        runtime = self._coord.evse_runtime
+        if runtime.native_manual_charge_control(self._sn):
+            if not runtime.native_default_charge_control_ready(self._sn):
+                raise ServiceValidationError(
+                    translation_domain=DOMAIN,
+                    translation_key="default_charge_level_unavailable",
+                )
+            await runtime.async_set_default_charge_level(self._sn, int(value))
+            return
         require_evse_amp_capability(self._coord, self._sn)
         amps = int(value)
         intent = self._coord.charging_command_token(self._sn)
