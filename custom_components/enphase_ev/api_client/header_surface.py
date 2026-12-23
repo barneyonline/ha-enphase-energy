@@ -5,6 +5,8 @@ from __future__ import annotations
 import uuid
 from typing import TYPE_CHECKING, Callable
 
+from homeassistant.util import dt as dt_util
+
 from ..const import (
     BASE_URL,
 )
@@ -17,7 +19,12 @@ from .common import (
     _jwt_session_id,
     _jwt_user_id,
 )
-from .vpp_auth import live_manager_token, select_vpp_token
+from .vpp_auth import (
+    _expiry_state,
+    live_manager_token,
+    select_vpp_token,
+    strict_account_identity,
+)
 
 
 def update_credentials(
@@ -288,20 +295,82 @@ def _system_dashboard_headers(self: EnphaseEVClient) -> dict[str, str]:
     return headers
 
 
+def _select_hems_bearer(self: EnphaseEVClient, *, retry: bool = False) -> str | None:
+    """Preserve opaque primary credentials and check account and expiry before switching."""
+    manager, access = self._bearer(), self._eauth
+    now = dt_util.utcnow().timestamp()
+    manager_expiry = _expiry_state(manager, now)
+    access_expiry = _expiry_state(access, now)
+    manager_id = strict_account_identity(manager or "")
+    access_id = strict_account_identity(access or "")
+    match = "unknown"
+    if manager_id and access_id:
+        match = "match" if manager_id == access_id else "mismatch"
+
+    # Decoded claims only constrain selection. Enphase authenticates the request.
+    manager_ok = bool(manager) and manager_expiry != "expired"
+    access_ok = bool(access) and access_expiry != "expired"
+    if manager:
+        access_ok = (
+            access != manager and match == "match" and access_expiry == "not_expired"
+        )
+    if retry and not access_ok:
+        return None
+    if manager_ok and not retry and (manager_expiry == "not_expired" or not access_ok):
+        source, bearer = "stored_manager", manager
+    elif access_ok:
+        source, bearer = "stored_access", access
+    else:
+        source, bearer = "none", None
+    self._hems_credential_diagnostics = {
+        "source": source,
+        "account_match": match,
+        "fallback_attempted": retry,
+        "candidates": {
+            "stored_manager": {"expiry": manager_expiry, "eligible": manager_ok},
+            "stored_access": {"expiry": access_expiry, "eligible": access_ok},
+        },
+    }
+    return bearer
+
+
 def _hems_auth_context(self: EnphaseEVClient) -> tuple[str | None, str | None]:
     """Return the preferred HEMS bearer token and resolved user id."""
 
-    bearer = self._bearer() or self._eauth
+    bearer = _select_hems_bearer(self)
     return bearer, _jwt_user_id(bearer)
+
+
+def hems_retry_headers(
+    self: EnphaseEVClient, rejected_authorization: str | None, revision: int
+) -> dict[str, str] | None:
+    """Retry only a rejected manager bearer from the same credential revision."""
+    manager = self._bearer()
+    if (
+        revision != self.credential_revision
+        or not manager
+        or rejected_authorization != f"Bearer {manager}"
+    ):
+        return None
+    alternate = _select_hems_bearer(self, retry=True)
+    if not alternate:
+        return None
+    return _build_hems_headers(self, alternate, _jwt_user_id(alternate))
 
 
 def _hems_headers(self: EnphaseEVClient) -> dict[str, str]:
     """Return headers for HEMS read endpoints."""
 
+    return _build_hems_headers(self, *self._hems_auth_context())
+
+
+def _build_hems_headers(
+    self: EnphaseEVClient, bearer: str | None, username: str | None
+) -> dict[str, str]:
+    """Build a fresh request from the entry headers and selected identity."""
     headers = dict(self._h)
     headers["Accept"] = "application/json"
     headers["Origin"] = BASE_URL
-    bearer, username = self._hems_auth_context()
     if bearer:
         headers["Authorization"] = f"Bearer {bearer}"
     if username:

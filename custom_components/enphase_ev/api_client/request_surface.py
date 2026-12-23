@@ -16,12 +16,13 @@ from ..api_models import (
     TextResponse,
 )
 from ..cloud_retry import retry_after_seconds
-from ..const import BASE_URL
+from ..const import BASE_URL, HEMS_API_BASE_URL
 from ..log_redaction import (
     redact_site_id,
     redact_text,
 )
 from ..request_metrics import record_request_attempt
+from .header_surface import hems_retry_headers
 from .vpp_auth import select_vpp_fallback
 from .errors import (
     EnphaseLoginWallUnauthorized,
@@ -259,6 +260,9 @@ async def _json(
     )
     allow_empty_success = bool(kwargs.pop("allow_empty_success", False))
     vpp_token_fallback = bool(kwargs.pop("vpp_token_fallback", False))
+    hems_token_fallback = bool(kwargs.pop("hems_token_fallback", False))
+    credential_revision = self.credential_revision if hems_token_fallback else None
+    rejected_hems_auth: tuple[str | None, int] | None = None
     attempt = 0
     request_label = _request_label(method, url)
     safe_request_label = redact_text(
@@ -292,6 +296,13 @@ async def _json(
                     **({"guarded_write": True} if on_dispatch is not None else {}),
                 ) as request_session:
                     check_enlighten_read_admission()
+                    if rejected_hems_auth is not None:
+                        # Recheck expiry and credential revision after response cleanup
+                        # and any wait for read admission, immediately before dispatch.
+                        alternate = hems_retry_headers(self, *rejected_hems_auth)
+                        if alternate is None:
+                            raise HttpUnauthorized()
+                        base_headers = alternate
                     request_kwargs = kwargs
                     if on_dispatch is not None:
                         if isinstance(
@@ -378,12 +389,27 @@ async def _json(
                                     "Received 401 for %s with no stored-credential refresh available",
                                     safe_request_label,
                                 )
-                            if (
-                                vpp_token_fallback
-                                and not allow_reauth
+                            can_retry_with_alternate = (
+                                not allow_reauth
                                 and attempt == 0
                                 and retry_after is None
+                            )
+                            if (
+                                credential_revision is not None
+                                and can_retry_with_alternate
+                                and r.status == 401
+                                and url.startswith(HEMS_API_BASE_URL)
+                                and method == "GET"
+                                and allow_replay
                             ):
+                                rejected_hems_auth = (
+                                    base_headers.get("Authorization"),
+                                    credential_revision,
+                                )
+                                extra_headers = None
+                                attempt += 1
+                                continue
+                            if vpp_token_fallback and can_retry_with_alternate:
                                 diagnostics = dict(
                                     self._vpp_credential_diagnostics or {}
                                 )
