@@ -79,11 +79,16 @@ def is_transport_failure(error: BaseException | None) -> bool:
     )
 
 
-def transient_backoff_delay(failures: int) -> float:
-    """Back off transient reads for one to fifteen minutes with positive jitter."""
-    return float(
-        min(900.0, 60.0 * 2 ** min(max(failures - 1, 0), 4) * random.uniform(1.0, 1.1))
-    )
+def transient_backoff_delay(
+    failures: int,
+    *,
+    max_multiplier: float = 1.1,
+    capped_range: tuple[float, float] = (810.0, 900.0),
+) -> float:
+    """Jitter the first four exponential delays, then resample within the cap."""
+    if failures >= 5:
+        return random.uniform(*capped_range)
+    return float(60.0 * 2 ** max(failures - 1, 0) * random.uniform(1.0, max_multiplier))
 
 
 def retry_after_seconds(

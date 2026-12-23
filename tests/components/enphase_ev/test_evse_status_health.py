@@ -13,7 +13,7 @@ from homeassistant.helpers.update_coordinator import UpdateFailed
 from multidict import CIMultiDict, CIMultiDictProxy
 from yarl import URL
 
-from custom_components.enphase_ev import evse_status_health as health_mod
+from custom_components.enphase_ev import cloud_retry, evse_status_health as health_mod
 from custom_components.enphase_ev.const import (
     ISSUE_CLOUD_ERRORS,
     ISSUE_EVSE_STATUS_UNAVAILABLE,
@@ -56,7 +56,7 @@ def status_clock(monkeypatch):
     clock = SimpleNamespace(now=NOW, mono=100.0)
     monkeypatch.setattr(health_mod.dt_util, "utcnow", lambda: clock.now)
     monkeypatch.setattr(health_mod.time, "monotonic", lambda: clock.mono)
-    monkeypatch.setattr(health_mod.random, "uniform", lambda *_: 1.0)
+    monkeypatch.setattr(cloud_retry.random, "uniform", min)
 
     def schedule(_hass, delay, callback):
         cancel = Mock()
@@ -210,14 +210,23 @@ async def test_status_history_survives_restart_and_setup_retry(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("sample", "initial_delays"),
+    [(min, [60, 120, 240, 480]), (max, [75, 150, 300, 600])],
+)
 async def test_status_retries_are_bounded_and_respect_retry_after(
-    coordinator_factory, status_clock
+    coordinator_factory, status_clock, monkeypatch, sample, initial_delays
 ):
     clock, timers = status_clock
     health = coordinator_factory().evse_status_health
-    for index in range(20):
+    monkeypatch.setattr(cloud_retry.random, "uniform", sample)
+    for delay in initial_delays:
         await health.async_failure(server_error())
-        assert timers[-1][0] <= 600
+        assert timers[-1][0] == delay
+    for bound, delay in [(min, 480), (max, 600)] * 8:
+        monkeypatch.setattr(cloud_retry.random, "uniform", bound)
+        await health.async_failure(server_error())
+        assert timers[-1][0] == delay
     assert len(health.diagnostics()["failures"]) == 16
     await health.async_failure(server_error(headers={"Retry-After": "1800"}))
     assert timers[-1][0] == 1800

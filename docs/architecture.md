@@ -1654,8 +1654,9 @@ flows eligible for publication. A HEMS response advances its watermark only
 when it fills a device channel with usable buckets.
 
 Site-energy and EVSE timeseries transport/general fetch failures use independent
-transient streaks with local delays of 60, 120, 240, 480 and at most 900 seconds,
-including up to ten percent positive jitter below the cap.
+transient streaks with local delays of 60, 120, 240 and 480 seconds plus up to
+ten percent positive jitter. From the fifth failure onward, each retry uses
+a fresh random delay between 810 and 900 seconds.
 For lifetime energy, latest power, battery status and settings, battery schedules,
 tariffs, site inventory and inverter reads (including dashboard inventory and
 parameter telemetry), a first connection error or timeout caps the local delay
@@ -1731,8 +1732,10 @@ bounds historical readings. Health, phase and connectivity also expire ten
 minutes after the charger report. These observations cannot confirm commands,
 supply charging or plug state, or establish a meter reset.
 
-Retries start at approximately one minute and grow to a maximum locally chosen
-wait of ten minutes, with jitter. A longer provider `Retry-After` takes precedence.
+Charger status retries use local delays of 60, 120, 240 and 480 seconds plus
+up to 25 percent positive jitter. From the fifth failure onward, each retry uses
+a fresh random delay between 480 and 600 seconds. A longer provider
+`Retry-After` takes precedence.
 An independent entry-owned timer requests recovery without pausing sibling polls;
 unload cancels it. HTTP 429 retains the existing shared rate-limit cooldown, and
 HTTP 5xx does not trigger reauthentication.

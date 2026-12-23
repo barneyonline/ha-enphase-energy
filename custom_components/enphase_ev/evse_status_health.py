@@ -5,7 +5,6 @@ from __future__ import annotations
 import logging
 import asyncio
 from collections.abc import Callable
-import random
 import re
 import time
 from dataclasses import dataclass
@@ -18,7 +17,7 @@ from homeassistant.helpers.event import async_call_later
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 
-from .cloud_retry import ReadCooldown, retry_after_delay
+from .cloud_retry import ReadCooldown, retry_after_delay, transient_backoff_delay
 from .const import DOMAIN
 
 _LOGGER = logging.getLogger(__name__)
@@ -185,11 +184,8 @@ class EvseStatusHealth:
         self._consecutive_failures += 1
         # Server errors differ from account-wide 429 limits. Bound locally chosen
         # recovery delays to ten minutes, while respecting longer provider waits.
-        delay = min(
-            600.0,
-            60.0
-            * 2 ** min(self._consecutive_failures - 1, 4)
-            * random.uniform(1.0, 1.25),
+        delay = transient_backoff_delay(
+            self._consecutive_failures, max_multiplier=1.25, capped_range=(480.0, 600.0)
         )
         delay = max(delay, retry_after_delay(error) or 0.0)
         self._schedule(delay)

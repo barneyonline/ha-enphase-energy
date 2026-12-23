@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+### 🐛 Bug fixes
+
+- Keep charger status and cloud read retries staggered during prolonged Enphase outages. Longer retry delays requested by Enphase still take precedence. (#1119)
+
 ## v5.8.8 - 2026-12-22
 
 ### 🐛 Bug fixes
