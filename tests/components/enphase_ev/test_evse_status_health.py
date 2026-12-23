@@ -183,6 +183,7 @@ async def test_status_history_survives_restart_and_setup_retry(
     assert restored.last_success_utc == NOW.isoformat()
     diag = await async_get_config_entry_diagnostics(hass, config_entry)
     saved = diag["charger_status"]
+    assert set(saved) == {"last_success_utc", "next_retry_utc", "failures"}
     assert saved["next_retry_utc"] == (NOW + timedelta(seconds=60)).isoformat()
     assert saved["failures"][0]["request_id"] == REQUEST_ID
     assert saved["failures"][0]["error_code"] == "INTERNAL_SERVER_ERROR"
@@ -207,6 +208,74 @@ async def test_status_history_survives_restart_and_setup_retry(
     restored.stop()
     expired.stop()
     recovered.stop()
+
+
+@pytest.mark.asyncio
+async def test_status_outage_logs_once_across_restart_and_staged_recovery(
+    coordinator_factory, status_clock, caplog
+):
+    clock, _ = status_clock
+    coord = coordinator_factory()
+    health = coord.evse_status_health
+    caplog.set_level("DEBUG", logger=health_mod.__name__)
+    await health.async_success()
+    await health.async_failure(server_error(headers={"X-Request-ID": REQUEST_ID}))
+    for _ in range(16):
+        clock.now += timedelta(minutes=10)
+        await health.async_failure(server_error())
+    health.stop()
+    restored = EvseStatusHealth(coord)
+    await restored.async_restore()
+    clock.now += timedelta(minutes=10)
+    await restored.async_failure(server_error(503, {"Retry-After": "900"}))
+    clock.now += timedelta(seconds=900)
+    await restored.async_success(publish=False)
+    assert not restored.available
+    assert "recovered after 11100 seconds" in caplog.text
+    restarted = EvseStatusHealth(coord)
+    await restarted.async_restore()
+    assert restarted.available
+    await restarted.async_success()
+    restored.publish_success()
+    await restored.async_success()
+    await restored.async_failure(server_error())
+    restored.stop()
+
+    logs = [
+        (r.levelname, r.message)
+        for r in caplog.records
+        if r.name == health_mod.__name__
+    ]
+    assert [level for level, _ in logs] == [
+        "WARNING",
+        *(["DEBUG"] * 17),
+        "INFO",
+        "WARNING",
+    ]
+    first_warning, *retries, recovery, _ = [message for _, message in logs]
+    assert "HTTP 500" in first_warning
+    assert (NOW + timedelta(seconds=60)).isoformat() in first_warning
+    assert "HTTP 503" in retries[-1]
+    assert clock.now.isoformat() in retries[-1]
+    assert "failed requests: 18" in recovery
+    for secret in ("private-site", "secret-cookie", "password", REQUEST_ID):
+        assert secret not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_status_recovery_from_legacy_history(
+    coordinator_factory, status_clock, monkeypatch, caplog
+):
+    saved = {
+        "next_retry_utc": NOW.isoformat(),
+        "failures": [{"failed_at": NOW.isoformat(), "http_status": 500}],
+    }
+    monkeypatch.setattr(health_mod.Store, "async_load", AsyncMock(return_value=saved))
+    health = coordinator_factory().evse_status_health
+    caplog.set_level("INFO", logger=health_mod.__name__)
+    await health.async_restore()
+    await health.async_success()
+    assert "EV charger status recovered" in caplog.messages
 
 
 @pytest.mark.asyncio
