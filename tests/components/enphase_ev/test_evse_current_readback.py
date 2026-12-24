@@ -438,7 +438,7 @@ def test_native_current_power_estimation(
     )
     runtime = coord.evse_runtime
     if explicit is not None:
-        runtime._explicit_session_amps[RANDOM_SERIAL] = explicit  # noqa: SLF001
+        runtime._session_start_amps[RANDOM_SERIAL] = explicit  # noqa: SLF001
 
     # Simulate the readback arriving in the new refresh before coord.data changes.
     old = coord.data[RANDOM_SERIAL].copy()
@@ -477,3 +477,117 @@ def test_native_current_power_estimation(
             if session is not None
             else explicit if explicit is not None else default
         )
+
+
+@pytest.mark.asyncio
+async def test_native_current_unknown_mode_blocks_legacy_restart(coordinator_factory):
+    coord = _native_current_coordinator(coordinator_factory, charging=True)
+    number = ChargingAmpsNumber(coord, RANDOM_SERIAL)
+    assert number.native_value == 8
+    coord.data[RANDOM_SERIAL].pop("charge_mode_pref")
+    coord.client.set_default_charge_level = AsyncMock()
+    coord.schedule_amp_restart = MagicMock()
+    coord.async_stop_charging = AsyncMock()
+    coord.client.start_charging = AsyncMock()
+    assert not number.available
+    with pytest.raises(ServiceValidationError):
+        await number.async_set_native_value(12)
+    coord.data[RANDOM_SERIAL].update(plugged=True, charging=False)
+    with pytest.raises(ServiceValidationError):
+        await coord.async_start_charging(RANDOM_SERIAL)
+    await coord.evse_runtime.async_restart_after_amp_change(RANDOM_SERIAL, 0)
+    coord.client.set_default_charge_level.assert_not_awaited()
+    coord.schedule_amp_restart.assert_not_called()
+    coord.async_stop_charging.assert_not_awaited()
+    coord.client.start_charging.assert_not_awaited()
+
+
+@pytest.mark.parametrize("gen1", [None, True])
+def test_native_current_rechecks_generation_evidence(coordinator_factory, gen1):
+    coord = _native_current_coordinator(coordinator_factory)
+    runtime = coord.evse_runtime
+    assert runtime.native_default_charge_control(RANDOM_SERIAL)
+    coord._parse_evse_feature_flags_payload(  # noqa: SLF001
+        {"data": {RANDOM_SERIAL: {"evse_charge_level_gen1": gen1}}}
+    )
+    assert runtime.native_default_charge_control(RANDOM_SERIAL) is (gen1 is None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("new_mode", ["MANUAL_CHARGING", None])
+async def test_native_legacy_slider_refresh_discovers_manual_or_unknown(
+    coordinator_factory, new_mode
+):
+    coord = _native_current_coordinator(
+        coordinator_factory, charge_mode_pref="SCHEDULED_CHARGING", charging=True
+    )
+
+    async def refresh():
+        coord.data[RANDOM_SERIAL]["charge_mode_pref"] = new_mode
+
+    coord.async_request_refresh = AsyncMock(side_effect=refresh)
+    coord.schedule_amp_restart = MagicMock()
+    coord.async_stop_charging = AsyncMock()
+    await ChargingAmpsNumber(coord, RANDOM_SERIAL).async_set_native_value(12)
+    coord.schedule_amp_restart.assert_not_called()
+    await coord.evse_runtime.async_restart_after_amp_change(RANDOM_SERIAL, 0)
+    coord.async_stop_charging.assert_not_awaited()
+
+
+@pytest.mark.parametrize("gen1", [False, True])
+@pytest.mark.parametrize("fallback", [False, True])
+def test_native_power_window_keeps_previous_limit_until_meter_advances(
+    coordinator_factory, gen1, fallback
+):
+    from datetime import UTC, datetime, timedelta
+
+    from custom_components.enphase_ev.evse_power import EvseLifetimeObservation
+    from custom_components.enphase_ev.sensor import EnphasePowerSensor
+
+    coord = _native_current_coordinator(
+        coordinator_factory,
+        gen1,
+        default_charge_level=16,
+        charging_level=16,
+        actual_charging=True,
+        charging=True,
+        operating_v=230,
+        lifetime_kwh=40.0,
+    )
+    runtime = coord.evse_runtime
+    sensor = EnphasePowerSensor(coord, RANDOM_SERIAL)
+    sensor.async_write_ha_state = MagicMock()
+    start = datetime(2026, 12, 24, 8, 0, tzinfo=UTC)
+
+    def publish(minute, current, energy, *, lifetime=True):
+        old = coord.data[RANDOM_SERIAL]
+        entry = {
+            **old,
+            "default_charge_level": current,
+            "charging_level": current,
+            "lifetime_kwh": energy,
+            "sampled_at_ts": (start + timedelta(minutes=minute)).timestamp(),
+        }
+        if not fallback:
+            observed = start + timedelta(minutes=minute)
+            runtime.apply_power_observation(
+                RANDOM_SERIAL,
+                entry,
+                old,
+                has_live_charging_state=True,
+                lifetime=(
+                    EvseLifetimeObservation(observed, observed + timedelta(minutes=5))
+                    if lifetime
+                    else None
+                ),
+            )
+        coord.data[RANDOM_SERIAL] = entry
+        # The entity caches its row until the coordinator notifies listeners.
+        sensor._handle_coordinator_update()  # noqa: SLF001
+        return sensor.native_value
+
+    assert publish(0, 16, 40.0) == 0
+    assert publish(4, 6, 40.0, lifetime=False) == 0
+    assert publish(5, 6, 40.25) == (3000 if not gen1 else 1380)
+    # The next complete interval is capped by the new current.
+    assert publish(10, 6, 40.5) == 1380

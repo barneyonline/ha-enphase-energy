@@ -380,18 +380,29 @@ charging session. An implicit start omits `chargingLevel`; an explicit start
 service argument still requests the supplied current. The runtime keeps an
 accepted explicit limit separate from the transport cache and reuses it when
 automatically resuming the same intent. A successful Stop, observed disconnect,
-new accepted implicit Start, charger removal or runtime unload clears it.
+charger removal or runtime unload clears it. A new accepted connector-only
+Manual start records the absence of an override explicitly. Native automatic
+recovery is skipped when the original start intent is unknown, including after
+reload, rather than potentially increasing an explicit limit. A disconnect
+requires fresh, explicit plug-state evidence after a known connection; missing
+telemetry or a synthetic disconnected flag from normalization cannot clear it.
 An invalid explicit limit is not silently dropped or increased on resume.
 The Current Amps sensor prefers the active session current, then the explicit
 session limit, then the confirmed default. Native Manual power estimation uses
 the same current precedence against the new refresh row rather than the old
-published snapshot. Missing configuration falls back to hardware throughput
+published snapshot. A cumulative energy window retains its highest observed
+native current ceiling until the meter baseline advances, so decreasing the
+current does not truncate energy measured before the change. Missing
+configuration falls back to hardware throughput
 limits instead of a stale transport cache. Neither path treats the synthetic
 last-set value as the native default. Active safe limits still take
 precedence for the Current Amps sensor. Scheduled, Green and Smart modes and chargers without the required
 capability evidence keep the existing behavior. If native support was discovered
 in this runtime and configuration becomes unavailable, the Manual control must
-not silently fall back to a restart. Automations that relied on a temporary
+not silently fall back to a restart. An unknown charge mode also blocks
+implicit starts and legacy current writes or queued restarts on known native
+chargers. An explicitly true Gen1 flag invalidates cached native detection.
+Automations that relied on a temporary
 start-current override should use the explicit start service argument instead.
 
 

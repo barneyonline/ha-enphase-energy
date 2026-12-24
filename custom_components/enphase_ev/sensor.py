@@ -2158,6 +2158,7 @@ class EnphasePowerSensor(EnphaseBaseEntity, SensorEntity, RestoreEntity):  # typ
         self._last_power_w: int = 0
         self._last_window_s: float | None = None
         self._last_method: str = "seeded"
+        self._native_window_limit_w: int | None = None
         self._max_throughput_w: int = self._STATIC_MAX_WATTS
         self._max_throughput_unbounded_w: int = self._STATIC_MAX_WATTS
         self._max_throughput_source: str = "static_default"
@@ -2409,6 +2410,9 @@ class EnphasePowerSensor(EnphaseBaseEntity, SensorEntity, RestoreEntity):  # typ
         method = data.get("derived_power_method")
         self._last_method = str(method) if method is not None else "seeded"
         self._last_reset_at = self._parse_timestamp(data.get("derived_last_reset_at"))
+        self._native_window_limit_w = self._as_int(
+            data.get("derived_native_window_limit_w")
+        )
         self._max_throughput_w = (
             self._as_int(data.get("derived_power_max_throughput_w"))
             or self._STATIC_MAX_WATTS
@@ -2476,6 +2480,17 @@ class EnphasePowerSensor(EnphaseBaseEntity, SensorEntity, RestoreEntity):  # typ
             max_topology,
             max_phase_multiplier,
         ) = self._resolve_max_throughput(data)
+        runtime = getattr(self._coord, "evse_runtime", None)
+        native_current = (
+            runtime is not None
+            and runtime.native_manual_charge_control(self._sn) is True
+        )
+        if native_current:
+            self._native_window_limit_w = max(
+                max_watts, self._native_window_limit_w or 0
+            )
+        else:
+            self._native_window_limit_w = None
         self._max_throughput_w = max_watts
         self._max_throughput_unbounded_w = max_unbounded
         self._max_throughput_source = max_source
@@ -2498,12 +2513,14 @@ class EnphasePowerSensor(EnphaseBaseEntity, SensorEntity, RestoreEntity):  # typ
 
         if lifetime is None:
             if not is_charging:
+                self._native_window_limit_w = max_watts if native_current else None
                 self._last_power_w = 0
                 self._last_method = "idle"
                 self._last_window_s = None
             return self._last_power_w
 
         if self._last_lifetime_kwh is None:
+            self._native_window_limit_w = max_watts if native_current else None
             self._last_lifetime_kwh = lifetime
             self._last_energy_ts = sample_ts
             self._last_power_w = 0
@@ -2517,6 +2534,7 @@ class EnphasePowerSensor(EnphaseBaseEntity, SensorEntity, RestoreEntity):  # typ
             reset_drop_kwh=self._RESET_DROP_KWH,
         )
         if reset_detected:
+            self._native_window_limit_w = max_watts if native_current else None
             self._last_lifetime_kwh = lifetime
             self._last_energy_ts = sample_ts
             self._last_power_w = 0
@@ -2525,6 +2543,7 @@ class EnphasePowerSensor(EnphaseBaseEntity, SensorEntity, RestoreEntity):  # typ
             self._last_reset_at = sample_ts
             return 0
         if not is_charging:
+            self._native_window_limit_w = max_watts if native_current else None
             self._last_lifetime_kwh = lifetime
             self._last_energy_ts = sample_ts
             self._last_power_w = 0
@@ -2543,8 +2562,9 @@ class EnphasePowerSensor(EnphaseBaseEntity, SensorEntity, RestoreEntity):  # typ
             delta_kwh,  # type: ignore[arg-type]
             window_s=window_s,
             floor_zero=True,
-            max_watts=self._max_throughput_w,
+            max_watts=self._native_window_limit_w or self._max_throughput_w,
         )
+        self._native_window_limit_w = max_watts if native_current else None
         self._last_method = "lifetime_energy_window"
         self._last_window_s = window_s
         self._last_lifetime_kwh = lifetime

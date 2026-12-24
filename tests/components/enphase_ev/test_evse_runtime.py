@@ -4050,9 +4050,10 @@ async def test_native_default_current_start_payload(
 
 
 @pytest.mark.parametrize("gen1", [False, True])
+@pytest.mark.parametrize("known_intent", [False, True])
 @pytest.mark.usefixtures("loopback_sockets")
 async def test_native_default_current_auto_resume_payload(
-    coordinator_factory, monkeypatch, gen1
+    coordinator_factory, monkeypatch, gen1, known_intent
 ):
     """Auto-resume shares the generation-aware implicit start policy."""
     coord = coordinator_factory()
@@ -4073,17 +4074,25 @@ async def test_native_default_current_auto_resume_payload(
     coord.evse_runtime.set_charge_mode_cache(serial, "MANUAL_CHARGING")
     coord.set_desired_charging(serial, True)
     coord.async_request_refresh = AsyncMock()
+    coord.async_start_streaming = AsyncMock()
     requests = []
 
     async def start(request):
         requests.append(await request.json())
-        return web.json_response({"status": "not_ready"})
+        return web.json_response({"status": "ok"})
 
     async with _serve_guarded_charger_requests(coord, monkeypatch, start):
+        if known_intent:
+            await coord.async_start_charging(serial)
+            requests.clear()
         await coord.evse_runtime.async_auto_resume(serial)
-    assert requests == [
-        {"chargingLevel": 16, "connectorId": 1} if gen1 else {"connectorId": 1}
-    ]
+    if gen1:
+        assert requests == [{"chargingLevel": 16, "connectorId": 1}]
+    elif known_intent:
+        assert requests == [{"connectorId": 1}]
+    else:
+        # A fresh runtime has no evidence that the earlier start was implicit.
+        assert not requests
 
 
 @pytest.mark.parametrize(
@@ -4097,6 +4106,19 @@ async def test_native_default_current_auto_resume_payload(
         ("rejected", 6),
         ("incomplete_status", 6),
         ("missing_plug_status", 6),
+        ("wrapped_missing_plug", 6),
+        ("wrapped_unknown_plug", 6),
+        ("wrapped_connected", 6),
+        ("wrapped_disconnected", None),
+        ("wrapped_gap_then_disconnect", None),
+        ("repeated_disconnect", 6),
+        ("untimed_disconnect", 6),
+        ("older_disconnect", 6),
+        ("empty_status_then_stale_disconnect", 6),
+        ("prestart_stale_disconnect", 6),
+        ("raw_missing_plug", 6),
+        ("raw_connector_connected", 6),
+        ("raw_connector_disconnected", None),
         ("still_plugged", 6),
         ("old_unplugged", 6),
         ("unplugged", None),
@@ -4114,7 +4136,7 @@ async def test_native_explicit_current_intent_lifecycle(
     serial = coord.iter_serials()[0]
     row = coord.data[serial]
     row.update(
-        plugged=True,
+        plugged=action != "old_unplugged",
         charging_amps_supported=True,
         default_charge_level_supported=True,
         default_charge_level_supported_source="charger_config",
@@ -4139,8 +4161,26 @@ async def test_native_explicit_current_intent_lifecycle(
             requests.append(await request.json())
         return web.json_response(response)
 
+    stamp = dt_util.utcnow() - timedelta(minutes=2)
+    if action == "prestart_stale_disconnect":
+        runtime.record_auto_resume_status(
+            [
+                {
+                    "sn": serial,
+                    "pluggedIn": True,
+                    "status_reported_at": stamp.isoformat(),
+                }
+            ],
+            authoritative=True,
+        )
+
     async with _serve_guarded_charger_requests(coord, monkeypatch, command):
-        assert await coord.async_start_charging(serial, requested_amps=6) == response
+        assert (
+            await coord.async_start_charging(
+                serial, requested_amps=6, allow_unplugged=action == "old_unplugged"
+            )
+            == response
+        )
         assert requests == [{"chargingLevel": 6, "connectorId": 1}]
         # A previous transport cache or unrelated setpoint must not replace intent.
         coord.last_set_amps[serial] = 12
@@ -4181,6 +4221,102 @@ async def test_native_explicit_current_intent_lifecycle(
                 authoritative=action != "incomplete_status",
             )
             coord.data[serial]["plugged"] = True
+        elif action in (
+            "wrapped_gap_then_disconnect",
+            "repeated_disconnect",
+            "untimed_disconnect",
+            "older_disconnect",
+            "empty_status_then_stale_disconnect",
+        ):
+            stamp = dt_util.utcnow() - timedelta(minutes=2)
+            runtime.record_auto_resume_status(
+                [
+                    {
+                        "sn": serial,
+                        "pluggedIn": True,
+                        "status_reported_at": stamp.isoformat(),
+                    }
+                ],
+                authoritative=True,
+            )
+            if action == "wrapped_gap_then_disconnect":
+                with monkeypatch.context() as patch:
+                    patch.setattr(
+                        coord.client,
+                        "_json",
+                        AsyncMock(
+                            return_value={"data": {"chargers": [{"sn": serial}]}}
+                        ),
+                    )
+                    status = await coord.client.status()
+                runtime.record_auto_resume_status(
+                    status["evChargerData"], authoritative=True
+                )
+                # The coordinator publishes the normalized synthetic false.
+                coord.data[serial]["plugged"] = False
+                report_time = stamp + timedelta(seconds=30)
+            elif action == "empty_status_then_stale_disconnect":
+                runtime.record_auto_resume_status([], authoritative=True)
+                report_time = stamp
+            elif action == "repeated_disconnect":
+                report_time = stamp
+            elif action == "older_disconnect":
+                report_time = stamp - timedelta(seconds=1)
+            else:
+                report_time = None
+            runtime.record_auto_resume_status(
+                [
+                    {
+                        "sn": serial,
+                        "pluggedIn": False,
+                        "status_reported_at": (
+                            report_time.isoformat() if report_time is not None else None
+                        ),
+                    }
+                ],
+                authoritative=True,
+            )
+            coord.data[serial]["plugged"] = True
+        elif action == "prestart_stale_disconnect":
+            # The start must inherit the preexisting status timestamp, even if
+            # later complete responses temporarily omit this charger.
+            runtime.record_auto_resume_status([], authoritative=True)
+            runtime.record_auto_resume_status(
+                [
+                    {
+                        "sn": serial,
+                        "pluggedIn": False,
+                        "status_reported_at": stamp.isoformat(),
+                    }
+                ],
+                authoritative=True,
+            )
+        elif action.startswith(("wrapped_", "raw_")):
+            plug_fields = {
+                "wrapped_missing_plug": {},
+                "wrapped_unknown_plug": {"pluggedIn": "unknown"},
+                "wrapped_connected": {"connectors": [{"pluggedIn": True}]},
+                "wrapped_disconnected": {"pluggedIn": "false"},
+                "raw_missing_plug": {},
+                "raw_connector_connected": {"connectors": [{"pluggedIn": True}]},
+                "raw_connector_disconnected": {"connectors": [{"pluggedIn": False}]},
+            }[action]
+            rows = [{"sn": serial, **plug_fields}]
+            wrapped = action.startswith("wrapped_")
+            status_payload = (
+                {"data": {"chargers": rows}} if wrapped else {"evChargerData": rows}
+            )
+            # Exercise the actual API normalization; the wrapped response
+            # synthesizes pluggedIn even when no explicit flag was reported.
+            with monkeypatch.context() as patch:
+                patch.setattr(
+                    coord.client, "_json", AsyncMock(return_value=status_payload)
+                )
+                status = await coord.client.status()
+            runtime.record_auto_resume_status(
+                status["evChargerData"], authoritative=True
+            )
+            coord.data[serial]["plugged"] = True
         elif action == "stop":
             await coord.async_stop_charging(serial)
         elif action == "prune":
@@ -4202,7 +4338,10 @@ async def test_native_explicit_current_intent_lifecycle(
         payload = {"connectorId": 1}
         if expected is not None:
             payload["chargingLevel"] = expected
-        assert requests == [payload]
+        if expected is None and action != "new_implicit":
+            assert not requests
+        else:
+            assert requests == [payload]
 
 
 @pytest.mark.usefixtures("loopback_sockets")
@@ -4250,3 +4389,49 @@ def test_native_current_missing_coordinator_snapshot(coordinator_factory, data):
     coord.data = data
     assert not coord.evse_runtime.native_default_charge_control(serial)
     assert coord.evse_runtime.native_default_charge_level(serial) is None
+
+
+@pytest.mark.usefixtures("loopback_sockets")
+async def test_native_implicit_start_rechecks_unknown_mode_before_dispatch(
+    coordinator_factory, monkeypatch
+):
+    """Losing mode evidence after preparation must prevent the transport write."""
+    coord = coordinator_factory()
+    serial = coord.iter_serials()[0]
+    coord.data[serial].update(
+        charge_mode_pref="MANUAL_CHARGING",
+        default_charge_level_supported=True,
+        default_charge_level_supported_source="charger_config",
+        default_charge_level=8,
+        charging_amps_supported=True,
+        plugged=True,
+        charging=False,
+    )
+    monkeypatch.setattr(
+        coord, "evse_feature_flag_enabled", MagicMock(return_value=False)
+    )
+    original_start = coord.client.start_charging
+    requests = []
+
+    async def lose_mode(*args, **kwargs):
+        coord.data[serial].pop("charge_mode_pref")
+        return await original_start(*args, **kwargs)
+
+    async def respond(request):
+        requests.append(await request.json())
+        return web.json_response({"status": "ok"})
+
+    async with _serve_guarded_charger_requests(coord, monkeypatch, respond):
+        monkeypatch.setattr(
+            coord.client, "start_charging", AsyncMock(side_effect=lose_mode)
+        )
+        with pytest.raises(ServiceValidationError) as error:
+            await coord.evse_runtime.async_issue_start_charging(
+                serial,
+                8,
+                ChargeModeStartPreferences(mode="MANUAL_CHARGING", include_level=True),
+            )
+
+    assert error.value.translation_key == "charger_status_unavailable"
+    coord.client.start_charging.assert_awaited_once()
+    assert not requests

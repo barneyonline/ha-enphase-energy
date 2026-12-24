@@ -460,6 +460,8 @@ class ChargingAmpsNumber(EnphaseBaseEntity, NumberEntity):  # type: ignore[misc]
     @property
     def available(self) -> bool:
         runtime = self._coord.evse_runtime
+        if runtime.native_current_mode_unknown(self._sn):
+            return False
         if runtime.native_manual_charge_control(self._sn):
             return super().available and runtime.native_default_charge_control_ready(
                 self._sn
@@ -524,6 +526,10 @@ class ChargingAmpsNumber(EnphaseBaseEntity, NumberEntity):  # type: ignore[misc]
     async def async_set_native_value(self, value: float) -> None:
         require_evse_control_status(self._coord, self._sn)
         runtime = self._coord.evse_runtime
+        if runtime.native_current_mode_unknown(self._sn):
+            raise ServiceValidationError(
+                translation_domain=DOMAIN, translation_key="charger_status_unavailable"
+            )
         if runtime.native_manual_charge_control(self._sn):
             if not runtime.native_default_charge_control_ready(self._sn):
                 raise ServiceValidationError(
@@ -539,8 +545,11 @@ class ChargingAmpsNumber(EnphaseBaseEntity, NumberEntity):  # type: ignore[misc]
         # Start actions (switch/button/service) will use this setpoint.
         self._coord.set_last_set_amps(self._sn, amps)
         await self._coord.async_request_refresh()
-        if bool(self.data.get("charging")) and evse_amp_control_applicable(
-            self._coord, self._sn
+        if (
+            bool(self.data.get("charging"))
+            and evse_amp_control_applicable(self._coord, self._sn)
+            and not runtime.native_manual_charge_control(self._sn)
+            and not runtime.native_current_mode_unknown(self._sn)
         ):
             # Restart the active session so the updated amps take effect
             self._coord.schedule_amp_restart(self._sn, expected_token=intent)

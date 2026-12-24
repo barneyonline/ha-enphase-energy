@@ -271,6 +271,15 @@ def build_evse_power_snapshot(
     lifetime = _power_as_float(current_entry.get("lifetime_kwh"))
     is_charging = _is_actually_charging(current_entry)
     previous_is_charging = _known_previous_charging_state(previous_entry)
+    # A cumulative energy interval may straddle a native current change.
+    # Retain the highest observed ceiling until its energy baseline advances.
+    native_current = current_entry.get("native_manual_current") is True
+    window_max_watts = max_watts
+    if native_current:
+        window_max_watts = max(
+            max_watts, _power_as_int(previous.get("derived_native_window_limit_w")) or 0
+        )
+        snapshot["derived_native_window_limit_w"] = max_watts
 
     last_power_w = _power_as_int(previous.get("derived_power_w"))
     if last_power_w is None:
@@ -309,6 +318,12 @@ def build_evse_power_snapshot(
                 "derived_power_max_throughput_phase_multiplier": max_phase_multiplier,
             }
         )
+        if native_current:
+            snapshot["derived_native_window_limit_w"] = (
+                window_max_watts if is_charging else max_watts
+            )
+        else:
+            snapshot.pop("derived_native_window_limit_w", None)
         if not is_charging:
             snapshot["derived_power_w"] = 0
             snapshot["derived_power_method"] = "idle"
@@ -339,6 +354,8 @@ def build_evse_power_snapshot(
         return snapshot
 
     if lifetime is None or sample_ts is None:
+        if native_current and is_charging:
+            snapshot["derived_native_window_limit_w"] = window_max_watts
         if lifetime is not None:
             snapshot["derived_last_lifetime_kwh"] = lifetime
         if not is_charging:
@@ -374,6 +391,8 @@ def build_evse_power_snapshot(
         return snapshot
 
     if delta_kwh <= 0.0005:
+        if native_current:
+            snapshot["derived_native_window_limit_w"] = window_max_watts
         return snapshot
 
     window_s = (
@@ -382,8 +401,8 @@ def build_evse_power_snapshot(
         else 300.0
     )
     watts = int(round((delta_kwh * 3_600_000.0) / window_s))
-    if watts > max_watts:
-        watts = max_watts
+    if watts > window_max_watts:
+        watts = window_max_watts
     snapshot["derived_power_w"] = watts
     snapshot["derived_power_method"] = "lifetime_energy_window"
     snapshot["derived_power_window_seconds"] = window_s
