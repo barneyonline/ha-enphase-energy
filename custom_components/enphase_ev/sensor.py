@@ -2348,6 +2348,9 @@ class EnphasePowerSensor(EnphaseBaseEntity, SensorEntity, RestoreEntity):  # typ
     def _resolve_max_throughput(
         self, data: dict[str, Any]
     ) -> tuple[int, str, float | None, float, int, str, float]:
+        runtime = getattr(self._coord, "evse_runtime", None)
+        if runtime is not None:
+            data = runtime.power_current_inputs(self._sn, data)
         voltage = self._as_float(data.get("operating_v"))
         if voltage is None or voltage <= 0:
             voltage = self._as_float(data.get("nominal_v"))
@@ -2636,6 +2639,7 @@ class EnphaseChargingLevelSensor(EnphaseBaseEntity, SensorEntity):  # type: igno
                 session_level = self._coerce_amp(data.get("session_charge_level"))
                 if session_level is not None:
                     return session_level
+                return runtime.native_session_fallback_level(self._sn)
             return runtime.native_default_charge_level(self._sn)
         lvl = data.get("charging_level")
         if lvl is None:

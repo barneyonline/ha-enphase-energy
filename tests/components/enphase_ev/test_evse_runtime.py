@@ -4084,3 +4084,169 @@ async def test_native_default_current_auto_resume_payload(
     assert requests == [
         {"chargingLevel": 16, "connectorId": 1} if gen1 else {"connectorId": 1}
     ]
+
+
+@pytest.mark.parametrize(
+    ("action", "expected"),
+    [
+        ("resume", 6),
+        ("new_implicit", None),
+        ("new_explicit", 10),
+        ("not_ready", 6),
+        ("already_charging", 6),
+        ("rejected", 6),
+        ("incomplete_status", 6),
+        ("missing_plug_status", 6),
+        ("still_plugged", 6),
+        ("old_unplugged", 6),
+        ("unplugged", None),
+        ("stop", None),
+        ("prune", None),
+        ("unload", None),
+    ],
+)
+@pytest.mark.usefixtures("loopback_sockets")
+async def test_native_explicit_current_intent_lifecycle(
+    coordinator_factory, monkeypatch, action, expected
+):
+    """Retain the accepted explicit limit only for the same charging intent."""
+    coord = coordinator_factory()
+    serial = coord.iter_serials()[0]
+    row = coord.data[serial]
+    row.update(
+        plugged=True,
+        charging_amps_supported=True,
+        default_charge_level_supported=True,
+        default_charge_level_supported_source="charger_config",
+        default_charge_level=16,
+        min_amp=6,
+        max_amp=16,
+        charge_mode_pref="MANUAL_CHARGING",
+    )
+    runtime = coord.evse_runtime
+    monkeypatch.setattr(
+        coord, "evse_feature_flag_enabled", MagicMock(return_value=False)
+    )
+    coord.client.charge_mode = AsyncMock(return_value="MANUAL_CHARGING")
+    runtime.set_charge_mode_cache(serial, "MANUAL_CHARGING")
+    coord.async_start_streaming = AsyncMock()
+    coord.async_request_refresh = AsyncMock()
+    requests = []
+    response = {"status": "ok"}
+
+    async def command(request):
+        if request.can_read_body:
+            requests.append(await request.json())
+        return web.json_response(response)
+
+    async with _serve_guarded_charger_requests(coord, monkeypatch, command):
+        assert await coord.async_start_charging(serial, requested_amps=6) == response
+        assert requests == [{"chargingLevel": 6, "connectorId": 1}]
+        # A previous transport cache or unrelated setpoint must not replace intent.
+        coord.last_set_amps[serial] = 12
+
+        if action in ("new_implicit", "new_explicit"):
+            await coord.async_start_charging(
+                serial, requested_amps=10 if action == "new_explicit" else None
+            )
+        elif action in ("not_ready", "already_charging", "rejected"):
+            response = {"status": "failed" if action == "rejected" else action}
+            if action == "rejected":
+                with pytest.raises(HomeAssistantError):
+                    await coord.async_start_charging(serial, requested_amps=10)
+            else:
+                await coord.async_start_charging(serial, requested_amps=10)
+            response = {"status": "ok"}
+        elif action in (
+            "unplugged",
+            "incomplete_status",
+            "missing_plug_status",
+            "still_plugged",
+            "old_unplugged",
+        ):
+            # A tracked command can publish a new coordinator snapshot.
+            # Change the current row rather than the pre-command reference.
+            if action == "old_unplugged":
+                coord.data[serial]["plugged"] = False
+            runtime.record_auto_resume_status(
+                [
+                    {
+                        "sn": serial,
+                        "pluggedIn": {
+                            "missing_plug_status": None,
+                            "still_plugged": True,
+                        }.get(action, False),
+                    }
+                ],
+                authoritative=action != "incomplete_status",
+            )
+            coord.data[serial]["plugged"] = True
+        elif action == "stop":
+            await coord.async_stop_charging(serial)
+        elif action == "prune":
+            coord._configured_serials = set()
+            runtime.prune_serial_runtime_state(())
+        elif action == "unload":
+            runtime.invalidate_amp_restart_intents()
+
+        assert runtime.native_session_fallback_level(serial) == (
+            expected if expected is not None else 16
+        )
+        if action == "prune":
+            return
+
+        # Exercise the real transport after a new suspension, not a mock call.
+        coord.set_desired_charging(serial, True)
+        requests.clear()
+        await runtime.async_auto_resume(serial)
+        payload = {"connectorId": 1}
+        if expected is not None:
+            payload["chargingLevel"] = expected
+        assert requests == [payload]
+
+
+@pytest.mark.usefixtures("loopback_sockets")
+async def test_native_explicit_current_resume_rejects_new_incompatible_limit(
+    coordinator_factory, monkeypatch
+):
+    """Do not silently raise or drop an explicit limit on automatic recovery."""
+    coord = coordinator_factory()
+    serial = coord.iter_serials()[0]
+    coord.data[serial].update(
+        plugged=True,
+        charging_amps_supported=True,
+        default_charge_level_supported=True,
+        default_charge_level_supported_source="charger_config",
+        default_charge_level=16,
+        min_amp=6,
+        max_amp=16,
+        charge_mode_pref="MANUAL_CHARGING",
+    )
+    monkeypatch.setattr(
+        coord, "evse_feature_flag_enabled", MagicMock(return_value=False)
+    )
+    coord.client.charge_mode = AsyncMock(return_value="MANUAL_CHARGING")
+    coord.evse_runtime.set_charge_mode_cache(serial, "MANUAL_CHARGING")
+    coord.async_start_streaming = AsyncMock()
+    coord.async_request_refresh = AsyncMock()
+    requests = []
+
+    async def start(request):
+        requests.append(await request.json())
+        return web.json_response({"status": "ok"})
+
+    async with _serve_guarded_charger_requests(coord, monkeypatch, start):
+        await coord.async_start_charging(serial, requested_amps=6)
+        coord.data[serial]["min_amp"] = 8
+        await coord.evse_runtime.async_auto_resume(serial)
+    assert requests == [{"chargingLevel": 6, "connectorId": 1}]
+
+
+@pytest.mark.parametrize("data", [None, object(), [], {}])
+def test_native_current_missing_coordinator_snapshot(coordinator_factory, data):
+    """Missing or malformed coordinator data cannot establish native support."""
+    coord = coordinator_factory()
+    serial = coord.iter_serials()[0]
+    coord.data = data
+    assert not coord.evse_runtime.native_default_charge_control(serial)
+    assert coord.evse_runtime.native_default_charge_level(serial) is None

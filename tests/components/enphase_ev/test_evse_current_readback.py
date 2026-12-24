@@ -400,3 +400,80 @@ async def test_native_current_does_not_restart_on_missing_config(
     assert error.value.translation_key == "default_charge_level_unavailable"
     coord.client.set_default_charge_level.assert_not_awaited()
     coord.schedule_amp_restart.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("gen1", "mode", "default", "session", "explicit", "expected"),
+    [
+        (False, "MANUAL_CHARGING", 12, None, None, 12),
+        (False, "MANUAL_CHARGING", 12, 8, None, 8),
+        (False, "MANUAL_CHARGING", 12, None, 8, 8),
+        (False, "MANUAL_CHARGING", 12, 10, 8, 10),
+        (False, "MANUAL_CHARGING", None, None, None, 16),
+        (False, "SCHEDULED_CHARGING", 12, None, None, 6),
+        (False, "GREEN_CHARGING", 12, None, None, 6),
+        (True, "MANUAL_CHARGING", 12, None, None, 6),
+        (None, "MANUAL_CHARGING", 12, None, None, 6),
+    ],
+)
+def test_native_current_power_estimation(
+    coordinator_factory, gen1, mode, default, session, explicit, expected
+):
+    """Fresh config and session evidence outrank a stale synthetic current."""
+    from datetime import UTC, datetime, timedelta
+
+    from custom_components.enphase_ev.evse_power import EvseLifetimeObservation
+    from custom_components.enphase_ev.sensor import EnphasePowerSensor
+
+    coord = _native_current_coordinator(
+        coordinator_factory,
+        gen1,
+        charge_mode_pref=mode,
+        default_charge_level=6,
+        charging_level=6,
+        actual_charging=True,
+        charging=True,
+        operating_v=230,
+        lifetime_kwh=40.0,
+    )
+    runtime = coord.evse_runtime
+    if explicit is not None:
+        runtime._explicit_session_amps[RANDOM_SERIAL] = explicit  # noqa: SLF001
+
+    # Simulate the readback arriving in the new refresh before coord.data changes.
+    old = coord.data[RANDOM_SERIAL].copy()
+    started = datetime(2026, 12, 24, 8, 0, tzinfo=UTC)
+    runtime.apply_power_observation(
+        RANDOM_SERIAL,
+        old,
+        None,
+        has_live_charging_state=True,
+        lifetime=EvseLifetimeObservation(started, started + timedelta(minutes=5)),
+    )
+    fresh = {
+        **coord.data[RANDOM_SERIAL],
+        "default_charge_level": default,
+        "session_charge_level": session,
+        "lifetime_kwh": 40.1,
+    }
+    later = started + timedelta(minutes=1)
+    runtime.apply_power_observation(
+        RANDOM_SERIAL,
+        fresh,
+        old,
+        has_live_charging_state=True,
+        lifetime=EvseLifetimeObservation(later, later + timedelta(minutes=5)),
+    )
+    assert fresh["charging_level"] == 6
+    assert fresh["derived_power_max_throughput_amps"] == expected
+    assert fresh["derived_power_w"] == 230 * expected
+    # The fallback path outside the coordinator's derived snapshot agrees.
+    sensor = EnphasePowerSensor(coord, RANDOM_SERIAL)
+    assert sensor._resolve_max_throughput(fresh)[0] == 230 * expected  # noqa: SLF001
+    if gen1 is False and mode == "MANUAL_CHARGING":
+        coord.data[RANDOM_SERIAL] = fresh
+        assert EnphaseChargingLevelSensor(coord, RANDOM_SERIAL).native_value == (
+            session
+            if session is not None
+            else explicit if explicit is not None else default
+        )

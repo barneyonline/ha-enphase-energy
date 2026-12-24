@@ -6,7 +6,7 @@ All notable changes to this project will be documented in this file.
 
 ### 🐛 Bug fixes
 
-- Use the native Default Charge Level for Manual charging on chargers with confirmed non-Gen1 current control. Charging Current changes no longer stop and restart these chargers; implicit starts use the charger setting rather than a cached current. Preserve explicit current overrides and legacy chargers' existing behavior.
+- Use the native Default Charge Level for Manual charging on chargers with confirmed non-Gen1 current control. Charging Current changes no longer stop and restart these chargers; implicit starts use the charger setting rather than a cached current. Preserve explicit current overrides across automatic recovery and use confirmed native current settings for power estimation. Legacy chargers retain their existing behavior.
 
 ## v5.8.8 - 2026-12-23
 

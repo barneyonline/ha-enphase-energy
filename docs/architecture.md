@@ -376,13 +376,19 @@ For chargers with configuration-confirmed Default Charge Level support and an
 explicit false `evse_charge_level_gen1` flag, Manual mode uses the native
 persistent current setting. Charging Current retains its entity ID, but mirrors
 Default Charge Level and writes the same configuration without restarting the
-charging session. An implicit start (including auto-resume) omits
-`chargingLevel`; an explicit start service argument still requests the supplied
-current. The Current Amps sensor prefers the current in the active session
-record when available, otherwise the confirmed default. It does not use the
-top-level status current or synthetic last-set value in native Manual mode,
-since the status current can differ from the actual configured default. Active safe limits still take
-precedence. Scheduled, Green and Smart modes and chargers without the required
+charging session. An implicit start omits `chargingLevel`; an explicit start
+service argument still requests the supplied current. The runtime keeps an
+accepted explicit limit separate from the transport cache and reuses it when
+automatically resuming the same intent. A successful Stop, observed disconnect,
+new accepted implicit Start, charger removal or runtime unload clears it.
+An invalid explicit limit is not silently dropped or increased on resume.
+The Current Amps sensor prefers the active session current, then the explicit
+session limit, then the confirmed default. Native Manual power estimation uses
+the same current precedence against the new refresh row rather than the old
+published snapshot. Missing configuration falls back to hardware throughput
+limits instead of a stale transport cache. Neither path treats the synthetic
+last-set value as the native default. Active safe limits still take
+precedence for the Current Amps sensor. Scheduled, Green and Smart modes and chargers without the required
 capability evidence keep the existing behavior. If native support was discovered
 in this runtime and configuration becomes unavailable, the Manual control must
 not silently fall back to a restart. Automations that relied on a temporary

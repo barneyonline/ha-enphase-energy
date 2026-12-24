@@ -381,6 +381,7 @@ class EvseRuntime:
         self._charge_mode_status_readbacks: dict[str, tuple[str, datetime]] = {}
         self._phase_readbacks: dict[str, tuple[bool | None, float]] = {}
         self._native_default_charge_serials: set[str] = set()
+        self._explicit_session_amps: dict[str, int] = {}
         self._auto_resume_evidence: dict[str, _AutoResumeEvidence] = {}
         self._auto_resume_retry_at: dict[str, float] = {}
         self._auto_resume_status_revision = object()
@@ -958,6 +959,7 @@ class EvseRuntime:
         self._native_default_charge_serials.intersection_update(keep_serials)
         for readbacks in (
             self._auto_resume_evidence,
+            self._explicit_session_amps,
             self._auto_resume_retry_at,
             self._charge_mode_scheduler_received_at,
             self._phase_readbacks,
@@ -1099,6 +1101,16 @@ class EvseRuntime:
             ):
                 observations[serial] = old
                 continue
+            if (
+                authoritative
+                and serial in self._explicit_session_amps
+                and coerce_binary_bool(charger.get("pluggedIn")) is False
+                and mapping_or_empty(
+                    mapping_or_empty(self.coordinator.data).get(serial)
+                ).get("plugged")
+                is True
+            ):
+                self._explicit_session_amps.pop(serial, None)
             connector = first_mapping_or_empty(charger.get("connectors"))
             managed_suspension = (
                 connector.get("connectorStatusReason") == "INSUFFICIENT_SOLAR"
@@ -1345,13 +1357,22 @@ class EvseRuntime:
     ) -> None:
         coord = self.coordinator
         prefs = self.charge_mode_start_preferences(sn_str)
-        amps = coord.pick_start_amps(sn_str)
+        requested_amps = (
+            self._explicit_session_amps.get(sn_str)
+            if self.native_default_charge_control(sn_str)
+            else None
+        )
+        amps = (
+            requested_amps
+            if requested_amps is not None
+            else coord.pick_start_amps(sn_str)
+        )
         try:
             result = await self.async_issue_start_charging(
                 sn_str,
                 amps,
                 prefs,
-                requested_amps=None,
+                requested_amps=requested_amps,
                 expected_token=token,
                 expected_status_revision=status_revision,
             )
@@ -1488,13 +1509,16 @@ class EvseRuntime:
                     results[sn] = ChargeModeResolution(response, "scheduler_endpoint")
         return results
 
-    def native_default_charge_control(self, serial: str) -> bool:
+    def native_default_charge_control(
+        self, serial: str, *, row: Mapping[str, object] | None = None
+    ) -> bool:
         """Recognize non-Gen1 chargers with a confirmed native current setting.
 
         Capability survives optional read failures, but does not authorize stale
         writes. It is discarded when the charger is removed.
         """
-        row = mapping_or_empty((self.coordinator.data or {}).get(serial))
+        if row is None:
+            row = mapping_or_empty(mapping_or_empty(self.coordinator.data).get(serial))
         if serial in self._native_default_charge_serials:
             return True
         if (
@@ -1516,9 +1540,12 @@ class EvseRuntime:
             and self.resolve_charge_mode_pref(serial) == "MANUAL_CHARGING"
         )
 
-    def native_default_charge_level(self, serial: str) -> int | None:
+    def native_default_charge_level(
+        self, serial: str, *, row: Mapping[str, object] | None = None
+    ) -> int | None:
         """Use the same confirmed setting as the Default Charge Level entity."""
-        row = mapping_or_empty((self.coordinator.data or {}).get(serial))
+        if row is None:
+            row = mapping_or_empty(mapping_or_empty(self.coordinator.data).get(serial))
         if (
             row.get("default_charge_level_supported") is not True
             or row.get("default_charge_level_supported_source") != "charger_config"
@@ -1533,6 +1560,29 @@ class EvseRuntime:
                 serial,
             )
         )
+
+    def native_session_fallback_level(
+        self, serial: str, *, row: Mapping[str, object] | None = None
+    ) -> int | None:
+        """Use explicit session intent before the confirmed persistent default."""
+        requested = self._explicit_session_amps.get(serial)
+        if requested is not None:
+            return requested
+        return self.native_default_charge_level(serial, row=row)
+
+    def power_current_inputs(
+        self, serial: str, row: Mapping[str, object]
+    ) -> dict[str, object]:
+        """Exclude synthetic current from native Manual power estimation."""
+        inputs = dict(row)
+        if (
+            self.native_default_charge_control(serial, row=row)
+            and self.resolve_charge_mode_pref(serial, row=row) == "MANUAL_CHARGING"
+        ):
+            inputs["charging_level"] = self.native_session_fallback_level(
+                serial, row=row
+            )
+        return inputs
 
     def native_default_charge_control_ready(self, serial: str) -> bool:
         """Do not fall back to a restart when native settings are unavailable."""
@@ -1783,11 +1833,18 @@ class EvseRuntime:
         elif include_level is True and prefs.include_level is True:
             if isinstance(fallback_cache, dict):
                 fallback_cache.pop(sn_str, None)
-        accepted_level = level_dispatched and not (
+        accepted_start = not (
             isinstance(result, dict) and result.get("status") in _START_NOOP_STATUSES
         )
-        if expected_token is not None and accepted_level:
-            coord.set_last_set_amps(sn_str, amps)
+        if expected_token is not None and accepted_start:
+            if level_dispatched:
+                coord.set_last_set_amps(sn_str, amps)
+            if expected_status_revision is None:
+                # Only a new accepted Start can replace the session intent.
+                if requested_amps is not None and level_dispatched:
+                    self._explicit_session_amps[sn_str] = amps
+                else:
+                    self._explicit_session_amps.pop(sn_str, None)
         return result
 
     @tracked_control(
@@ -1834,6 +1891,7 @@ class EvseRuntime:
             if not self._charging_command_is_current(sn_str, token):
                 return self._charging_result_after_command_change(raw_result)
             result = _charging_result(raw_result)
+            self._explicit_session_amps.pop(sn_str, None)
             runtime = getattr(coord, "control_updates", None)
             if runtime:
                 runtime.invalidate_observations("charging", sn_str)
@@ -1856,6 +1914,7 @@ class EvseRuntime:
         """Invalidate delayed commands before lifecycle task cancellation."""
         self._amp_restart_intents.clear()
         self._charging_command_tokens.clear()
+        self._explicit_session_amps.clear()
 
     def charging_command_token(self, sn: str) -> object:
         """Identify the latest explicit command for one charger."""
@@ -3524,7 +3583,7 @@ class EvseRuntime:
         if restored and not has_live_charging_state and lifetime is None:
             snapshot = previous.copy()
         else:
-            power_inputs = payload.copy()
+            power_inputs = self.power_current_inputs(serial, payload)
             if lifetime is not None:
                 power_inputs["sampled_at_ts"] = sample_ts
             elif "derived_last_lifetime_kwh" in previous:
@@ -3621,13 +3680,16 @@ class EvseRuntime:
             candidates.append(sn)
         return candidates
 
-    def resolve_charge_mode_pref(self, sn: str) -> str | None:
+    def resolve_charge_mode_pref(
+        self, sn: str, *, row: Mapping[str, object] | None = None
+    ) -> str | None:
         sn_str = str(sn)
-        try:
-            data = (self.coordinator.data or {}).get(sn_str)
-        except Exception:
-            data = None
-        data = data or {}
+        if row is None:
+            try:
+                row = (self.coordinator.data or {}).get(sn_str)
+            except Exception:
+                row = None
+        data = row or {}
         raw_mode_pref = data.get("charge_mode_pref")
         raw_mode = data.get("charge_mode")
         candidates: list[str | None] = [
