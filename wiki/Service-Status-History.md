@@ -1,9 +1,9 @@
 # Service Status History
 
 - Current status: **Fully Operational**
-- Last updated: `2026-12-23 22:01 UTC`
-- Failed checks in latest run: `1`
-- Latest failed checks: activation
+- Last updated: `2026-12-24 02:51 UTC`
+- Failed checks in latest run: `5`
+- Latest failed checks: activation, events, grid_outage, topology, vpp
 - Retained samples: `84`
 - Incident windows in last 30 days: `7`
 
@@ -16,8 +16,8 @@ gantt
     title Enphase Service Status Incident Timeline (Last 30 Days)
     dateFormat  YYYY-MM-DDTHH:mm:ss
     axisFormat  %b %d
-    Window start :vert, window-start, 2026-11-23T22:01:29, 0ms
-    Window end :vert, window-end, 2026-12-23T22:01:29, 0ms
+    Window start :vert, window-start, 2026-11-24T02:51:32, 0ms
+    Window end :vert, window-end, 2026-12-24T02:51:32, 0ms
     section Down
     Down 1 (2026-12-16 1839 UTC) :crit, down-1, 2026-12-16T18:39:12, 60m
     Down 2 (2026-12-22 0247 UTC) :crit, down-2, 2026-12-22T02:47:48, 60m
@@ -47,33 +47,33 @@ Successes divided by measured samples. Skipped, inaccessible, unsupported and th
 
 Service | Availability | Samples | Incidents | Last failure (UTC)
 ---|---:|---:|---:|---
-activation | 0.00% | 32 | 31 | 2026-12-23 22:01 UTC
-alarms | 62.50% | 32 | 11 | 2026-12-23 09:34 UTC
-arrays | 62.50% | 32 | 11 | 2026-12-23 09:34 UTC
-auth | 93.94% | 33 | 2 | 2026-12-22 22:17 UTC
-battery_config | 100.00% | 32 | 0 | —
-battery_runtime | 93.75% | 32 | 2 | 2026-12-18 07:51 UTC
-bootstrap | 75.00% | 32 | 7 | 2026-12-23 09:34 UTC
-discovery | 100.00% | 32 | 0 | —
-events | 68.75% | 32 | 10 | 2026-12-23 09:34 UTC
+activation | 0.00% | 33 | 32 | 2026-12-24 02:51 UTC
+alarms | 63.64% | 33 | 11 | 2026-12-23 09:34 UTC
+arrays | 63.64% | 33 | 11 | 2026-12-23 09:34 UTC
+auth | 94.12% | 34 | 2 | 2026-12-22 22:17 UTC
+battery_config | 100.00% | 33 | 0 | —
+battery_runtime | 93.94% | 33 | 2 | 2026-12-18 07:51 UTC
+bootstrap | 75.76% | 33 | 7 | 2026-12-23 09:34 UTC
+discovery | 100.00% | 33 | 0 | —
+events | 66.67% | 33 | 11 | 2026-12-24 02:51 UTC
 evse_control | 0.00% | 1 | 1 | 2026-12-17 02:12 UTC
-evse_management | 96.88% | 32 | 1 | 2026-12-23 09:34 UTC
-evse_runtime | 96.88% | 32 | 1 | 2026-12-22 02:47 UTC
-evse_timeseries | 100.00% | 32 | 0 | —
-export_limit | 84.38% | 32 | 4 | 2026-12-23 09:34 UTC
-grid_outage | 71.88% | 32 | 8 | 2026-12-23 09:34 UTC
-inventory | 100.00% | 32 | 0 | —
-microinverters | 87.50% | 32 | 4 | 2026-12-22 02:47 UTC
-session_history | 93.75% | 32 | 2 | 2026-12-17 13:58 UTC
-site_energy | 100.00% | 32 | 0 | —
-site_live | 100.00% | 32 | 0 | —
-system_dashboard | 96.88% | 32 | 1 | 2026-12-22 02:47 UTC
-system_dashboard_details | 100.00% | 32 | 0 | —
-system_dashboard_tree | 100.00% | 32 | 0 | —
-tariff | 68.75% | 32 | 9 | 2026-12-23 09:34 UTC
-topology | 75.00% | 32 | 7 | 2026-12-23 09:34 UTC
-vpp | 0.00% | 13 | 12 | 2026-12-23 09:34 UTC
-weather | 62.50% | 32 | 11 | 2026-12-23 09:34 UTC
+evse_management | 96.97% | 33 | 1 | 2026-12-23 09:34 UTC
+evse_runtime | 96.97% | 33 | 1 | 2026-12-22 02:47 UTC
+evse_timeseries | 100.00% | 33 | 0 | —
+export_limit | 84.85% | 33 | 4 | 2026-12-23 09:34 UTC
+grid_outage | 69.70% | 33 | 9 | 2026-12-24 02:51 UTC
+inventory | 100.00% | 33 | 0 | —
+microinverters | 87.88% | 33 | 4 | 2026-12-22 02:47 UTC
+session_history | 93.94% | 33 | 2 | 2026-12-17 13:58 UTC
+site_energy | 100.00% | 33 | 0 | —
+site_live | 100.00% | 33 | 0 | —
+system_dashboard | 96.97% | 33 | 1 | 2026-12-22 02:47 UTC
+system_dashboard_details | 100.00% | 33 | 0 | —
+system_dashboard_tree | 100.00% | 33 | 0 | —
+tariff | 69.70% | 33 | 9 | 2026-12-23 09:34 UTC
+topology | 72.73% | 33 | 8 | 2026-12-24 02:51 UTC
+vpp | 0.00% | 14 | 13 | 2026-12-24 02:51 UTC
+weather | 63.64% | 33 | 11 | 2026-12-23 09:34 UTC
 
 ### Recent service incidents
 
@@ -81,6 +81,11 @@ Up to 30 most recent incidents. A missing recovery time means recovery was not o
 
 Service | First failure (UTC) | Last failure (UTC) | Recovery (UTC)
 ---|---|---|---
+vpp | 2026-12-24 02:51 UTC | 2026-12-24 02:51 UTC | —
+topology | 2026-12-24 02:51 UTC | 2026-12-24 02:51 UTC | —
+grid_outage | 2026-12-24 02:51 UTC | 2026-12-24 02:51 UTC | —
+events | 2026-12-24 02:51 UTC | 2026-12-24 02:51 UTC | —
+activation | 2026-12-24 02:51 UTC | 2026-12-24 02:51 UTC | —
 activation | 2026-12-23 22:01 UTC | 2026-12-23 22:01 UTC | —
 activation | 2026-12-23 17:00 UTC | 2026-12-23 17:00 UTC | —
 weather | 2026-12-23 09:34 UTC | 2026-12-23 09:34 UTC | —
@@ -106,11 +111,6 @@ topology | 2026-12-22 09:50 UTC | 2026-12-22 09:50 UTC | —
 tariff | 2026-12-22 09:50 UTC | 2026-12-22 09:50 UTC | —
 grid_outage | 2026-12-22 09:50 UTC | 2026-12-22 09:50 UTC | —
 events | 2026-12-22 09:50 UTC | 2026-12-22 09:50 UTC | —
-bootstrap | 2026-12-22 09:50 UTC | 2026-12-22 09:50 UTC | —
-arrays | 2026-12-22 09:50 UTC | 2026-12-22 09:50 UTC | —
-alarms | 2026-12-22 09:50 UTC | 2026-12-22 09:50 UTC | —
-activation | 2026-12-22 09:50 UTC | 2026-12-22 09:50 UTC | —
-weather | 2026-12-22 02:47 UTC | 2026-12-22 02:47 UTC | —
 
 ## Latest endpoint coverage
 
@@ -163,15 +163,15 @@ tariff | tariff_billing | Informational | OK (200)
 tariff | tariff_current | Informational | OK (200)
 tariff | tariff_rates | Informational | OK (200)
 bootstrap | site_bootstrap | Informational | OK (200)
-events | dashboard_events | Informational | OK (200)
+events | dashboard_events | Informational | Failed (406)
 alarms | standing_alarms | Informational | OK (200)
-grid_outage | grid_outage | Informational | OK (200)
+grid_outage | grid_outage | Informational | Failed (406)
 grid_profiles | grid_profiles | Informational | skipped (—)
 arrays | array_inventory | Informational | OK (200)
-topology | phase_map | Informational | OK (200)
+topology | phase_map | Informational | Failed (406)
 live_auth | livestream_authorizer | Informational | skipped (—)
 weather | weather | Informational | OK (200)
-vpp | vpp_lookup | Informational | unavailable to account (401)
+vpp | vpp_lookup | Informational | Failed (406)
 vpp | vpp_details | Informational | skipped (—)
 vpp | vpp_events | Informational | skipped (—)
 
