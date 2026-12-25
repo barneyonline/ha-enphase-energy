@@ -1,5 +1,5 @@
 {
-  "checked_at": "2026-12-24T22:06:01.329845Z",
+  "checked_at": "2026-12-25T02:42:02.478777Z",
   "checks": [
     {
       "affects": true,
@@ -183,17 +183,6 @@
       "ok": true
     },
     {
-      "affects": true,
-      "affects_broad_outage": true,
-      "category": "evse_control",
-      "endpoints": [
-        "auth_settings"
-      ],
-      "group": "degraded",
-      "name": "evse_control",
-      "ok": false
-    },
-    {
       "affects": false,
       "affects_broad_outage": false,
       "category": "arrays",
@@ -249,7 +238,7 @@
       ],
       "group": "other",
       "name": "bootstrap",
-      "ok": true
+      "ok": false
     },
     {
       "affects": false,
@@ -271,7 +260,7 @@
       ],
       "group": "other",
       "name": "alarms",
-      "ok": false
+      "ok": true
     },
     {
       "affects": false,
@@ -293,7 +282,7 @@
       ],
       "group": "other",
       "name": "topology",
-      "ok": false
+      "ok": true
     },
     {
       "affects": false,
@@ -304,18 +293,7 @@
       ],
       "group": "other",
       "name": "weather",
-      "ok": false
-    },
-    {
-      "affects": false,
-      "affects_broad_outage": false,
-      "category": "vpp",
-      "endpoints": [
-        "vpp_lookup"
-      ],
-      "group": "other",
-      "name": "vpp",
-      "ok": false
+      "ok": true
     }
   ],
   "cooldowns": {},
@@ -837,12 +815,13 @@
       "category": "evse_control",
       "check_group": "evse_control",
       "check_mode": "all",
-      "error": "HTTP 406",
+      "error": "unsupported or missing",
       "group": "degraded",
       "method": "POST",
       "name": "auth_settings",
-      "ok": false,
-      "status": 406,
+      "ok": null,
+      "outcome": "unsupported or missing",
+      "status": 404,
       "url": "/service/evse_controller/api/v1/{site_id}/ev_chargers/{serial}/ev_charger_config"
     },
     {
@@ -950,12 +929,12 @@
       "category": "bootstrap",
       "check_group": "bootstrap",
       "check_mode": "all",
-      "error": null,
+      "error": "HTTP 406",
       "group": "other",
       "method": "GET",
       "name": "site_bootstrap",
-      "ok": true,
-      "status": 200,
+      "ok": false,
+      "status": 406,
       "url": "/site_bootstrap"
     },
     {
@@ -978,12 +957,12 @@
       "category": "alarms",
       "check_group": "alarms",
       "check_mode": "all",
-      "error": "HTTP 406",
+      "error": null,
       "group": "other",
       "method": "GET",
       "name": "standing_alarms",
-      "ok": false,
-      "status": 406,
+      "ok": true,
+      "status": 200,
       "url": "/standing_alarms"
     },
     {
@@ -1035,12 +1014,12 @@
       "category": "topology",
       "check_group": "topology",
       "check_mode": "all",
-      "error": "HTTP 406",
+      "error": null,
       "group": "other",
       "method": "GET",
       "name": "phase_map",
-      "ok": false,
-      "status": 406,
+      "ok": true,
+      "status": 200,
       "url": "/phase_map"
     },
     {
@@ -1064,12 +1043,12 @@
       "category": "weather",
       "check_group": "weather",
       "check_mode": "all",
-      "error": "HTTP 406",
+      "error": null,
       "group": "other",
       "method": "GET",
       "name": "weather",
-      "ok": false,
-      "status": 406,
+      "ok": true,
+      "status": 200,
       "url": "/weather"
     },
     {
@@ -1078,12 +1057,13 @@
       "category": "vpp",
       "check_group": "vpp",
       "check_mode": "all",
-      "error": "HTTP 406",
+      "error": "unavailable to account",
       "group": "other",
       "method": "GET",
       "name": "vpp_lookup",
-      "ok": false,
-      "status": 406,
+      "ok": null,
+      "outcome": "unavailable to account",
+      "status": 401,
       "url": "/vpp_lookup"
     },
     {
@@ -1117,18 +1097,18 @@
       "url": "/vpp_events"
     }
   ],
-  "status": "Degraded",
+  "status": "Fully Operational",
   "summary": {
-    "checks_failed": 7,
-    "checks_failed_affecting": 1,
-    "checks_failed_broad_outage": 1,
-    "checks_failed_non_affecting": 6,
-    "checks_ok": 20,
-    "checks_total": 27,
-    "endpoints_failed": 9,
-    "endpoints_ok": 37,
+    "checks_failed": 3,
+    "checks_failed_affecting": 0,
+    "checks_failed_broad_outage": 0,
+    "checks_failed_non_affecting": 3,
+    "checks_ok": 22,
+    "checks_total": 25,
+    "endpoints_failed": 5,
+    "endpoints_ok": 39,
     "endpoints_total": 56,
-    "endpoints_unmeasured": 10,
+    "endpoints_unmeasured": 12,
     "rate_limited": 0
   }
 }
