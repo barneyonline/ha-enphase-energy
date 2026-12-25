@@ -1,5 +1,5 @@
 {
-  "checked_at": "2026-12-25T17:03:57.310312Z",
+  "checked_at": "2026-12-25T22:02:34.270751Z",
   "checks": [
     {
       "affects": true,
@@ -167,7 +167,7 @@
       ],
       "group": "degraded",
       "name": "battery_runtime",
-      "ok": false
+      "ok": true
     },
     {
       "affects": false,
@@ -180,7 +180,7 @@
       ],
       "group": "degraded",
       "name": "microinverters",
-      "ok": false
+      "ok": true
     },
     {
       "affects": false,
@@ -199,12 +199,11 @@
       "affects_broad_outage": false,
       "category": "export_limit",
       "endpoints": [
-        "export_settings",
         "export_summary"
       ],
       "group": "other",
       "name": "export_limit",
-      "ok": false
+      "ok": true
     },
     {
       "affects": false,
@@ -228,7 +227,7 @@
       ],
       "group": "other",
       "name": "tariff",
-      "ok": false
+      "ok": true
     },
     {
       "affects": false,
@@ -239,7 +238,7 @@
       ],
       "group": "other",
       "name": "bootstrap",
-      "ok": false
+      "ok": true
     },
     {
       "affects": false,
@@ -261,7 +260,7 @@
       ],
       "group": "other",
       "name": "alarms",
-      "ok": false
+      "ok": true
     },
     {
       "affects": false,
@@ -272,7 +271,7 @@
       ],
       "group": "other",
       "name": "grid_outage",
-      "ok": false
+      "ok": true
     },
     {
       "affects": false,
@@ -294,17 +293,6 @@
       ],
       "group": "other",
       "name": "weather",
-      "ok": false
-    },
-    {
-      "affects": false,
-      "affects_broad_outage": false,
-      "category": "vpp",
-      "endpoints": [
-        "vpp_lookup"
-      ],
-      "group": "other",
-      "name": "vpp",
       "ok": false
     }
   ],
@@ -685,12 +673,13 @@
       "category": "system_dashboard",
       "check_group": "system_dashboard_tree",
       "check_mode": "any",
-      "error": "HTTP 406",
+      "error": "invalid response",
       "group": "degraded",
       "method": "GET",
       "name": "devices_tree_legacy",
       "ok": false,
-      "status": 406,
+      "outcome": "invalid response",
+      "status": 200,
       "url": "/pv/systems/{site_id}/system_dashboard/devices-tree"
     },
     {
@@ -713,12 +702,13 @@
       "category": "system_dashboard",
       "check_group": "system_dashboard_details",
       "check_mode": "any",
-      "error": "HTTP 406",
+      "error": "invalid response",
       "group": "degraded",
       "method": "GET",
       "name": "devices_details_legacy",
       "ok": false,
-      "status": 406,
+      "outcome": "invalid response",
+      "status": 200,
       "url": "/pv/systems/{site_id}/system_dashboard/devices_details"
     },
     {
@@ -727,12 +717,12 @@
       "category": "battery_runtime",
       "check_group": "battery_runtime",
       "check_mode": "all",
-      "error": "HTTP 406",
+      "error": null,
       "group": "degraded",
       "method": "GET",
       "name": "grid_control_check",
-      "ok": false,
-      "status": 406,
+      "ok": true,
+      "status": 200,
       "url": "/app-api/{site_id}/grid_control_check.json"
     },
     {
@@ -755,12 +745,12 @@
       "category": "battery_runtime",
       "check_group": "battery_runtime",
       "check_mode": "all",
-      "error": "HTTP 406",
+      "error": null,
       "group": "degraded",
       "method": "GET",
       "name": "battery_status",
-      "ok": false,
-      "status": 406,
+      "ok": true,
+      "status": 200,
       "url": "/pv/settings/{site_id}/battery_status.json"
     },
     {
@@ -769,12 +759,12 @@
       "category": "battery_runtime",
       "check_group": "battery_runtime",
       "check_mode": "all",
-      "error": "HTTP 406",
+      "error": null,
       "group": "degraded",
       "method": "GET",
       "name": "dry_contacts",
-      "ok": false,
-      "status": 406,
+      "ok": true,
+      "status": 200,
       "url": "/pv/settings/{site_id}/dry_contacts"
     },
     {
@@ -811,12 +801,12 @@
       "category": "microinverters",
       "check_group": "microinverters",
       "check_mode": "all",
-      "error": "HTTP 406",
+      "error": null,
       "group": "degraded",
       "method": "GET",
       "name": "inverter_production",
-      "ok": false,
-      "status": 406,
+      "ok": true,
+      "status": 200,
       "url": "/systems/{site_id}/inverter_data_x/energy.json"
     },
     {
@@ -854,12 +844,13 @@
       "category": "export_limit",
       "check_group": "export_limit",
       "check_mode": "all",
-      "error": "HTTP 406",
+      "error": "unsupported or missing",
       "group": "other",
       "method": "POST",
       "name": "export_settings",
-      "ok": false,
-      "status": 406,
+      "ok": null,
+      "outcome": "unsupported or missing",
+      "status": 404,
       "url": "/export_settings"
     },
     {
@@ -868,12 +859,12 @@
       "category": "export_limit",
       "check_group": "export_limit",
       "check_mode": "all",
-      "error": "HTTP 406",
+      "error": null,
       "group": "other",
       "method": "GET",
       "name": "export_summary",
-      "ok": false,
-      "status": 406,
+      "ok": true,
+      "status": 200,
       "url": "/export_summary"
     },
     {
@@ -882,12 +873,12 @@
       "category": "activation",
       "check_group": "activation",
       "check_mode": "all",
-      "error": "HTTP 406",
+      "error": "HTTP 503",
       "group": "other",
       "method": "GET",
       "name": "activation_devices",
       "ok": false,
-      "status": 406,
+      "status": 503,
       "url": "/activation_devices"
     },
     {
@@ -896,12 +887,12 @@
       "category": "tariff",
       "check_group": "tariff",
       "check_mode": "all",
-      "error": "HTTP 406",
+      "error": null,
       "group": "other",
       "method": "GET",
       "name": "tariff_billing",
-      "ok": false,
-      "status": 406,
+      "ok": true,
+      "status": 200,
       "url": "/tariff_billing"
     },
     {
@@ -910,12 +901,12 @@
       "category": "tariff",
       "check_group": "tariff",
       "check_mode": "all",
-      "error": "HTTP 406",
+      "error": null,
       "group": "other",
       "method": "GET",
       "name": "tariff_current",
-      "ok": false,
-      "status": 406,
+      "ok": true,
+      "status": 200,
       "url": "/tariff_current"
     },
     {
@@ -938,12 +929,12 @@
       "category": "bootstrap",
       "check_group": "bootstrap",
       "check_mode": "all",
-      "error": "HTTP 406",
+      "error": null,
       "group": "other",
       "method": "GET",
       "name": "site_bootstrap",
-      "ok": false,
-      "status": 406,
+      "ok": true,
+      "status": 200,
       "url": "/site_bootstrap"
     },
     {
@@ -966,12 +957,12 @@
       "category": "alarms",
       "check_group": "alarms",
       "check_mode": "all",
-      "error": "HTTP 406",
+      "error": null,
       "group": "other",
       "method": "GET",
       "name": "standing_alarms",
-      "ok": false,
-      "status": 406,
+      "ok": true,
+      "status": 200,
       "url": "/standing_alarms"
     },
     {
@@ -980,12 +971,12 @@
       "category": "grid_outage",
       "check_group": "grid_outage",
       "check_mode": "all",
-      "error": "HTTP 406",
+      "error": null,
       "group": "other",
       "method": "GET",
       "name": "grid_outage",
-      "ok": false,
-      "status": 406,
+      "ok": true,
+      "status": 200,
       "url": "/grid_outage"
     },
     {
@@ -1066,12 +1057,13 @@
       "category": "vpp",
       "check_group": "vpp",
       "check_mode": "all",
-      "error": "HTTP 406",
+      "error": "unavailable to account",
       "group": "other",
       "method": "GET",
       "name": "vpp_lookup",
-      "ok": false,
-      "status": 406,
+      "ok": null,
+      "outcome": "unavailable to account",
+      "status": 401,
       "url": "/vpp_lookup"
     },
     {
@@ -1107,16 +1099,16 @@
   ],
   "status": "Fully Operational",
   "summary": {
-    "checks_failed": 13,
+    "checks_failed": 5,
     "checks_failed_affecting": 0,
-    "checks_failed_broad_outage": 2,
-    "checks_failed_non_affecting": 13,
-    "checks_ok": 13,
-    "checks_total": 26,
-    "endpoints_failed": 19,
-    "endpoints_ok": 27,
+    "checks_failed_broad_outage": 0,
+    "checks_failed_non_affecting": 5,
+    "checks_ok": 20,
+    "checks_total": 25,
+    "endpoints_failed": 7,
+    "endpoints_ok": 37,
     "endpoints_total": 56,
-    "endpoints_unmeasured": 10,
+    "endpoints_unmeasured": 12,
     "rate_limited": 0
   }
 }
