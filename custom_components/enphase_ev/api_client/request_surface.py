@@ -7,6 +7,7 @@ import inspect
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from time import monotonic
 from typing import TYPE_CHECKING, Any, cast
 
 import aiohttp
@@ -328,6 +329,7 @@ async def _json(
                     request_kwargs = _guarded_read_request_kwargs(
                         request_session, request_kwargs
                     )
+                    self.request_attempts.append(monotonic())
                     self._request_count += 1
                     record_request_attempt()
                     phase.awaiting_headers = True
@@ -857,6 +859,7 @@ async def _text_response(
                     request_kwargs = _guarded_read_request_kwargs(
                         request_session, kwargs
                     )
+                    self.request_attempts.append(monotonic())
                     self._request_count += 1
                     record_request_attempt()
                     async with _timed_response_context(

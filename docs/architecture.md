@@ -1866,3 +1866,26 @@ Disabling charger polling retains the history but clears its active timer and
 repair so site-only entries do not report an obsolete charger outage. Re-enabling
 polling resumes any remaining provider delay.
 Config-entry diagnostics can read the history even while setup is retrying.
+
+## Battery and event polling
+
+Idle battery settings, Storm Guard profile, grid outage context and battery
+status use five-minute intervals. Battery schedules and dashboard system
+events (including standing alarms) use fifteen minutes plus up to thirty
+seconds of random delay. External changes can take that long plus the next
+coordinator poll to appear. The locked AI reserve exception retains the
+shorter settings and profile cadence required for editing.
+
+The coordinator uses the pending control's source mapping to admit confirmation
+reads and preserve unrelated cache deadlines. Grid outage reads recheck the
+cache under a lock. Two overlapping HTTP 429 cooldowns on one coordinator
+defer ordinary reads for these families and storm alerts until fewer than two
+remain. Confirmation reads can still run against healthy sources. Explicit
+forced reads have separate admission. This heuristic does not assume an
+account-wide Enphase quota.
+
+The site metric `http_attempts_last_hour` counts attempts through the client's
+JSON and text request paths, including retries. It retains up to 65,536
+timestamps per client, resets on client replacement and excludes MQTT traffic.
+Endpoint family counts measure logical refresh outcomes and may include
+multiple HTTP calls per outcome.

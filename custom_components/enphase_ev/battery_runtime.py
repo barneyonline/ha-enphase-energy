@@ -335,6 +335,7 @@ class BatteryRuntime:
         self.settings_read_failed = False
         self.schedules_read_failed = False
         self._settings_refresh_lock = asyncio.Lock()
+        self._outage_refresh_lock = asyncio.Lock()
         self._schedules_refresh_lock = asyncio.Lock()
         self._site_settings_read_sequence = count(1)
         self._site_settings_refresh_lock = asyncio.Lock()
@@ -1867,7 +1868,17 @@ class BatteryRuntime:
             return 0.0
         if self._battery_control_state_settling():
             return 0.0
-        return self._battery_profile_refresh_cache_ttl_seconds(default_ttl)
+        return self._idle_profile_ttl(default_ttl)
+
+    def _idle_profile_ttl(self, default_ttl: float) -> float:
+        if self.profile_readback_fast or (
+            self._reserve_profile_lock is True
+            and self.battery_state._battery_profile == "ai_optimisation"
+            and default_ttl == BATTERY_SETTINGS_CACHE_TTL
+        ):
+            # Locked AI reserve controls require recent settings and profile evidence.
+            return self._battery_profile_refresh_cache_ttl_seconds(default_ttl)
+        return default_ttl
 
     def sync_backend_battery_profile_pending(
         self, value: object, *, profile_reserve: int | None = None
@@ -6464,9 +6475,7 @@ class BatteryRuntime:
         self.schedules_read_failed = False
         self.health.note_endpoint_family_success(
             family,
-            success_ttl_s=self._battery_control_refresh_success_ttl_seconds(
-                BATTERY_SETTINGS_CACHE_TTL
-            ),
+            success_ttl_s=self._battery_control_refresh_success_ttl_seconds(900.0),
         )
 
     async def async_refresh_battery_site_settings(self, *, force: bool = False) -> None:
@@ -6668,6 +6677,11 @@ class BatteryRuntime:
         return True
 
     async def async_refresh_grid_outage_context(self, *, force: bool = False) -> None:
+        # Recheck the cache under the lock so warmup and polling share one read.
+        async with self._outage_refresh_lock:
+            await self._read_grid_outage_context(force=force)
+
+    async def _read_grid_outage_context(self, *, force: bool) -> None:
         coord = self.coordinator
         state = self.battery_state
         now = time.monotonic()
@@ -7100,7 +7114,7 @@ class BatteryRuntime:
         success_ttl = (
             0.0
             if self._reserve_write_in_flight
-            else self._battery_profile_refresh_cache_ttl_seconds(STORM_GUARD_CACHE_TTL)
+            else self._idle_profile_ttl(STORM_GUARD_CACHE_TTL)
         )
         state._storm_guard_cache_until = now + success_ttl
         self.health.note_endpoint_family_success(family, success_ttl_s=success_ttl)

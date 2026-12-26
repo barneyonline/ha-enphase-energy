@@ -907,7 +907,7 @@ async def test_refresh_battery_settings_bypasses_cache_when_profile_pending(
 
 
 @pytest.mark.asyncio
-async def test_refresh_battery_settings_cache_ttl_tracks_polling_cadence(
+async def test_refresh_battery_settings_idle_cache_ttl(
     coordinator_factory, monkeypatch
 ) -> None:
     coord = coordinator_factory()
@@ -935,16 +935,16 @@ async def test_refresh_battery_settings_cache_ttl_tracks_polling_cadence(
     )
     monkeypatch.setattr(
         "custom_components.enphase_ev.battery_runtime.time.monotonic",
-        _MonotonicSequence(1000.0, 1059.0, 1061.0),
+        _MonotonicSequence(1000.0, 1299.0, 1301.0),
     )
 
     await coord.battery_runtime.async_refresh_battery_settings(force=True)
 
     assert coord.client.battery_settings_details.await_count == 1
-    assert coord._battery_settings_cache_until == 1060.0  # noqa: SLF001
+    assert coord._battery_settings_cache_until == 1300.0  # noqa: SLF001
     coord._note_endpoint_family_success.assert_called_once_with(  # noqa: SLF001
         "battery_settings",
-        success_ttl_s=60.0,
+        success_ttl_s=300.0,
     )
 
     await coord.battery_runtime.async_refresh_battery_settings()
@@ -5617,7 +5617,7 @@ async def test_battery_runtime_refresh_storm_alert_parses_payloads_and_cache_sho
 
 
 @pytest.mark.asyncio
-async def test_refresh_storm_guard_profile_cache_ttl_tracks_polling_cadence(
+async def test_refresh_storm_guard_profile_idle_cache_ttl(
     coordinator_factory, monkeypatch
 ) -> None:
     coord = coordinator_factory()
@@ -5634,13 +5634,13 @@ async def test_refresh_storm_guard_profile_cache_ttl_tracks_polling_cadence(
     )
     monkeypatch.setattr(
         "custom_components.enphase_ev.battery_runtime.time.monotonic",
-        _MonotonicSequence(200.0, 319.0, 321.0),
+        _MonotonicSequence(200.0, 499.0, 501.0),
     )
 
     await coord.battery_runtime.async_refresh_storm_guard_profile(force=True)
 
     assert coord.client.storm_guard_profile.await_count == 1
-    assert coord._storm_guard_cache_until == 320.0  # noqa: SLF001
+    assert coord._storm_guard_cache_until == 500.0  # noqa: SLF001
 
     await coord.battery_runtime.async_refresh_storm_guard_profile()
 

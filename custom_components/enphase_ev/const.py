@@ -266,7 +266,7 @@ STORM_ALERT_CACHE_TTL = 300.0
 STORM_GUARD_PENDING_HOLD_S = 90.0
 GRID_CONTROL_CHECK_CACHE_TTL = 60.0
 GRID_MODE_STATUS_CACHE_TTL = 300.0
-GRID_OUTAGE_CONTEXT_CACHE_TTL = 60.0
+GRID_OUTAGE_CONTEXT_CACHE_TTL = 300.0
 # Keep the last confirmed grid-control state valid across the initial
 # endpoint-family cooldown window after a transient failure. This avoids
 # spurious ready/unknown flapping while the retry is intentionally deferred.

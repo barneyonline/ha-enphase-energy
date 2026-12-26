@@ -7,6 +7,7 @@ All notable changes to this project will be documented in this file.
 ### Changed
 
 - Updated installation, support, and firmware catalog links to use the renamed GitHub repository. Existing Home Assistant entries and entity IDs stay the same.
+- Reduce idle battery and system event requests. Overlapping grid outage checks now share a read, and multiple HTTP 429 responses pause related background polling while eligible control confirmations continue.
 
 ## v5.9.0 - 2026-12-26
 

@@ -88,7 +88,7 @@ def build_endpoint_family_policies() -> dict[str, EndpointFamilyPolicy]:
         ),
         "system_events": EndpointFamilyPolicy(
             service_group="system",
-            success_ttl_s=300.0,
+            success_ttl_s=900.0,
             stale_after_s=21600.0,
             failure_backoff_schedule_s=(300.0, 900.0, 1800.0, 3600.0),
             max_backoff_s=3600.0,
@@ -194,7 +194,7 @@ def build_endpoint_family_policies() -> dict[str, EndpointFamilyPolicy]:
         "battery_schedules": EndpointFamilyPolicy(
             service_group="battery",
             retry_first_disconnect_early=True,
-            success_ttl_s=300.0,
+            success_ttl_s=900.0,
             failure_backoff_schedule_s=(300.0, 900.0, 1800.0, 3600.0),
             max_backoff_s=3600.0,
             support_state_on_success=True,

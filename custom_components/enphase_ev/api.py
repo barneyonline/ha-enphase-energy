@@ -12,6 +12,7 @@ import asyncio
 import copy
 import json
 import re
+from collections import deque
 from contextlib import asynccontextmanager
 from datetime import date, datetime
 from collections.abc import AsyncIterator, Mapping
@@ -423,6 +424,7 @@ class EnphaseEVClient(MqttStreamSurface):
         self._system_dashboard_summary_payload: dict[str, object] | None = None
         self._reauth_cb: Callable[[], Awaitable[bool]] | None = reauth_callback
         self._last_unauthorized_request: str | None = None
+        self.request_attempts: deque[float] = deque(maxlen=65536)
         self._request_count = 0
         self._payload_failure_log_state: dict[str, PayloadFailureSignature] = {}
         self._h = {

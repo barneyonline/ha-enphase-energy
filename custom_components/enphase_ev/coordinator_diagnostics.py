@@ -498,6 +498,7 @@ class CoordinatorDiagnostics:
             battery_status_summary.get("site_available_power_kw")
         )
         endpoint_family_health = self.endpoint_family_health_diagnostics()
+        now_mono = time.monotonic()
         tariff_health = endpoint_family_health.get(TARIFF_ENDPOINT_FAMILY)
         tariff_service_status = "unknown"
         tariff_available = None
@@ -542,6 +543,12 @@ class CoordinatorDiagnostics:
             "charger_status": coord.evse_status_health.diagnostics(),
             "network_errors": getattr(coord, "_network_errors", 0),
             "http_errors": getattr(coord, "_http_errors", 0),
+            "http_attempts_last_hour": sum(
+                stamp > now_mono - 3600
+                for stamp in getattr(
+                    getattr(coord, "client", None), "request_attempts", ()
+                )
+            ),
             "rate_limit_hits": getattr(coord, "_rate_limit_hits", 0),
             "dns_errors": getattr(coord, "_dns_failures", 0),
             "phase_timings": coord.phase_timings,
