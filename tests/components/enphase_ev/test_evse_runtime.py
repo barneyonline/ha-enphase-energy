@@ -4228,7 +4228,9 @@ async def test_native_explicit_current_intent_lifecycle(
             "older_disconnect",
             "empty_status_then_stale_disconnect",
         ):
-            stamp = dt_util.utcnow() - timedelta(minutes=2)
+            # These samples belong to the new session, after Start was accepted.
+            stamp = dt_util.utcnow() + timedelta(seconds=1)
+            monkeypatch.setattr(dt_util, "utcnow", lambda: stamp + timedelta(minutes=2))
             runtime.record_auto_resume_status(
                 [
                     {
@@ -4516,3 +4518,56 @@ async def test_superseded_native_start_then_failed_stop(
             await stop
         await coord.evse_runtime.async_auto_resume(serial)
     assert [request["chargingLevel"] for request in requests] == [16, 6]
+
+
+@pytest.mark.usefixtures("loopback_sockets")
+@pytest.mark.parametrize(
+    ("cached", "offset", "resume"),
+    [
+        (True, -60, True),
+        (False, -60, True),
+        (True, 0, True),
+        (False, 180, True),
+        (True, 60, False),
+        (False, 60, False),
+    ],
+)
+async def test_native_disconnect_relative_to_start(
+    coordinator_factory, monkeypatch, cached, offset, resume
+):
+    """A delayed disconnect must not discard a newer accepted Start."""
+    coord, serial = _native_resume_coordinator(coordinator_factory)
+    runtime = coord.evse_runtime
+    accepted = datetime(2026, 12, 24, 12, 5, tzinfo=UTC)
+    now = accepted
+    monkeypatch.setattr(dt_util, "utcnow", lambda: now)
+    requests = []
+
+    def report(plugged, seconds):
+        runtime.record_auto_resume_status(
+            [
+                {
+                    "sn": serial,
+                    "pluggedIn": plugged,
+                    "status_reported_at": (
+                        accepted + timedelta(seconds=seconds)
+                    ).isoformat(),
+                }
+            ],
+            authoritative=True,
+        )
+
+    async def command(request):
+        requests.append(await request.json())
+        return web.json_response({"status": "ok"})
+
+    async with _serve_guarded_charger_requests(coord, monkeypatch, command):
+        if cached:
+            report(True, -300)
+        await coord.async_start_charging(serial, requested_amps=6, connector_id=2)
+        now = accepted + timedelta(minutes=2)
+        report(False, offset)
+        report(True, 120)
+        await runtime.async_auto_resume(serial)
+
+    assert requests == [{"chargingLevel": 6, "connectorId": 2}] * (2 if resume else 1)

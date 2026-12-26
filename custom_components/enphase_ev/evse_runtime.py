@@ -235,7 +235,19 @@ class _SessionStart:
     connector: int
     amps: int | None
     seen_plugged: bool
+    accepted_at: datetime
     sampled_at: datetime | None
+
+    def accepts_plug_sample(
+        self, sampled_at: datetime | None, *, untimed: bool
+    ) -> bool:
+        """Only newer evidence can change the accepted session's plug state."""
+        if sampled_at is None:
+            # Preserve support for chargers that never supply a timestamp.
+            return untimed and self.sampled_at is None
+        return sampled_at > self.accepted_at and (
+            self.sampled_at is None or sampled_at > self.sampled_at
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -1099,7 +1111,8 @@ class EvseRuntime:
             serial = coerce_device_serial(charger.get("sn"))
             if serial is None:
                 continue
-            sampled_at = charger_sample_datetime(charger_status_reported_at(charger))
+            reported_at = charger_status_reported_at(charger)
+            sampled_at = charger_sample_datetime(reported_at)
             if sampled_at is not None and sampled_at > received_at:
                 sampled_at = None
             old = observations.get(serial) or previous.get(serial)
@@ -1112,16 +1125,12 @@ class EvseRuntime:
                 observations[serial] = old
                 continue
             connector = first_mapping_or_empty(charger.get("connectors"))
-            # Match the existing suspension-evidence freshness policy.
             # Missing plug telemetry must not erase the last confirmed connection.
             session = self._session_starts.get(serial)
             if (
                 authoritative
                 and session is not None
-                and (
-                    session.sampled_at is None
-                    or (sampled_at is not None and sampled_at > session.sampled_at)
-                )
+                and session.accepts_plug_sample(sampled_at, untimed=reported_at is None)
             ):
                 if sampled_at is not None:
                     session.sampled_at = sampled_at
@@ -1590,6 +1599,7 @@ class EvseRuntime:
         self._session_starts[serial] = _SessionStart(
             connector=connector,
             amps=amps,
+            accepted_at=dt_util.utcnow(),
             seen_plugged=coerce_binary_bool(row.get("mqtt_plugged", row.get("plugged")))
             is True,
             sampled_at=evidence.sampled_at if evidence is not None else None,

@@ -394,6 +394,9 @@ recovery is skipped when the original start intent is unknown, including after
 reload, rather than potentially increasing an explicit limit. A disconnect
 requires fresh, explicit plug-state evidence after a known connection; missing
 telemetry or a synthetic disconnected flag from normalization cannot clear it.
+Timestamped plug reports must be newer than both the accepted Start and the
+last accepted sample. Chargers without timestamps can still report explicit
+disconnects until timestamped evidence is available.
 An invalid explicit limit is not silently dropped or increased on resume.
 The Current Amps sensor prefers the active session current, then the explicit
 session limit, then the confirmed default. Native Manual power estimation uses
