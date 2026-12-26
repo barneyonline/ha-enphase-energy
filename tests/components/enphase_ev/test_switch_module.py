@@ -2624,18 +2624,18 @@ async def test_storm_guard_switch_turn_on_off(coordinator_factory) -> None:
     coord._storm_guard_state = "disabled"  # noqa: SLF001
     coord._storm_evse_enabled = False  # noqa: SLF001
     coord.async_set_storm_guard_enabled = AsyncMock()
-    coord.async_request_refresh = AsyncMock()
+    coord.async_request_background_refresh = AsyncMock()
     coord.kick_fast = MagicMock()
     sw = StormGuardSwitch(coord)
 
     await sw.async_turn_on()
     coord.async_set_storm_guard_enabled.assert_awaited_with(True)
-    coord.async_request_refresh.assert_awaited_once()
+    coord.async_request_background_refresh.assert_awaited_once()
 
-    coord.async_request_refresh.reset_mock()
+    coord.async_request_background_refresh.reset_mock()
     await sw.async_turn_off()
     coord.async_set_storm_guard_enabled.assert_awaited_with(False)
-    coord.async_request_refresh.assert_awaited_once()
+    coord.async_request_background_refresh.assert_awaited_once()
 
 
 def test_charging_switch_is_on_prefers_pending_expectation(coordinator_factory) -> None:
@@ -2717,18 +2717,18 @@ async def test_storm_guard_evse_switch_turn_on_off(coordinator_factory) -> None:
         {"storm_guard_state": "enabled", "storm_evse_enabled": False}
     )
     coord.async_set_storm_evse_enabled = AsyncMock()
-    coord.async_request_refresh = AsyncMock()
+    coord.async_request_background_refresh = AsyncMock()
     coord.kick_fast = MagicMock()
     sw = StormGuardEvseSwitch(coord, RANDOM_SERIAL)
 
     await sw.async_turn_on()
     coord.async_set_storm_evse_enabled.assert_awaited_with(True, serial=RANDOM_SERIAL)
-    coord.async_request_refresh.assert_awaited_once()
+    coord.async_request_background_refresh.assert_awaited_once()
 
-    coord.async_request_refresh.reset_mock()
+    coord.async_request_background_refresh.reset_mock()
     await sw.async_turn_off()
     coord.async_set_storm_evse_enabled.assert_awaited_with(False, serial=RANDOM_SERIAL)
-    coord.async_request_refresh.assert_awaited_once()
+    coord.async_request_background_refresh.assert_awaited_once()
 
 
 async def test_charging_switch_restore_and_failure_refresh_without_optional_tracker(

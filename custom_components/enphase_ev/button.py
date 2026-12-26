@@ -389,6 +389,23 @@ class BatteryScheduleSaveButton(_BatteryScheduleButton):
     async def async_press(self) -> None:
         if self._editor is None:
             return
+        if (
+            not self._editor.is_creating
+            and self._editor.edit.selected_schedule_id is None
+        ):
+            return
+        # Local edits and selection changes replace this draft token. Merging
+        # updated cloud values into untouched fields keeps the same token.
+        draft = self._editor.edit.creation
+        await self._coord.battery_runtime.async_prepare_schedule_edit()
+        if not self._coord.runtime_active:
+            return
+        self._editor.sync_from_coordinator()
+        if self._editor.edit.creation is not draft:
+            raise ServiceValidationError(
+                translation_domain=DOMAIN,
+                translation_key="battery_schedule_update_confirm_required",
+            )
         success_label = self._schedule_result_label()
         if (missing := self._editor.edit.missing_record) is not None:
             raise ServiceValidationError(
@@ -416,8 +433,6 @@ class BatteryScheduleSaveButton(_BatteryScheduleButton):
             on_created = None
             if self._editor.is_creating:
                 on_created = self._editor.create_acknowledgement()
-            elif self._editor.edit.selected_schedule_id is None:
-                return
             else:
                 service_data["schedule_id"] = self._editor.edit.selected_schedule_id
                 service_data["confirm"] = True

@@ -12,6 +12,8 @@ import asyncio
 import copy
 import json
 import re
+from time import monotonic
+from collections import deque
 from contextlib import asynccontextmanager
 from datetime import date, datetime
 from collections.abc import AsyncIterator, Mapping
@@ -21,6 +23,7 @@ from typing import Any, Awaitable, Callable, Iterable, cast
 import aiohttp
 from yarl import URL
 
+from .request_metrics import record_request_attempt
 from .const import (
     AUTH_APP_SETTING as AUTH_APP_SETTING,
     AUTH_RFID_SETTING as AUTH_RFID_SETTING,
@@ -423,6 +426,7 @@ class EnphaseEVClient(MqttStreamSurface):
         self._system_dashboard_summary_payload: dict[str, object] | None = None
         self._reauth_cb: Callable[[], Awaitable[bool]] | None = reauth_callback
         self._last_unauthorized_request: str | None = None
+        self._request_attempts: deque[float] = deque(maxlen=65536)
         self._request_count = 0
         self._payload_failure_log_state: dict[str, PayloadFailureSignature] = {}
         self._h = {
@@ -481,6 +485,19 @@ class EnphaseEVClient(MqttStreamSurface):
         """Return the most recent request that received a 401 response."""
 
         return self._last_unauthorized_request
+
+    def _record_http_attempt(self) -> None:
+        self._request_attempts.append(monotonic())
+        self._request_count += 1
+        record_request_attempt()
+
+    @property
+    def http_attempts_last_hour(self) -> int:
+        """Count attempts across poll resets without retaining request details."""
+        cutoff = monotonic() - 3600
+        while self._request_attempts and self._request_attempts[0] <= cutoff:
+            self._request_attempts.popleft()
+        return len(self._request_attempts)
 
     def reset_request_count(self) -> None:
         """Reset the lightweight cloud request counter."""

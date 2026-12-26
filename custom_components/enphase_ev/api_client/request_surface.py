@@ -21,7 +21,6 @@ from ..log_redaction import (
     redact_site_id,
     redact_text,
 )
-from ..request_metrics import record_request_attempt
 from .header_surface import hems_retry_headers
 from .vpp_auth import select_vpp_fallback
 from .errors import (
@@ -328,8 +327,7 @@ async def _json(
                     request_kwargs = _guarded_read_request_kwargs(
                         request_session, request_kwargs
                     )
-                    self._request_count += 1
-                    record_request_attempt()
+                    self._record_http_attempt()
                     phase.awaiting_headers = True
                     async with _timed_response_context(
                         request_session.request(
@@ -857,8 +855,7 @@ async def _text_response(
                     request_kwargs = _guarded_read_request_kwargs(
                         request_session, kwargs
                     )
-                    self._request_count += 1
-                    record_request_attempt()
+                    self._record_http_attempt()
                     async with _timed_response_context(
                         request_session.request(
                             method, url, headers=base_headers, **request_kwargs

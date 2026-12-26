@@ -3746,3 +3746,65 @@ async def test_battery_payload_snapshots_wrap_non_dict_payloads(
         "value": ["unexpected"]
     }  # noqa: SLF001
     assert coord._battery_profile_payload == {"value": ["unexpected"]}  # noqa: SLF001
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "live",
+    [
+        "cost_savings",
+        "backup_only",
+        "limited",
+        "invalid",
+        "below_floor",
+        "new_settings",
+    ],
+)
+async def test_savings_partial_edit_rechecks_reserve(coordinator_factory, live):
+    coord = coordinator_factory()
+    coord._battery_profile = "cost_savings"
+    coord._battery_backup_percentage = 21
+    coord._battery_show_savings_mode = True
+    coord._battery_show_charge_from_grid = True
+    coord.async_request_refresh = AsyncMock()
+    coord.kick_fast = MagicMock()
+    coord.client.set_battery_profile = AsyncMock(return_value={"message": "success"})
+    coord.note_endpoint_family_success("storm_guard")
+    health = coord._endpoint_family_state("storm_guard")
+    health.last_success_mono -= 120
+    health.cooldown_active = live == "limited"
+    coord.client.storm_guard_profile = AsyncMock(
+        return_value=_profile_payload(
+            profile="backup_only" if live == "backup_only" else "cost_savings",
+            reserve={"invalid": 150, "below_floor": 2}.get(live, 40),
+        )
+    )
+    if live == "new_settings":
+        coord.client.storm_guard_profile.return_value = _profile_payload(
+            profile="cost_savings", reserve=20
+        )
+        await coord.battery_runtime.async_refresh_storm_guard_profile(force=True)
+        coord.battery_runtime.apply_battery_settings_readback(
+            _profile_payload(profile="cost_savings", reserve=40)
+        )
+        assert coord.battery_selected_backup_percentage == 40
+    if live in ("cost_savings", "new_settings"):
+        await coord.async_set_savings_use_battery_after_peak(True)
+        coord.client.storm_guard_profile.assert_awaited_once()
+        assert (
+            coord.client.set_battery_profile.await_args.kwargs[
+                "battery_backup_percentage"
+            ]
+            == 40
+        )
+    else:
+        with pytest.raises(ServiceValidationError):
+            await coord.async_set_savings_use_battery_after_peak(True)
+        coord.client.set_battery_profile.assert_not_awaited()
+        assert coord.client.storm_guard_profile.await_count == int(live != "limited")
+
+        if live == "invalid":
+            coord.control_updates.cleanup()
+            with pytest.raises(ServiceValidationError):
+                await coord.async_set_savings_use_battery_after_peak(True)
+            coord.client.set_battery_profile.assert_not_awaited()

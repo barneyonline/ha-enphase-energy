@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from .const import (
+    BATTERY_SCHEDULES_CACHE_TTL,
     CURRENT_POWER_CACHE_TTL_S,
     PRODUCTION_POWER_STALE_AFTER_S,
     GRID_CONTROL_CHECK_STALE_AFTER_S,
@@ -30,6 +31,8 @@ class EndpointFamilyPolicy:
     preserve_failure_cooldown: bool = False
     retry_first_disconnect_early: bool = False
     service_group: str | None = None
+    success_jitter_s: float = 0.0
+    shared_rate_limit: bool = False
 
     def failure_delay(self, consecutive_failures: int) -> float:
         """Return the capped delay for a nonempty retry schedule before jitter."""
@@ -78,6 +81,7 @@ def build_endpoint_family_policies() -> dict[str, EndpointFamilyPolicy]:
             support_state_on_success=True,
         ),
         "battery_status": EndpointFamilyPolicy(
+            shared_rate_limit=True,
             service_group="battery",
             retry_first_disconnect_early=True,
             success_ttl_s=300.0,
@@ -87,8 +91,10 @@ def build_endpoint_family_policies() -> dict[str, EndpointFamilyPolicy]:
             support_state_on_success=True,
         ),
         "system_events": EndpointFamilyPolicy(
+            shared_rate_limit=True,
             service_group="system",
-            success_ttl_s=300.0,
+            success_ttl_s=900.0,
+            success_jitter_s=90.0,
             stale_after_s=21600.0,
             failure_backoff_schedule_s=(300.0, 900.0, 1800.0, 3600.0),
             max_backoff_s=3600.0,
@@ -147,6 +153,7 @@ def build_endpoint_family_policies() -> dict[str, EndpointFamilyPolicy]:
             support_state_on_success=True,
         ),
         "grid_outage_context": EndpointFamilyPolicy(
+            shared_rate_limit=True,
             service_group="grid",
             success_ttl_s=GRID_OUTAGE_CONTEXT_CACHE_TTL,
             stale_after_s=GRID_OUTAGE_CONTEXT_STALE_AFTER_S,
@@ -176,6 +183,7 @@ def build_endpoint_family_policies() -> dict[str, EndpointFamilyPolicy]:
             support_state_on_success=True,
         ),
         "battery_settings": EndpointFamilyPolicy(
+            shared_rate_limit=True,
             service_group="battery",
             retry_first_disconnect_early=True,
             success_ttl_s=300.0,
@@ -192,14 +200,17 @@ def build_endpoint_family_policies() -> dict[str, EndpointFamilyPolicy]:
             support_state_on_success=True,
         ),
         "battery_schedules": EndpointFamilyPolicy(
+            shared_rate_limit=True,
             service_group="battery",
             retry_first_disconnect_early=True,
-            success_ttl_s=300.0,
+            success_ttl_s=BATTERY_SCHEDULES_CACHE_TTL,
+            success_jitter_s=90.0,
             failure_backoff_schedule_s=(300.0, 900.0, 1800.0, 3600.0),
             max_backoff_s=3600.0,
             support_state_on_success=True,
         ),
         "storm_guard": EndpointFamilyPolicy(
+            shared_rate_limit=True,
             service_group="storm",
             success_ttl_s=300.0,
             failure_backoff_schedule_s=(300.0, 900.0, 1800.0, 3600.0),
@@ -212,6 +223,7 @@ def build_endpoint_family_policies() -> dict[str, EndpointFamilyPolicy]:
             optional=True,
         ),
         "storm_alert": EndpointFamilyPolicy(
+            shared_rate_limit=True,
             service_group="storm",
             success_ttl_s=300.0,
             failure_backoff_schedule_s=(300.0, 900.0, 1800.0, 3600.0),

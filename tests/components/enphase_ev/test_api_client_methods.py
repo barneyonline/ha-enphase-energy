@@ -485,6 +485,7 @@ async def test_text_response_retries_unauthorized_with_header_callback(
     assert session.calls[0][2]["headers"]["X-Test"] == "1"
     assert "Authorization" not in session.calls[0][2]["headers"]
     client._reauth_cb.assert_awaited_once()  # noqa: SLF001
+    assert client.http_attempts_last_hour == 2
     assert client.request_count == 2
     assert metrics.attempts == 2
     assert metrics.queue_s == pytest.approx(0.4)

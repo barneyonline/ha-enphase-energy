@@ -2828,15 +2828,17 @@ async def test_cfg_toggle_requires_schedule_read_started_after_write_ack(
     if read_finishes_before_ack:
         read_release.set()
         await lookup
-    write_release.set()
-    await command
-    read_release.set()
-    await lookup
-    update = coord.control_updates.updates[("cfg_schedule", None)]
-    assert update.status == "pending"
     coord.client.battery_schedules = AsyncMock(
         return_value={"cfg": {"count": 0, "scheduleStatus": "pending"}}
     )
+    write_release.set()
+    await asyncio.sleep(0)
+    read_release.set()
+    await lookup
+    await command
+    coord.client.battery_schedules.assert_awaited_once_with()
+    update = coord.control_updates.updates[("cfg_schedule", None)]
+    assert update.status == "pending"
     await runtime.async_refresh_battery_schedules(force=True)
     assert update.status == "pending"
     coord.client.battery_schedules.return_value["cfg"]["scheduleStatus"] = "active"

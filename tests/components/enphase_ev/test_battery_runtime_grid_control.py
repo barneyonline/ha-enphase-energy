@@ -564,6 +564,9 @@ async def test_refresh_grid_outage_context_family_ttl_matches_cache(
     coordinator_factory,
 ) -> None:
     coord = coordinator_factory()
+    coord._grid_mode_status_supported = True
+    coord._grid_mode_status_last_success_mono = time.monotonic()
+    coord._grid_mode_status = "on_grid"
     coord.client.off_grid_due_to_grid_outage = AsyncMock(
         return_value={
             "is_grid_outage": False,

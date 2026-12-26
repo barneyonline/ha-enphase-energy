@@ -1107,6 +1107,7 @@ def async_setup_services(
             days=days,
             limit=limit,
         )
+        await coord.battery_runtime.async_prepare_schedule_edit()
         _validate_schedule_overlap(
             coord,
             start_time=start_str,
@@ -1135,7 +1136,7 @@ def async_setup_services(
         except aiohttp.ClientResponseError as err:
             coord.battery_runtime.raise_schedule_update_validation_error(err)
             raise
-        await coord.async_request_refresh()
+        await coord.async_request_background_refresh()
 
     async def _svc_update_schedule(call: ServiceCall) -> None:
         coord = await _resolve_single_site_coordinator(call)
@@ -1156,6 +1157,7 @@ def async_setup_services(
                 placeholders={"schedule_id": schedule_id},
                 message=f"Invalid schedule ID: {schedule_id}",
             )
+        await coord.battery_runtime.async_prepare_schedule_edit()
         schedule_inventory = _schedule_inventory_by_id(coord)
         known_ids = set(schedule_inventory)
         if known_ids and schedule_id not in known_ids:
@@ -1223,7 +1225,7 @@ def async_setup_services(
         except aiohttp.ClientResponseError as err:
             coord.battery_runtime.raise_schedule_update_validation_error(err)
             raise
-        await coord.async_request_refresh()
+        await coord.async_request_background_refresh()
 
     async def _svc_delete_schedule(call: ServiceCall) -> None:
         coord = await _resolve_single_site_coordinator(call)
@@ -1259,6 +1261,7 @@ def async_setup_services(
                 placeholders={"schedule_ids": ids},
                 message=f"Invalid schedule ID(s): {ids}",
             )
+        await coord.battery_runtime.async_prepare_schedule_edit()
         known_ids = _known_schedule_ids(coord)
         if known_ids:
             missing = [
@@ -1307,7 +1310,7 @@ def async_setup_services(
         await coord.battery_runtime.async_delete_battery_schedule_batch(
             schedules, remaining_schedules
         )
-        await coord.async_request_refresh()
+        await coord.async_request_background_refresh()
 
     async def _svc_validate_schedule(call: ServiceCall) -> dict[str, Any]:
         coord = await _resolve_single_site_coordinator(call)

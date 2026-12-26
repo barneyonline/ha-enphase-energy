@@ -674,6 +674,7 @@ async def test_battery_schedule_save_button_shows_success_notification(
     from custom_components.enphase_ev.const import OPT_BATTERY_SCHEDULES_ENABLED
 
     coord = SimpleNamespace(
+        battery_runtime=SimpleNamespace(async_prepare_schedule_edit=AsyncMock()),
         runtime_active=True,
         site_id="site",
         hass=hass,

@@ -739,13 +739,13 @@ class StormGuardSwitch(CoordinatorEntity, SwitchEntity):  # type: ignore[misc]
         await self._coord.async_set_storm_guard_enabled(True)
         _write_state_if_available(self)
         self._coord.kick_fast(FAST_TOGGLE_POLL_HOLD_S)
-        await self._coord.async_request_refresh()
+        await self._coord.async_request_background_refresh()
 
     async def async_turn_off(self, **kwargs: Any) -> None:
         await self._coord.async_set_storm_guard_enabled(False)
         _write_state_if_available(self)
         self._coord.kick_fast(FAST_TOGGLE_POLL_HOLD_S)
-        await self._coord.async_request_refresh()
+        await self._coord.async_request_background_refresh()
 
     @property
     def device_info(self) -> DeviceInfo:
@@ -1444,13 +1444,13 @@ class StormGuardEvseSwitch(EnphaseBaseEntity, SwitchEntity):  # type: ignore[mis
         await self._coord.async_set_storm_evse_enabled(True, serial=self._sn)
         _write_state_if_available(self)
         self._coord.kick_fast(FAST_TOGGLE_POLL_HOLD_S)
-        await self._coord.async_request_refresh()
+        await self._coord.async_request_background_refresh()
 
     async def async_turn_off(self, **kwargs: Any) -> None:
         await self._coord.async_set_storm_evse_enabled(False, serial=self._sn)
         _write_state_if_available(self)
         self._coord.kick_fast(FAST_TOGGLE_POLL_HOLD_S)
-        await self._coord.async_request_refresh()
+        await self._coord.async_request_background_refresh()
 
 
 class BatteryScheduleEditorDaySwitch(BatteryScheduleEditorEntity, SwitchEntity):  # type: ignore[misc]

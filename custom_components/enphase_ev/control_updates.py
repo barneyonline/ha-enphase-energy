@@ -66,6 +66,27 @@ class ControlUpdates:
         self.values: dict[tuple[str, str | None], dict[str, object]] = {}
         self.held_by: dict[tuple[str, str | None], ControlUpdate] = {}
 
+    @property
+    def pending_controls(self) -> set[str]:
+        """Identify controls still awaiting cloud confirmation."""
+        return {
+            control
+            for (control, _), update in self.updates.items()
+            if update.status == "pending"
+        }
+
+    @property
+    def in_command(self) -> bool:
+        """Include acknowledgement tasks inheriting the originating command."""
+        active = _active_command.get()
+        return active is not None and active[0] is self
+
+    def needs_readback(self, family: str) -> bool:
+        """Return whether a pending control uses this source for confirmation."""
+        from .control_values import FAMILY_CONTROLS
+
+        return not self.pending_controls.isdisjoint(FAMILY_CONTROLS.get(family, ()))
+
     def require_write_idle(self, group: str, serial: str | None) -> None:
         """Reject a new write while this control group has an active request."""
         for (_, other_serial), update in self.updates.items():

@@ -542,6 +542,9 @@ class CoordinatorDiagnostics:
             "charger_status": coord.evse_status_health.diagnostics(),
             "network_errors": getattr(coord, "_network_errors", 0),
             "http_errors": getattr(coord, "_http_errors", 0),
+            "http_attempts_last_hour": getattr(
+                getattr(coord, "client", None), "http_attempts_last_hour", 0
+            ),
             "rate_limit_hits": getattr(coord, "_rate_limit_hits", 0),
             "dns_errors": getattr(coord, "_dns_failures", 0),
             "phase_timings": coord.phase_timings,

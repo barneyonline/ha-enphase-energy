@@ -716,3 +716,39 @@ async def test_cancellation_while_waiting_for_submission_keeps_definitive_reply(
             for _, issue_id, _ in mock_issue_registry.created
         )
     assert number.native_value == 20
+
+
+@pytest.mark.asyncio
+async def test_reserve_ack_rechecks_only_healthy_profile_sources(coordinator_factory):
+    coord = coordinator_factory()
+    _prime_reserve_writer(coord)
+    runtime = coord.battery_runtime
+    coord._battery_supports_mqtt = True
+    coord.client.set_battery_reserve_confirmed = AsyncMock(
+        return_value=BatteryReserveWriteOutcome.ACKNOWLEDGED
+    )
+    coord.client.battery_settings_details = AsyncMock(
+        return_value={
+            "data": {"profile": "self-consumption", "batteryBackupPercentage": 30}
+        }
+    )
+    coord.client.storm_guard_profile = AsyncMock(
+        return_value={"data": {"stormGuardState": "disabled"}}
+    )
+    for family in ("battery_settings", "storm_guard", "system_events"):
+        coord.note_endpoint_family_success(family)
+    coord._battery_settings_cache_until = coord._storm_guard_cache_until = (
+        time.monotonic() + 300
+    )
+    await runtime.async_apply_battery_reserve_only(
+        profile="self-consumption", reserve=30
+    )
+    assert runtime.battery_settings_refresh_due()
+    assert runtime.storm_guard_refresh_due()
+    assert not coord.endpoint_family_should_run("system_events")
+    await runtime.async_refresh_battery_settings()
+    await runtime.async_refresh_storm_guard_profile()
+    coord.client.battery_settings_details.assert_awaited_once()
+    coord.client.storm_guard_profile.assert_awaited_once()
+    assert coord._battery_backup_percentage == 30
+    assert not runtime.storm_guard_refresh_due()

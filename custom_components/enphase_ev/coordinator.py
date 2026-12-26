@@ -2041,6 +2041,9 @@ class EnphaseCoordinator(
 
         if not self.runtime_active:
             return
+        if self.control_updates.in_command:
+            await self.async_request_background_refresh()
+            return
         self._endpoint_manual_bypass_requested = True
         self._endpoint_manual_bypass_active = True
         try:
@@ -2148,6 +2151,11 @@ class EnphaseCoordinator(
     def _endpoint_family_policy(self, family: str) -> EndpointFamilyPolicy | None:
         return self._endpoint_family_policies.get(family)
 
+    def endpoint_family_last_success_mono(self, family: str) -> float | None:
+        """Expose the last successful sample without sharing mutable health state."""
+        state = self._endpoint_family_health.get(family)
+        return state.last_success_mono if state is not None else None
+
     def endpoint_family_last_success_utc(self, family: str) -> datetime | None:
         """Return source freshness without creating or changing health state."""
 
@@ -2192,9 +2200,43 @@ class EnphaseCoordinator(
         health.cooldown_active = False
         return False
 
+    def _site_read_admission(
+        self, family: str, policy: EndpointFamilyPolicy
+    ) -> bool | None:
+        """Protect site background reads while leaving command confirmation live."""
+        if self.control_updates.needs_readback(family) or (
+            self.battery_runtime.profile_source_due(family)
+        ):
+            return not (
+                self.endpoint_family_has_failures(family)
+                and self._endpoint_family_wait_active(family)
+            )
+        if not policy.shared_rate_limit:
+            return None
+        now = time.monotonic()
+        limited = {
+            name
+            for name, state in self._endpoint_family_health.items()
+            if state.last_status == 429 and (state.next_retry_mono or 0) > now
+        }
+        if family in limited:
+            # Preserve the existing manual retry for an isolated failure.
+            return len(limited) == 1 and self.endpoint_manual_bypass_active()
+        if len(limited) >= 2:
+            return False
+        if family == "battery_settings" and self.battery_runtime.locked_settings_due():
+            return self.endpoint_family_can_refresh_readback(family)
+        return None
+
     def _endpoint_family_should_run(self, family: str, *, force: bool = False) -> bool:
-        if self._endpoint_family_policy(family) is None:
+        policy = self._endpoint_family_policy(family)
+        if policy is None:
             return True
+        if (
+            not force
+            and (allowed := self._site_read_admission(family, policy)) is not None
+        ):
+            return allowed
         if force or self.endpoint_manual_bypass_active():
             return True
         return not self._endpoint_family_wait_active(family)
@@ -2316,6 +2358,8 @@ class EnphaseCoordinator(
         now_mono = time.monotonic()
         now_utc = dt_util.utcnow()
         ttl = policy.success_ttl_s if success_ttl_s is None else success_ttl_s
+        if policy.success_jitter_s and ttl and success_ttl_s is None:
+            ttl += random.uniform(0.0, policy.success_jitter_s)
         health.request_count += 1
         health.last_request_utc = now_utc
         had_retry = self._has_persistent_failure(health)
