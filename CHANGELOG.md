@@ -8,6 +8,8 @@ All notable changes to this project will be documented in this file.
 
 - Keep the last successful readback in sync across the IQ Gateway Export Limit sensor, dropdown and Update Status even when the limit stays the same.
 - Allow a manual retry of a pending export limit change when Enphase reports a zero slew rate and the original request used the unchanged saved default. Explicit rate changes still require confirmation from Enphase.
+- Preserve EV charger status retry delays across Home Assistant restarts during an ongoing outage.
+- Refresh the schedule editor once per batch of charger reads to avoid repeated processing on multi-charger sites.
 
 ## v5.8.8 - 2026-12-23
 
