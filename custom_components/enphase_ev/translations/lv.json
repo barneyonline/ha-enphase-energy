@@ -2905,6 +2905,9 @@
           "default_slew_rate": {
             "name": "Izmaiņu ātrums (W/sec)"
           },
+          "last_successful_readback": {
+            "name": "Pēdējā veiksmīgā nolasīšana"
+          },
           "slew_rate_source": {
             "name": "Izmaiņu ātruma avots",
             "state": {

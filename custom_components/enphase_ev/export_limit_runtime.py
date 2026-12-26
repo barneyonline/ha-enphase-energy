@@ -531,12 +531,28 @@ class ExportLimitRuntime:
         """Only use the local default when v5 supplies its zero placeholder."""
         if not snapshot or not snapshot.site_config or snapshot.slew != 0:
             return None
+        return self._configured_rate()
+
+    def _configured_rate(self) -> float | None:
+        """Read the saved rate independently of the current provider value."""
         try:
             return validate_slew_rate(
                 self.coordinator.config_entry.options.get(OPT_EXPORT_LIMIT_SLEW_RATE)
             )
         except ServiceValidationError:
             return None
+
+    def _pending_rate_matches(
+        self, snapshot: ExportLimitSnapshot, pending: dict[str, Any]
+    ) -> bool:
+        """A saved default can verify a target-only retry, never a rate change."""
+        return bool(
+            snapshot.slew == pending["slew"]
+            or (
+                pending.get("site_target_only") is True
+                and self._saved_site_rate(snapshot) == pending["slew"]
+            )
+        )
 
     def attributes(self) -> dict[str, object]:
         snapshot = self.snapshot
@@ -1058,13 +1074,8 @@ class ExportLimitRuntime:
         if snapshot is not None and pending is not None:
             # Only a target change made with an unchanged local default
             # can settle without provider confirmation of an explicit rate.
-            matches = snapshot.gateway == pending["gateway"] and (
-                snapshot.slew == pending["slew"]
-                or (
-                    pending.get("site_target_only") is True
-                    and self._saved_site_rate(snapshot) == pending["slew"]
-                )
-            )
+            matches = snapshot.gateway == pending["gateway"]
+            matches &= self._pending_rate_matches(snapshot, pending)
             if pending["watts"] is None:
                 matches &= not snapshot.enabled
             else:
@@ -1464,6 +1475,7 @@ class ExportLimitRuntime:
             watts = validate_watts(watts)
         if slew_rate is not None:
             slew_rate = validate_slew_rate(slew_rate)
+        allows_saved_rate = slew_rate is None or from_select
         async with self._serialize_write(
             from_select=from_select, retry_pending_at=retry_pending_at
         ):
@@ -1486,6 +1498,7 @@ class ExportLimitRuntime:
                     )
                 ),
             )
+            retry_target_only = False
             if retry_pending_at is not None:
                 # A late confirmation wins. Never turn a retry into a new write.
                 if self.pending is None:
@@ -1495,10 +1508,20 @@ class ExportLimitRuntime:
                     or self.snapshot is None
                     or self.snapshot.gateway != self.pending["gateway"]
                     or (
-                        slew_rate is None and self.snapshot.slew != self.pending["slew"]
+                        slew_rate is None
+                        and not self._pending_rate_matches(self.snapshot, self.pending)
                     )
                 ):
                     fail("export_limit_changed")
+                retry_target_only = (
+                    allows_saved_rate
+                    and self.snapshot.site_config
+                    and self.pending.get("site_target_only") is True
+                    and self.snapshot.slew in (0, self.pending["slew"])
+                )
+                if retry_target_only:
+                    # The saved default can change during the form request.
+                    expected_default_slew = self.pending["slew"]
             elif self.pending is not None:
                 fail("export_limit_pending")
             # Acquire the token after any read-side session renewal.
@@ -1511,17 +1534,21 @@ class ExportLimitRuntime:
                 and snapshot.gateway_identity != expected_gateway
             ):
                 fail("export_limit_changed")
-            # Recheck the saved rate shown by the options flow after preflight.
-            if (
-                expected_default_slew is not None
-                and (self._saved_site_rate(snapshot) or 0) != expected_default_slew
-            ):
-                fail("export_limit_changed")
+
+            def check_default_slew() -> None:
+                """Guard the saved rate across form, storage and gateway awaits."""
+                if (
+                    expected_default_slew is not None
+                    and (self._configured_rate() or 0) != expected_default_slew
+                ):
+                    fail("export_limit_changed")
+
+            check_default_slew()
             requested_slew = snapshot.slew if slew_rate is None else slew_rate
             if snapshot.site_config and snapshot.slew == 0:
                 # A zero portal value is not a usable write rate or evidence
                 # that an earlier rate change succeeded.
-                if (slew_rate is None or from_select) and watts == (
+                if allows_saved_rate and watts == (
                     snapshot.watts if snapshot.enabled else None
                 ):
                     return self.attributes()
@@ -1561,12 +1588,15 @@ class ExportLimitRuntime:
                 "slew": requested_slew,
                 "started": time.time(),
             }
-            if (
-                (slew_rate is None or from_select)
+            # Only carry target-only confirmation across a retry that still
+            # uses the same saved default, never an explicit rate change.
+            if retry_target_only or (
+                self.pending is None
+                and allows_saved_rate
                 and self._saved_site_rate(snapshot) == requested_slew
-                and retry_pending_at is None
             ):
                 pending["site_target_only"] = True
+                expected_default_slew = requested_slew
             try:
                 await self._reserve_pending(pending, retry_pending_at)
             except Exception as err:
@@ -1587,6 +1617,7 @@ class ExportLimitRuntime:
             def authorize() -> None:
                 nonlocal dispatched, submitted_credentials
                 self._require_enabled()
+                check_default_slew()
                 if form_revision != self._credential_revision():
                     fail("export_limit_changed")
                 if before_write is not None:

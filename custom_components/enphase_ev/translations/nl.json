@@ -2905,6 +2905,9 @@
           "default_slew_rate": {
             "name": "Veranderingssnelheid (W/sec)"
           },
+          "last_successful_readback": {
+            "name": "Laatste geslaagde uitlezing"
+          },
           "slew_rate_source": {
             "name": "Bron van veranderingssnelheid",
             "state": {

@@ -4,6 +4,11 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+### 🐛 Bug fixes
+
+- Keep the last successful readback in sync across the IQ Gateway Export Limit sensor, dropdown and Update Status even when the limit stays the same.
+- Allow a manual retry of a pending export limit change when Enphase reports a zero slew rate and the original request used the unchanged saved default. Explicit rate changes still require confirmation from Enphase.
+
 ## v5.8.8 - 2026-12-23
 
 ### 🐛 Bug fixes

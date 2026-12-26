@@ -2905,6 +2905,9 @@
           "default_slew_rate": {
             "name": "Änderungsrate (W/sec)"
           },
+          "last_successful_readback": {
+            "name": "Letzte erfolgreiche Abfrage"
+          },
           "slew_rate_source": {
             "name": "Quelle der Änderungsrate",
             "state": {
