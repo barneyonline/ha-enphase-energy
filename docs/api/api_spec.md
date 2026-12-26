@@ -5850,8 +5850,11 @@ The IQ Gateway selector enables the saved default watts (initially zero) or disa
 limiting. Advanced defaults include an optional slew-rate override; restoring it
 clears the override after fresh gateway readback. Saving defaults is local only.
 Automation writes accept an optional positive `slew_rate` (W/sec, up to two decimal
-places); omission preserves the live gateway value. Readback must match the
-requested slew rate as well as the requested limit. The Export Limit sensor
+places). Omission preserves the live rate or uses the saved default when
+site configuration reports zero. Readback must match the requested target.
+Only a target-only change or retry using the same saved default can settle
+while site configuration reports zero or omits the disabled rate. The rate
+remains unverified. Explicit rate changes require matching rate readback. The Export Limit sensor
 shows `pending` or `unconfirmed` while a write is unresolved; confirmed and
 requested settings remain separate attributes. Runtime readback uses the configured
 fast polling interval for 10 minutes, then raises a repair warning and uses the
@@ -6290,7 +6293,7 @@ A gateway-sent banner indicates submission, not completion. Absence of that text
 
 - Enable/target change: compare `enable`, `export_limit`, `reference_value` and `free_limit_value`.
 - Disablement: verify `enable=false`.
-- Confirm the slew rate remains the intended preserved value.
+- Verify the reported slew rate when available. Apply the target-only exception in §2.30 for site configuration with no usable rate.
 
 Propagation takes minutes; an immediate unchanged response is inconclusive. Suggested client behavior: poll about once per minute over a five-minute observation window before investigating an unchanged result. This is an operational starting point, not a rate-limit contract or guaranteed maximum latency. Compare actual fields, not only `updated_at`. Report timeout as pending/unconfirmed; do not automatically repeat writes without a verified idempotency contract.
 

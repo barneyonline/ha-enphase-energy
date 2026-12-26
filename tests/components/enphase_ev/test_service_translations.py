@@ -2591,7 +2591,14 @@ def test_export_limit_selector_states_are_localized() -> None:
     assert {path.stem for path in paths if path.name != "strings.json"} == set(expected)
     for path in paths:
         locale = "en" if path.name == "strings.json" else path.stem
-        state = _catalog(path)["entity"]["select"]["export_limit"]["state"]
+        entities = _catalog(path)["entity"]
+        selector = entities["select"]["export_limit"]
+        sensor = entities["sensor"]["export_limit"]
+        assert (
+            selector["state_attributes"]["last_successful_readback"]
+            == sensor["state_attributes"]["last_successful_readback"]
+        )
+        state = selector["state"]
         assert state == dict(
             zip(("enable_limit", "disable_limit"), expected[locale], strict=True)
         )
