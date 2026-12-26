@@ -6,6 +6,7 @@ All notable changes to this project will be documented in this file.
 
 ### 🐛 Bug fixes
 
+- Cancel a queued charging current restart if the charger switches to native Manual control or its mode becomes unknown before Stop is sent. Manual Stop commands still work.
 - Ignore delayed disconnect reports from before a new Manual charging start so automatic recovery keeps the requested connector and current.
 - Avoid underestimating charging power after a reload or external start when the session current is missing and the saved default is lower than the actual current.
 - Preserve the requested connector when resuming native Manual charging. Skip recovery after an interrupted Start leaves the current uncertain. Reject Charging Current changes if the mode or support changes before dispatch so users can retry.

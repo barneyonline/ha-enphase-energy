@@ -414,6 +414,9 @@ in this runtime and configuration becomes unavailable, the Manual control must
 not silently fall back to a restart. An unknown charge mode also blocks
 implicit starts and legacy current writes or queued restarts on known native
 chargers. An explicitly true Gen1 flag invalidates cached native detection.
+Each Stop request in a legacy current restart rechecks eligibility at dispatch,
+including retries after waiting for the charger lock. If eligibility changes,
+the entire restart is cancelled. This guard does not apply to an explicit Stop.
 The slider rechecks Manual mode and support at dispatch. If a refresh
 changes a temporary adjustment into a native or unknown-mode operation,
 the adjustment fails and the user can retry. Direct Default Charge Level

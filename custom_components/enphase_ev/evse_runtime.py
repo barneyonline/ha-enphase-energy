@@ -1959,6 +1959,8 @@ class EvseRuntime:
     ) -> object:
         coord = self.coordinator
         sn_str = str(sn)
+        # Capture ownership before waiting for the lock or transport retries.
+        amp_restart = self._is_amp_restart_owner(sn_str)
         self._begin_charging_command(sn_str)
         token = self.charging_command_token(sn_str)
         async with self._charging_command_lock(sn_str):
@@ -1970,7 +1972,9 @@ class EvseRuntime:
             try:
                 raw_result = await coord.client.stop_charging(
                     sn_str,
-                    on_dispatch=partial(self._authorize_stop_dispatch, sn_str, token),
+                    on_dispatch=partial(
+                        self._authorize_stop_dispatch, sn_str, token, amp_restart
+                    ),
                 )
             except (aiohttp.ClientResponseError, HttpUnauthorized) as err:
                 current, _ = self._record_charging_failure(sn_str, err, token)
@@ -2040,9 +2044,21 @@ class EvseRuntime:
         ):
             raise _ChargingCommandSuperseded
 
-    def _authorize_stop_dispatch(self, sn: str, token: object) -> None:
+    def _native_current_blocks_restart(self, sn: str) -> bool:
+        return self.native_default_charge_control(sn) and self.resolve_charge_mode_pref(
+            sn
+        ) in (None, "MANUAL_CHARGING")
+
+    def _authorize_stop_dispatch(
+        self, sn: str, token: object, amp_restart: bool
+    ) -> None:
         self._authorize_charging_dispatch(sn, token)
         require_evse_control_status(self.coordinator, sn, stopping=True)
+        if amp_restart and self._native_current_blocks_restart(sn):
+            # Abort the whole sequence. A normal Stop result would trigger Start.
+            raise ServiceValidationError(
+                translation_domain=DOMAIN, translation_key="charger_status_unavailable"
+            )
 
     def _is_amp_restart_owner(self, sn: str) -> bool:
         intent = self._amp_restart_intents.get(sn)
@@ -2126,9 +2142,7 @@ class EvseRuntime:
         fast_seconds = max(60, int(delay_s) if delay_s else 60)
         stop_hold = max(90.0, delay_s)
         # A queued legacy restart must not stop a now-native Manual session.
-        if self.native_manual_charge_control(
-            sn_str
-        ) or self.native_current_mode_unknown(sn_str):
+        if self._native_current_blocks_restart(sn_str):
             return
         # The Enphase app applies amp changes by restarting the active session.
         try:

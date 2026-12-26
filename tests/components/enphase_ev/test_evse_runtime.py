@@ -4571,3 +4571,84 @@ async def test_native_disconnect_relative_to_start(
         await runtime.async_auto_resume(serial)
 
     assert requests == [{"chargingLevel": 6, "connectorId": 2}] * (2 if resume else 1)
+
+
+@pytest.mark.usefixtures("loopback_sockets")
+@pytest.mark.parametrize("phase", ["lock", "dispatch", "retry"])
+@pytest.mark.parametrize("mode", ["MANUAL_CHARGING", None])
+async def test_amp_restart_rechecks_native_before_stop(
+    coordinator_factory, monkeypatch, phase, mode
+):
+    """A stale current adjustment must neither stop nor restart a native session."""
+    coord = coordinator_factory()
+    serial = coord.iter_serials()[0]
+    runtime = coord.evse_runtime
+    coord.data[serial].update(
+        charging=True,
+        plugged=True,
+        charging_amps_supported=True,
+        default_charge_level_supported=True,
+        default_charge_level_supported_source="charger_config",
+        default_charge_level=16,
+        charge_mode_pref="SCHEDULED_CHARGING",
+    )
+    coord.set_desired_charging(serial, True)
+    coord.last_set_amps[serial] = 6
+    coord.async_start_streaming = AsyncMock()
+    coord.async_request_refresh = AsyncMock()
+    native_flags = {"data": {serial: {"evse_charge_level_gen1": False}}}
+    if phase == "lock":
+        # Only capability discovery changes while the lock is held.
+        coord.data[serial]["charge_mode_pref"] = mode
+    else:
+        # Native support is known, but Scheduled mode still allows a restart.
+        coord._parse_evse_feature_flags_payload(native_flags)
+    requests = []
+    discovered = False
+
+    def discover():
+        nonlocal discovered
+        if phase == "lock":
+            coord._parse_evse_feature_flags_payload(native_flags)
+        else:
+            coord.data[serial]["charge_mode_pref"] = mode
+        discovered = True
+
+    send = coord.client._json
+
+    async def before_dispatch(*args, **kwargs):
+        if phase == "dispatch" and not discovered:
+            discover()
+        return await send(*args, **kwargs)
+
+    async def respond(request):
+        requests.append(request.path.rsplit("/", 1)[-1])
+        if phase == "retry" and not discovered:
+            discover()
+            return web.json_response({}, status=405)
+        return web.json_response({"status": "ok"})
+
+    monkeypatch.setattr(coord.client, "_json", before_dispatch)
+    async with _serve_guarded_charger_requests(coord, monkeypatch, respond):
+        if phase == "lock":
+            async with runtime._charging_command_lock(serial):
+                coord.schedule_amp_restart(serial, delay=0)
+                restart = coord._amp_restart_tasks[serial]
+                await asyncio.sleep(0)
+                assert runtime._amp_restart_intents[serial].owner is restart
+                discover()
+        else:
+            coord.schedule_amp_restart(serial, delay=0)
+            restart = coord._amp_restart_tasks[serial]
+        await restart
+        assert discovered
+        assert requests == (["stop_charging"] if phase == "retry" else [])
+        assert coord.get_desired_charging(serial) is True
+        assert coord.last_set_amps[serial] == 6
+        coord.async_start_streaming.assert_not_awaited()
+        coord.async_request_refresh.assert_not_awaited()
+
+        requests.clear()
+        await coord.async_stop_charging(serial)
+        assert requests == ["stop_charging"]
+        assert coord.get_desired_charging(serial) is False
