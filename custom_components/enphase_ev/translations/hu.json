@@ -1805,6 +1805,9 @@
           },
           "connection_method": {
             "name": "Kapcsolódási mód"
+          },
+          "data_update_pending": {
+            "name": "Adatfrissítés függőben"
           }
         }
       },

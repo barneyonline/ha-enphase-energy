@@ -332,6 +332,10 @@ async def test_today_connectivity_refresh_and_publication(coordinator_factory):
         coord.client.pv_system_today.return_value = {"connectionDetails": []}
         await runtime._async_refresh_system_dashboard(force=True)
         assert sensor.extra_state_attributes["connection_method"] is None
+        runtime._set_type_device_buckets({}, [])
+        coord.client.pv_system_today.reset_mock()
+        await runtime._async_refresh_system_dashboard(force=True)
+        coord.client.pv_system_today.assert_not_awaited()
     finally:
         remove()
 
@@ -429,3 +433,91 @@ def test_today_connection_matches_dashboard_supplied_ip(coordinator_factory):
     assert attrs["ip_address"] == "192.0.2.10"
     assert attrs["connection_method"] == "Ethernet"
     assert _gateway_connection_method(coord, "192.0.2.20") == "Cellular"
+
+
+@pytest.mark.asyncio
+async def test_gateway_data_update_pending_inventory(coordinator_factory):
+    from unittest.mock import AsyncMock
+
+    coord = coordinator_factory()
+    runtime = coord.inventory_runtime
+    coord.update_interval = None
+    coord.always_update = False
+    coord._async_update_data_impl = AsyncMock(return_value={})
+    coord.client.devices_inventory = AsyncMock(
+        return_value={
+            "result": [
+                {
+                    "type": "envoy",
+                    "devices": [
+                        {
+                            "name": "IQ Gateway",
+                            "serial_number": "GW-1",
+                            "connected": True,
+                        }
+                    ],
+                }
+            ]
+        }
+    )
+    today = coord.client.pv_system_today = AsyncMock(
+        return_value={
+            "update_pending": True,
+            "pending": None,
+            "next_report": None,
+        }
+    )
+    sensor = EnphaseGatewayConnectivityStatusSensor(coord)
+    assert sensor.extra_state_attributes["data_update_pending"] is None
+    observed = []
+    remove = coord.async_add_listener(
+        lambda: observed.append(sensor.extra_state_attributes["data_update_pending"])
+    )
+    try:
+        await runtime._async_refresh_devices_inventory()
+        await coord.async_refresh()
+        assert observed == [True]
+        status = sensor.native_value
+        await runtime._async_refresh_devices_inventory(force=True)
+        today.assert_awaited_once()
+        coord.inventory_state.gateway_today_refresh_after = 0.0
+        assert sensor.extra_state_attributes["data_update_pending"] is None
+        today.return_value = {"update_pending": False}
+        await runtime._async_refresh_devices_inventory(force=True)
+        await coord.async_refresh()
+        assert observed == [True, False]
+        coord.inventory_state.gateway_today_refresh_after += 60
+        await coord.async_refresh()
+        assert observed == [True, False]
+        assert sensor.native_value == status
+        coord.inventory_state.gateway_today_refresh_after = 0.0
+        await coord.async_refresh()
+        assert observed == [True, False, None]
+        coord.client.pv_system_today = None
+        await runtime._async_refresh_devices_inventory(force=True)
+        assert sensor.extra_state_attributes["data_update_pending"] is None
+        coord.client.pv_system_today = today
+        for payload in (
+            {},
+            {"update_pending": None},
+            {"update_pending": "false"},
+            {"update_pending": 1},
+            None,
+        ):
+            coord.inventory_state.gateway_today_refresh_after = 0.0
+            today.return_value = payload
+            await runtime._async_refresh_devices_inventory(force=True)
+            assert sensor.extra_state_attributes["data_update_pending"] is None
+        coord.inventory_state.gateway_today_refresh_after = 0.0
+        today.side_effect = RuntimeError("private payload")
+        await runtime._async_refresh_devices_inventory(force=True)
+        assert sensor.extra_state_attributes["data_update_pending"] is None
+        assert sensor.native_value == status
+        today.reset_mock()
+        coord.client.devices_inventory.return_value = {
+            "result": [{"type": "envoy", "devices": []}]
+        }
+        await runtime._async_refresh_devices_inventory(force=True)
+        today.assert_not_awaited()
+    finally:
+        remove()

@@ -1805,6 +1805,9 @@
           },
           "connection_method": {
             "name": "Prisijungimo būdas"
+          },
+          "data_update_pending": {
+            "name": "Laukiama duomenų atnaujinimo"
           }
         }
       },

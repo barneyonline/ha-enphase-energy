@@ -1805,6 +1805,9 @@
           },
           "connection_method": {
             "name": "Metodă de conectare"
+          },
+          "data_update_pending": {
+            "name": "Actualizare de date în așteptare"
           }
         }
       },

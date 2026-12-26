@@ -101,6 +101,18 @@ where it left off. Authentication failures, rate limits and transport
 failures without reusable status data still follow the normal integration-wide
 error and retry rules.
 
+### IQ Gateway connectivity
+
+The IQ Gateway **Connectivity** sensor includes **Data Update Pending**
+(`data_update_pending`). It shows whether Enphase reports a pending site data
+update, even when the gateway is connected and live power readings are available.
+The flag applies to the whole site and does not identify the cause of the update.
+
+The integration checks the site’s `/today` response during gateway inventory
+refreshes, normally every ten minutes. A missing, invalid or expired reading
+is unknown. For automations, use a change from `true` to `false` to detect
+when Enphase clears the flag.
+
 ### EV charger gateway connectivity
 
 Each EV charger has a diagnostic **Gateway connectivity** binary sensor. It uses

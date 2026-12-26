@@ -239,6 +239,13 @@ class InventoryState:
         default=0.0, metadata={"publication": False}
     )
     cloud_metadata: dict[str, object] = field(default_factory=dict)
+    # Publish expiry even if inventory refresh fails and the raw flag stays unchanged.
+    _gateway_data_update_pending: bool | None = field(
+        default=None, metadata={"publication_property": "gateway_data_update_pending"}
+    )
+    gateway_today_refresh_after: float = field(
+        default=0.0, metadata={"publication": False}
+    )
     _gateway_today_connections: dict[str, dict[str, bool]] = field(default_factory=dict)
     _inverters_inventory_cache_until: float | None = field(
         default=None, metadata={"publication": False}
@@ -310,6 +317,15 @@ class InventoryState:
     _inverter_parameter_success_mono: dict[str, dict[str, float]] = field(
         default_factory=dict, metadata={"publication": False}
     )
+
+    @property
+    def gateway_data_update_pending(self) -> bool | None:
+        """Expose only a current site-today observation."""
+        if self._gateway_data_update_pending is None:
+            return None
+        if time.monotonic() >= self.gateway_today_refresh_after:
+            return None
+        return self._gateway_data_update_pending
 
 
 @dataclass(slots=True)

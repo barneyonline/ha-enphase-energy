@@ -1805,6 +1805,9 @@
           },
           "connection_method": {
             "name": "Connection Method"
+          },
+          "data_update_pending": {
+            "name": "Data Update Pending"
           }
         }
       },

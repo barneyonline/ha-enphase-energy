@@ -1805,6 +1805,9 @@
           },
           "connection_method": {
             "name": "Yhteystapa"
+          },
+          "data_update_pending": {
+            "name": "Tietojen päivitys odottaa"
           }
         }
       },

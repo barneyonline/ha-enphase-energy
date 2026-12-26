@@ -1805,6 +1805,9 @@
           },
           "connection_method": {
             "name": "Mode de connexion"
+          },
+          "data_update_pending": {
+            "name": "Mise à jour des données en attente"
           }
         }
       },

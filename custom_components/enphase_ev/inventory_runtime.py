@@ -2473,6 +2473,11 @@ class InventoryRuntime:
                 family, ValueError("Device inventory payload shape was invalid")
             )
             return
+        if not grouped.get("envoy", {}).get("devices"):
+            self.inventory_state._gateway_data_update_pending = None
+            self.inventory_state.gateway_today_refresh_after = 0.0
+        elif now >= self.inventory_state.gateway_today_refresh_after:
+            await self._async_refresh_gateway_today(now)
         gateway_inventory_ready = self.gateway_inventory_ready
         self._dashboard_inventory_observed = True
         router_groups = [
@@ -2861,6 +2866,30 @@ class InventoryRuntime:
     ) -> dict[str, object]:
         return system_dashboard_battery_detail_subset(payload)
 
+    async def _async_refresh_gateway_today(self, now: float) -> str | None:
+        """Keep only the site update flag and serial-keyed transport flags."""
+        state = self.inventory_state
+        fetcher = getattr(self.client, "pv_system_today", None)
+        pending = None
+        failure = None
+        if callable(fetcher):
+            try:
+                with runtime_read_scope(lambda: self.coordinator.runtime_active):
+                    payload = await fetcher()
+            except Exception as err:  # noqa: BLE001
+                failure = err.__class__.__name__
+            else:
+                if isinstance(payload, dict):
+                    state._gateway_today_connections = (
+                        self._normalize_today_connections(payload)
+                    )
+                    pending = payload.get("update_pending")
+        state._gateway_data_update_pending = (
+            pending if isinstance(pending, bool) else None
+        )
+        state.gateway_today_refresh_after = now + DEVICES_INVENTORY_CACHE_TTL
+        return failure
+
     async def _async_refresh_system_dashboard(self, *, force: bool = False) -> None:
         coord = self.coordinator
         now = time.monotonic()
@@ -2937,19 +2966,9 @@ class InventoryRuntime:
                     continue
                 details_payloads.setdefault(canonical_type, {})[source_type] = payload
 
-        # Today supplies per-gateway transport flags even when the dashboard
-        # detail cards omit connection_details. Keep only serial-keyed booleans.
-        today_fetcher = getattr(self.client, "pv_system_today", None)
-        if callable(today_fetcher) and coord.inventory_view.has_type("envoy"):
-            try:
-                today_payload = await today_fetcher()
-            except Exception as err:  # noqa: BLE001
-                detail_failures["today_connectivity"] = err.__class__.__name__
-            else:
-                if isinstance(today_payload, dict):
-                    self.inventory_state._gateway_today_connections = (
-                        self._normalize_today_connections(today_payload)
-                    )
+        if coord.inventory_view.has_type("envoy"):
+            if failure := await self._async_refresh_gateway_today(now):
+                detail_failures["today_connectivity"] = failure
 
         (
             type_summaries,
