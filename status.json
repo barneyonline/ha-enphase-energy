@@ -1,5 +1,5 @@
 {
-  "checked_at": "2026-12-25T22:02:34.270751Z",
+  "checked_at": "2026-12-26T02:30:20.452417Z",
   "checks": [
     {
       "affects": true,
@@ -238,7 +238,7 @@
       ],
       "group": "other",
       "name": "bootstrap",
-      "ok": true
+      "ok": false
     },
     {
       "affects": false,
@@ -260,7 +260,7 @@
       ],
       "group": "other",
       "name": "alarms",
-      "ok": true
+      "ok": false
     },
     {
       "affects": false,
@@ -271,7 +271,7 @@
       ],
       "group": "other",
       "name": "grid_outage",
-      "ok": true
+      "ok": false
     },
     {
       "affects": false,
@@ -282,7 +282,7 @@
       ],
       "group": "other",
       "name": "topology",
-      "ok": false
+      "ok": true
     },
     {
       "affects": false,
@@ -929,12 +929,12 @@
       "category": "bootstrap",
       "check_group": "bootstrap",
       "check_mode": "all",
-      "error": null,
+      "error": "HTTP 406",
       "group": "other",
       "method": "GET",
       "name": "site_bootstrap",
-      "ok": true,
-      "status": 200,
+      "ok": false,
+      "status": 406,
       "url": "/site_bootstrap"
     },
     {
@@ -957,12 +957,12 @@
       "category": "alarms",
       "check_group": "alarms",
       "check_mode": "all",
-      "error": null,
+      "error": "HTTP 406",
       "group": "other",
       "method": "GET",
       "name": "standing_alarms",
-      "ok": true,
-      "status": 200,
+      "ok": false,
+      "status": 406,
       "url": "/standing_alarms"
     },
     {
@@ -971,12 +971,12 @@
       "category": "grid_outage",
       "check_group": "grid_outage",
       "check_mode": "all",
-      "error": null,
+      "error": "HTTP 406",
       "group": "other",
       "method": "GET",
       "name": "grid_outage",
-      "ok": true,
-      "status": 200,
+      "ok": false,
+      "status": 406,
       "url": "/grid_outage"
     },
     {
@@ -1014,12 +1014,12 @@
       "category": "topology",
       "check_group": "topology",
       "check_mode": "all",
-      "error": "HTTP 406",
+      "error": null,
       "group": "other",
       "method": "GET",
       "name": "phase_map",
-      "ok": false,
-      "status": 406,
+      "ok": true,
+      "status": 200,
       "url": "/phase_map"
     },
     {
@@ -1099,14 +1099,14 @@
   ],
   "status": "Fully Operational",
   "summary": {
-    "checks_failed": 5,
+    "checks_failed": 7,
     "checks_failed_affecting": 0,
     "checks_failed_broad_outage": 0,
-    "checks_failed_non_affecting": 5,
-    "checks_ok": 20,
+    "checks_failed_non_affecting": 7,
+    "checks_ok": 18,
     "checks_total": 25,
-    "endpoints_failed": 7,
-    "endpoints_ok": 37,
+    "endpoints_failed": 9,
+    "endpoints_ok": 35,
     "endpoints_total": 56,
     "endpoints_unmeasured": 12,
     "rate_limited": 0
