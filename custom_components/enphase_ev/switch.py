@@ -319,6 +319,7 @@ async def async_setup_entry(
     known_green_battery: set[str] = set()
     known_phase: set[str] = set()
     known_app_auth: set[str] = set()
+    known_rfid_auth: set[str] = set()
     known_evse_schedule_days: set[tuple[str, str]] = set()
 
     @callback
@@ -474,6 +475,7 @@ async def async_setup_entry(
         data_source = coord.data or {}
         retain_green_battery: set[str] = set()
         retain_app_auth: set[str] = set()
+        retain_rfid_auth: set[str] = set()
         if isinstance(data_source, dict):
             if site_has_battery:
                 site_preferences_discovered = (
@@ -515,11 +517,15 @@ async def async_setup_entry(
                 # An unavailable settings endpoint does not withdraw support.
                 if app_supported is not False:
                     retain_app_auth.add(sn)
-                if sn in known_app_auth:
-                    continue
-                if app_supported is True:
+                if app_supported is True and sn not in known_app_auth:
                     entities.append(AppAuthenticationSwitch(coord, sn))
                     known_app_auth.add(sn)
+                rfid_supported = data.get("rfid_auth_supported")
+                if rfid_supported is not False:
+                    retain_rfid_auth.add(sn)
+                if rfid_supported is True and sn not in known_rfid_auth:
+                    entities.append(RfidAuthenticationSwitch(coord, sn))
+                    known_rfid_auth.add(sn)
         if evse_schedule_editor_active(coord, entry):
             for sn in current_serials:
                 for day_key, _day in EVSE_DAY_ORDER:
@@ -543,6 +549,7 @@ async def async_setup_entry(
         known_green_battery.intersection_update(retain_green_battery)
         known_phase.intersection_update(current_serials)
         known_app_auth.intersection_update(retain_app_auth)
+        known_rfid_auth.intersection_update(retain_rfid_auth)
         known_evse_schedule_days.intersection_update(
             {
                 (sn, day_key)
@@ -565,6 +572,9 @@ async def async_setup_entry(
         )
         active_unique_ids.update(
             f"{DOMAIN}_{sn}_app_authentication" for sn in retain_app_auth
+        )
+        active_unique_ids.update(
+            f"{DOMAIN}_{sn}_rfid_authentication" for sn in retain_rfid_auth
         )
         if evse_schedule_editor_active(coord, entry):
             active_unique_ids.update(
@@ -1405,6 +1415,57 @@ class AppAuthenticationSwitch(ChargerAuthEntity, SwitchEntity):  # type: ignore[
                 ),
             )
         _write_state_if_available(self)
+
+
+class RfidAuthenticationSwitch(ChargerAuthEntity, SwitchEntity):  # type: ignore[misc]
+    """Control RFID authentication without changing app authentication."""
+
+    _requires_fresh_charger_status = True
+    _attr_has_entity_name = True
+    _attr_translation_key = "rfid_authentication"
+
+    def __init__(self, coord: EnphaseCoordinator, sn: str) -> None:
+        super().__init__(coord, sn)
+        self._attr_unique_id = f"{DOMAIN}_{sn}_rfid_authentication"
+
+    @property
+    def available(self) -> bool:
+        return (
+            super().available
+            and self._coord.evse_runtime.rfid_auth_control_ready(self._sn)
+            and self.data.get("rfid_auth_supported") is True
+        )
+
+    @property
+    def is_on(self) -> bool | None:
+        return _switch_value(
+            self._coord,
+            "rfid_authentication",
+            self.data.get("rfid_auth_enabled"),
+            self._sn,
+        )
+
+    async def _async_set_enabled(self, enabled: bool) -> None:
+        try:
+            await self._coord.evse_runtime.async_set_rfid_authentication(
+                self._sn, enabled=enabled
+            )
+        except AuthSettingsUnavailable:
+            raise_translated_service_validation(
+                translation_domain=DOMAIN,
+                translation_key="auth_settings_service_unavailable",
+                message=(
+                    "Authentication settings are unavailable while the Enphase "
+                    "service is down."
+                ),
+            )
+        _write_state_if_available(self)
+
+    async def async_turn_on(self, **kwargs: Any) -> None:
+        await self._async_set_enabled(True)
+
+    async def async_turn_off(self, **kwargs: Any) -> None:
+        await self._async_set_enabled(False)
 
 
 class StormGuardEvseSwitch(EnphaseBaseEntity, SwitchEntity):  # type: ignore[misc]

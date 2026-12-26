@@ -61,6 +61,7 @@ CHARGER_SWITCH_UNIQUE_SUFFIXES = (
     "_green_battery",
     "_automatic_phase_switching",
     "_app_authentication",
+    "_rfid_authentication",
 )
 CHARGER_BUTTON_UNIQUE_SUFFIXES = (
     "_schedule_refresh",

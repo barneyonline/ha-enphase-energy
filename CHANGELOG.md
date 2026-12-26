@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+### Added
+
+- Add an independent RFID authentication switch for IQ EV Chargers that report RFID authentication support.
+
 ### Changed
 
 - Updated installation, support, and firmware catalog links to use the renamed GitHub repository. Existing Home Assistant entries and entity IDs stay the same.

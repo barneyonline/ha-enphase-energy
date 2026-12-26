@@ -43,6 +43,7 @@ from custom_components.enphase_ev.switch import (
     EvseScheduleEditorDaySwitch,
     GreenBatterySwitch,
     PowerMatchSwitch,
+    RfidAuthenticationSwitch,
     RestrictBatteryDischargeScheduleSwitch,
     SavingsUseBatteryAfterPeakSwitch,
     StormGuardEvseSwitch,
@@ -2802,6 +2803,7 @@ async def test_auth_switch_expires_and_recovers_unchanged(
         (ChargingSwitch, "charging", RANDOM_SERIAL),
         (AutomaticPhaseSwitchingSwitch, "automatic_phase_switching", RANDOM_SERIAL),
         (AppAuthenticationSwitch, "app_authentication", RANDOM_SERIAL),
+        (RfidAuthenticationSwitch, "rfid_authentication", RANDOM_SERIAL),
         (GreenBatterySwitch, "green_battery", RANDOM_SERIAL),
         (StormGuardEvseSwitch, "storm_evse", None),
         (StormGuardSwitch, "storm_guard", None),
@@ -2858,3 +2860,82 @@ def test_switch_without_tracker_uses_reported_setting(coordinator_factory):
     coord = coordinator_factory({"app_auth_enabled": True})
     coord.control_updates = None
     assert AppAuthenticationSwitch(coord, RANDOM_SERIAL).is_on
+
+
+@pytest.mark.parametrize("supported", [True, False, None])
+async def test_rfid_switch_discovery(
+    hass, config_entry, coordinator_factory, supported
+):
+    coord = coordinator_factory(
+        {"rfid_auth_supported": supported, "app_auth_supported": False}
+    )
+    coord._devices_inventory_ready = True
+    config_entry.runtime_data = EnphaseRuntimeData(coordinator=coord)
+    added = []
+    registry = er.async_get(hass)
+    entry = registry.async_get_or_create(
+        "switch",
+        "enphase_ev",
+        f"enphase_ev_{RANDOM_SERIAL}_rfid_authentication",
+        config_entry=config_entry,
+    )
+    await async_setup_entry(hass, config_entry, lambda items, **_: added.extend(items))
+    coord.async_update_listeners()
+    assert sum(isinstance(item, RfidAuthenticationSwitch) for item in added) == (
+        1 if supported is True else 0
+    )
+    assert not any(isinstance(item, AppAuthenticationSwitch) for item in added)
+    assert (registry.async_get(entry.entity_id) is not None) is (supported is not False)
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+async def test_rfid_switch_unavailable_on_write_outage(coordinator_factory, enabled):
+    coord = coordinator_factory(
+        {"rfid_auth_supported": True, "rfid_auth_enabled": not enabled}
+    )
+    seed_charger_auth(
+        coord, RANDOM_SERIAL, app=True, rfid=not enabled, observed_at=time.monotonic()
+    )
+    coord.client.set_rfid_authentication = AsyncMock(
+        side_effect=AuthSettingsUnavailable("down")
+    )
+    switch = RfidAuthenticationSwitch(coord, RANDOM_SERIAL)
+    assert switch.available
+    with pytest.raises(
+        HomeAssistantError, match="Authentication settings are unavailable"
+    ):
+        await (switch.async_turn_on() if enabled else switch.async_turn_off())
+    assert not switch.available
+
+
+async def test_rfid_only_switch_expires_and_recovers(
+    hass, coordinator_factory, charger_auth_entity
+):
+    mount, now = charger_auth_entity
+    coord = coordinator_factory(
+        {"rfid_auth_supported": True, "rfid_auth_enabled": True}
+    )
+    coord._auth_settings_cache[RANDOM_SERIAL] = (None, True, False, True, now)
+    switch = RfidAuthenticationSwitch(coord, RANDOM_SERIAL)
+    async with mount("switch", switch) as advance:
+        assert hass.states.get(switch.entity_id).state == "on"
+        now = advance(300)
+        assert hass.states.get(switch.entity_id).state == "unavailable"
+        coord._auth_settings_cache[RANDOM_SERIAL] = (None, True, False, True, now)
+        coord.publish_enrichment(dict(coord.data), only_when_changed=True)
+        assert hass.states.get(switch.entity_id).state == "on"
+
+
+def test_rfid_switch_requires_supported_row_and_fresh_data(coordinator_factory):
+    coord = coordinator_factory(
+        {"rfid_auth_supported": False, "rfid_auth_enabled": True}
+    )
+    seed_charger_auth(
+        coord, RANDOM_SERIAL, app=True, rfid=True, observed_at=time.monotonic()
+    )
+    switch = RfidAuthenticationSwitch(coord, RANDOM_SERIAL)
+    assert not switch.available
+    coord.data[RANDOM_SERIAL]["rfid_auth_supported"] = True
+    assert switch.available
+    switch._has_data = False
+    assert not switch.available

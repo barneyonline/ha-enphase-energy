@@ -2757,6 +2757,9 @@
       "app_authentication": {
         "name": "Autentificare prin aplicație"
       },
+      "rfid_authentication": {
+        "name": "Autentificare prin RFID"
+      },
       "automatic_phase_switching": {
         "name": "Comutare automată a fazelor"
       },

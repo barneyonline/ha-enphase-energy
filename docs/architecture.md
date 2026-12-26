@@ -8,10 +8,13 @@ The device dashboard can omit microinverters. The separate inverter refresh
 owns their inventory and can remove them when it confirms an empty list.
 Charger Authentication tracks failed reads per charger. During a transient
 failure its sensor can display the last settings with `readback_stale` for
-up to ten minutes from acquisition. The App Authentication switch requires
+up to ten minutes from acquisition. The App and RFID Authentication switches each require
 a known setting from the last five minutes. The integration checks it again
 before dispatch and blocks changes until a failed read recovers. Pending app
-settings cannot confirm a write or renew a cached reading. A non-null
+settings cannot confirm a write or renew a cached reading. Pending RFID
+settings remain unknown until applied, without blocking confirmed app feedback.
+Both switches share the authentication polling endpoint, but track writes and
+confirmation independently. A read predating either write is discarded. A non-null
 `reqValue` counts as applied only when it matches `value` and `status` is 1.
 Authentication is enabled if any supported method is enabled. It is disabled only when all
 supported methods are confirmed off and unknown when evidence is incomplete.

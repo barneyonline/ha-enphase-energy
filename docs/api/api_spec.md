@@ -736,6 +736,45 @@ Disable request payload:
 ]
 ```
 
+Enable or disable RFID authentication (observed in the Enlighten web portal,
+December 26, 2026). Each request writes only the RFID key and leaves app
+authentication unchanged.
+
+```http
+PUT /service/evse_controller/api/v1/<site_id>/ev_chargers/<sn>/ev_charger_config
+```
+
+Enable request:
+```json
+[
+  { "key": "rfidSessionAuthentication", "value": "enabled" }
+]
+```
+
+Disable request:
+```json
+[
+  { "key": "rfidSessionAuthentication", "value": "disabled" }
+]
+```
+
+Observed applied feedback for both operations echoed the requested value with
+`status=1`; for example:
+
+```json
+{
+  "data": [
+    {
+      "key": "rfidSessionAuthentication",
+      "value": "enabled",
+      "reqValue": "enabled",
+      "status": 1
+    }
+  ],
+  "error": {}
+}
+```
+
 Update the default charge level:
 ```
 PUT /service/evse_controller/api/v1/<site_id>/ev_chargers/<sn>/ev_charger_config

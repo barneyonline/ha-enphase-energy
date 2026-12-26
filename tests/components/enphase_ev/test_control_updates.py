@@ -372,11 +372,13 @@ def test_evse_confirmed_contracts(tracker, control):
     field = {
         "green_battery": "enabled",
         "app_authentication": "enabled",
+        "rfid_authentication": "enabled",
         "default_charge_level": "amps",
     }[control]
     data_field = {
         "green_battery": "green_battery_enabled",
         "app_authentication": "app_auth_enabled",
+        "rfid_authentication": "rfid_auth_enabled",
         "default_charge_level": "default_charge_level",
     }[control]
     value = 32 if control == "default_charge_level" else True
@@ -387,9 +389,12 @@ def test_evse_confirmed_contracts(tracker, control):
         if control == "default_charge_level"
         else value
     )
-    coord.evse_state = SimpleNamespace(
-        **{EVSE_CACHES[control]: {"EV1": (cache_value, 0, 0, 0, 0)}}
+    cached = (
+        (False, cache_value, True, True, 0)
+        if control == "rfid_authentication"
+        else (cache_value, 0, 0, 0, 0)
     )
+    coord.evse_state = SimpleNamespace(**{EVSE_CACHES[control]: {"EV1": cached}})
     assert confirmed_control_values(coord, control, "EV1") == {field: value}
     if control == "default_charge_level":
         cache_value[DEFAULT_CHARGE_LEVEL_SETTING] = "invalid"
@@ -1360,6 +1365,7 @@ async def test_unconfirmed_charger_settings_resume_normal_cache_policy(
         "charge_mode": ("MANUAL_CHARGING", now),
         "green_battery": (False, True, now),
         "app_authentication": (False, False, True, True, now),
+        "rfid_authentication": (False, False, True, True, now),
         "default_charge_level": ({DEFAULT_CHARGE_LEVEL_SETTING: 16}, now),
     }
     getattr(coord.evse_state, EVSE_CACHES[control])["EV1"] = caches[control]
@@ -1375,6 +1381,7 @@ async def test_unconfirmed_charger_settings_resume_normal_cache_policy(
         "charge_mode": runtime.async_get_charge_mode,
         "green_battery": runtime.async_get_green_battery_setting,
         "app_authentication": runtime.async_get_auth_settings,
+        "rfid_authentication": runtime.async_get_auth_settings,
         "default_charge_level": runtime.async_get_charger_config,
     }
     if control == "default_charge_level":
@@ -3183,3 +3190,137 @@ async def test_confirmed_app_auth_with_echoed_request(
     switch = AppAuthenticationSwitch(coord, "EV1")
     assert switch.available
     assert switch.is_on is enabled
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+@pytest.mark.parametrize("app_enabled", [True, False])
+async def test_rfid_write_confirms_only_settled_rfid_feedback(
+    coordinator_factory, enabled, app_enabled
+):
+    from custom_components.enphase_ev.const import AUTH_APP_SETTING, AUTH_RFID_SETTING
+    from custom_components.enphase_ev.evse_runtime import apply_evse_settings_payload
+    from custom_components.enphase_ev.switch import (
+        AppAuthenticationSwitch,
+        RfidAuthenticationSwitch,
+    )
+    from .conftest import seed_charger_auth
+
+    coord = coordinator_factory(serials=["EV1"])
+    runtime = coord.evse_runtime
+    seed_charger_auth(
+        coord, "EV1", app=app_enabled, rfid=not enabled, observed_at=time.monotonic()
+    )
+    apply_evse_settings_payload(
+        coord.data["EV1"], auth=(app_enabled, not enabled, True, True)
+    )
+    coord.client.set_app_authentication = AsyncMock()
+    coord.client.set_rfid_authentication = AsyncMock()
+    coord.async_request_refresh = AsyncMock()
+    app = AppAuthenticationSwitch(coord, "EV1")
+    rfid = RfidAuthenticationSwitch(coord, "EV1")
+    await (rfid.async_turn_on() if enabled else rfid.async_turn_off())
+    coord.client.set_rfid_authentication.assert_awaited_once_with(
+        "EV1", enabled=enabled
+    )
+    coord.client.set_app_authentication.assert_not_awaited()
+    assert rfid.is_on is enabled
+    assert app.is_on is app_enabled
+    assert runtime.auth_settings_lookup_candidates(["EV1"]) == ["EV1"]
+
+    value = "enabled" if enabled else "disabled"
+    coord.client.charger_auth_settings = AsyncMock(
+        side_effect=[
+            [
+                {"key": AUTH_APP_SETTING, "value": app_enabled, "status": 1},
+                {
+                    "key": AUTH_RFID_SETTING,
+                    "value": value,
+                    "reqValue": value,
+                    "status": 2,
+                },
+            ],
+            [
+                {"key": AUTH_APP_SETTING, "value": app_enabled, "status": 1},
+                {
+                    "key": AUTH_RFID_SETTING,
+                    "value": value,
+                    "reqValue": value,
+                    "status": 1,
+                },
+            ],
+        ]
+    )
+    pending = await runtime.async_get_auth_settings("EV1")
+    assert pending == (app_enabled, None, True, True)
+    apply_evse_settings_payload(coord.data["EV1"], auth=pending)
+    assert app.available
+    assert not rfid.available
+    assert coord.control_updates.status("EV1") == "pending"
+    assert runtime.auth_settings_lookup_candidates(["EV1"]) == ["EV1"]
+
+    settled = await runtime.async_get_auth_settings("EV1")
+    assert settled == (app_enabled, enabled, True, True)
+    apply_evse_settings_payload(coord.data["EV1"], auth=settled)
+    assert rfid.available
+    assert coord.data["EV1"]["auth_required"] is (app_enabled or enabled)
+    assert rfid.is_on is enabled
+    assert app.is_on is app_enabled
+    assert coord.control_updates.status("EV1") == "idle"
+    coord.control_updates.cleanup()
+
+
+async def test_rfid_read_predating_write_cannot_overwrite_shared_cache(
+    coordinator_factory,
+):
+    from custom_components.enphase_ev.const import AUTH_RFID_SETTING
+
+    coord = coordinator_factory(serials=["EV1"])
+
+    async def delayed(*_args):
+        coord.control_updates.begin(
+            "rfid_authentication", "EV1", {"enabled": True}, {"enabled": False}
+        )
+        return [{"key": AUTH_RFID_SETTING, "value": "enabled"}]
+
+    coord.client.charger_auth_settings = AsyncMock(side_effect=delayed)
+    assert await coord.evse_runtime.async_get_auth_settings("EV1") is None
+    assert "EV1" not in coord._auth_settings_cache
+    assert coord.control_updates.status("EV1") == "pending"
+    coord.control_updates.cleanup()
+
+
+async def test_rfid_confirmation_does_not_confirm_pending_app(coordinator_factory):
+    from custom_components.enphase_ev.const import AUTH_APP_SETTING, AUTH_RFID_SETTING
+    from .conftest import seed_charger_auth
+
+    coord = coordinator_factory(serials=["EV1"])
+    runtime = coord.evse_runtime
+    stamp = time.monotonic() - 60
+    seed_charger_auth(coord, "EV1", app=False, rfid=False, observed_at=stamp)
+    coord.async_request_refresh = AsyncMock()
+    coord.client.set_app_authentication = AsyncMock()
+    coord.client.set_rfid_authentication = AsyncMock()
+    await runtime.async_set_app_authentication("EV1", enabled=True)
+    await runtime.async_set_rfid_authentication("EV1", enabled=True)
+    coord.client.charger_auth_settings = AsyncMock(
+        return_value=[
+            {
+                "key": AUTH_APP_SETTING,
+                "value": "disabled",
+                "reqValue": "enabled",
+                "status": 2,
+            },
+            {
+                "key": AUTH_RFID_SETTING,
+                "value": "enabled",
+                "reqValue": "enabled",
+                "status": 1,
+            },
+        ]
+    )
+    assert await runtime.async_get_auth_settings("EV1") == (False, True, True, True)
+    assert coord._auth_settings_cache["EV1"][-1] == stamp
+    updates = coord.control_updates.updates
+    assert updates[("app_authentication", "EV1")].status == "pending"
+    assert updates[("rfid_authentication", "EV1")].status == "confirmed"
+    coord.control_updates.cleanup()

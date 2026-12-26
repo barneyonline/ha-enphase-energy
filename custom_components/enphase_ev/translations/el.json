@@ -2757,6 +2757,9 @@
       "app_authentication": {
         "name": "Έλεγχος μέσω εφαρμογής"
       },
+      "rfid_authentication": {
+        "name": "Έλεγχος ταυτότητας μέσω RFID"
+      },
       "automatic_phase_switching": {
         "name": "Αυτόματη εναλλαγή φάσεων"
       },
