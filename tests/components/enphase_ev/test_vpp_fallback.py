@@ -73,6 +73,7 @@ async def test_401_retries_once_with_same_account_access(
         for call in transport.request.call_args_list
     ] == [manager, access]
     assert transport.request.call_count == 2
+    assert client.http_attempts_last_hour == 2
     assert client._request_count == 2
     assert all(
         "Cookie" not in call.kwargs["headers"]

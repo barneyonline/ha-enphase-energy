@@ -82,6 +82,7 @@ from .const import (
     BATTERY_PROFILE_PENDING_TIMEOUT_S,
     BATTERY_PROFILE_WRITE_DEBOUNCE_S,
     BATTERY_SETTINGS_CACHE_TTL,
+    GRID_OUTAGE_FALLBACK_TTL,
     BATTERY_SETTINGS_WRITE_DEBOUNCE_S,
     BATTERY_SITE_SETTINGS_CACHE_TTL,
     DRY_CONTACT_SETTINGS_CACHE_TTL,
@@ -136,6 +137,8 @@ if TYPE_CHECKING:  # pragma: no cover
 _LOGGER = logging.getLogger(__name__)
 
 
+_PROFILE_SOURCES = frozenset({"storm_guard", "battery_settings"})
+_EDIT_FRESHNESS_S = 60.0
 _PROFILE_RECOVERY_RESERVE_RESTORE_DELAY_S = 75.0
 _SYSTEM_PROFILE_MQTT_SETUP_TIMEOUT_S = 4.0
 _SYSTEM_PROFILE_FIRST_READ_TIMEOUT_S = 30.0
@@ -334,6 +337,7 @@ class BatteryRuntime:
         # Some denied reads (e.g. HTTP 403) do not trigger endpoint cooldown.
         self.settings_read_failed = False
         self.schedules_read_failed = False
+        self._reserve_reads_due: set[str] = set()
         self._settings_refresh_lock = asyncio.Lock()
         self._outage_refresh_lock = asyncio.Lock()
         self._schedules_refresh_lock = asyncio.Lock()
@@ -1579,13 +1583,20 @@ class BatteryRuntime:
             return float(default_ttl)
         return min(float(default_ttl), current_interval)
 
+    def _battery_status_cached(self, now: float, *, force: bool) -> bool:
+        until = self.battery_state._battery_status_cache_until
+        return bool(
+            not force
+            and until
+            and now < until
+            and not self.coordinator.control_updates.needs_readback("battery_status")
+        )
+
     def battery_status_refresh_due(self, *, force: bool = False) -> bool:
         coord = self.coordinator
-        state = self.battery_state
         now = time.monotonic()
-        if not force and state._battery_status_cache_until:
-            if now < state._battery_status_cache_until:
-                return False
+        if self._battery_status_cached(now, force=force):
+            return False
         fetcher = getattr(coord.client, "battery_status", None)
         if not callable(fetcher):
             return False
@@ -1605,15 +1616,37 @@ class BatteryRuntime:
             "battery_backup_history", force=force
         )
 
-    def control_refresh_should_run(
-        self, family: str, *, force: bool, pending: bool
-    ) -> bool:
-        # Pending readback can skip a success cache, but only an explicit
-        # force or manual refresh can bypass a failure cooldown.
-        skip_cache = pending and not self.coordinator.endpoint_family_has_failures(
-            family
+    def profile_source_due(self, family: str) -> bool:
+        """Keep confirmation reads eligible across asynchronous reserve acknowledgements."""
+        return family in _PROFILE_SOURCES and (
+            family in self._reserve_reads_due
+            or self.profile_readback_fast
+            or self.control_readback_fast(family)
         )
-        return self.health.endpoint_family_should_run(family, force=force or skip_cache)
+
+    def locked_settings_due(self) -> bool:
+        """Settings may have completed before Profile revealed the AI lock."""
+        seen = self.coordinator.endpoint_family_last_success_mono("battery_settings")
+        return (
+            seen is not None
+            and self._locked_ai_profile
+            and time.monotonic() - seen
+            >= self._battery_profile_refresh_cache_ttl_seconds(
+                BATTERY_SETTINGS_CACHE_TTL
+            )
+        )
+
+    def _profile_source_cached(
+        self, family: str, until: float | None, now: float, *, force: bool
+    ) -> bool:
+        """Check identical deadlines at planning time and after lock acquisition."""
+        return bool(
+            not force
+            and until
+            and now < until
+            and not self.profile_source_due(family)
+            and not (family == "battery_settings" and self.locked_settings_due())
+        )
 
     def control_readback_fast(self, group: str) -> bool:
         runtime = getattr(self.coordinator, "control_updates", None)
@@ -1641,21 +1674,15 @@ class BatteryRuntime:
     def battery_settings_refresh_due(self, *, force: bool = False) -> bool:
         coord = self.coordinator
         state = self.battery_state
-        pending_profile = self.profile_readback_fast or self.control_readback_fast(
-            "battery_settings"
-        )
         now = time.monotonic()
-        if not force and not pending_profile and state._battery_settings_cache_until:
-            if now < state._battery_settings_cache_until:
-                return False
+        if self._profile_source_cached(
+            "battery_settings", state._battery_settings_cache_until, now, force=force
+        ):
+            return False
         fetcher = getattr(coord.client, "battery_settings_details", None)
         if not callable(fetcher):
             return False
-        return self.control_refresh_should_run(
-            "battery_settings",
-            force=force,
-            pending=bool(pending_profile),
-        )
+        return self.health.endpoint_family_should_run("battery_settings", force=force)
 
     def battery_schedules_refresh_due(self, *, force: bool = False) -> bool:
         coord = self.coordinator
@@ -1717,12 +1744,10 @@ class BatteryRuntime:
         return None
 
     def _grid_mode_status_cached(self, now: float, *, force: bool) -> bool:
-        if force:
+        if force or self.control_readback_fast("grid_mode"):
             return False
         live_status = self._grid_mode_live_status()
         if live_status is not None:
-            if self.control_readback_fast("grid_mode"):
-                return False
             if live_status.covers_grid_mode_read:
                 self._grid_mode_read_deferred = True
                 # MQTT covers the relay value, but only the dedicated endpoint
@@ -1820,21 +1845,15 @@ class BatteryRuntime:
     def storm_guard_refresh_due(self, *, force: bool = False) -> bool:
         coord = self.coordinator
         state = self.battery_state
-        pending_profile = self.profile_readback_fast or self.control_readback_fast(
-            "storm_guard"
-        )
         now = time.monotonic()
-        if not force and not pending_profile and state._storm_guard_cache_until:
-            if now < state._storm_guard_cache_until:
-                return False
+        if self._profile_source_cached(
+            "storm_guard", state._storm_guard_cache_until, now, force=force
+        ):
+            return False
         fetcher = getattr(coord.client, "storm_guard_profile", None)
         if not callable(fetcher):
             return False
-        return self.control_refresh_should_run(
-            "storm_guard",
-            force=force,
-            pending=bool(pending_profile),
-        )
+        return self.health.endpoint_family_should_run("storm_guard", force=force)
 
     def storm_alert_refresh_due(self, *, force: bool = False) -> bool:
         coord = self.coordinator
@@ -1870,12 +1889,15 @@ class BatteryRuntime:
             return 0.0
         return self._idle_profile_ttl(default_ttl)
 
-    def _idle_profile_ttl(self, default_ttl: float) -> float:
-        if self.profile_readback_fast or (
+    @property
+    def _locked_ai_profile(self) -> bool:
+        return (
             self._reserve_profile_lock is True
             and self.battery_state._battery_profile == "ai_optimisation"
-            and default_ttl == BATTERY_SETTINGS_CACHE_TTL
-        ):
+        )
+
+    def _idle_profile_ttl(self, default_ttl: float) -> float:
+        if self.profile_readback_fast or self._locked_ai_profile:
             # Locked AI reserve controls require recent settings and profile evidence.
             return self._battery_profile_refresh_cache_ttl_seconds(default_ttl)
         return default_ttl
@@ -2740,6 +2762,19 @@ class BatteryRuntime:
 
         begin = normalize(getattr(state, "_battery_charge_begin_time", None))
         end = normalize(getattr(state, "_battery_charge_end_time", None))
+        # Settings may omit hours that are present in the schedule inventory.
+        schedule_id = getattr(state, "_battery_cfg_schedule_id", None)
+        if (begin is None or end is None) and schedule_id:
+            family = (state._battery_schedules_payload or {}).get("cfg")
+            if isinstance(family, dict):
+                for row in schedule_details(family) or []:
+                    if str(row["scheduleId"]) != str(schedule_id):
+                        continue
+                    if begin is None:
+                        begin = self._normalize_schedule_minutes(row.get("startTime"))
+                    if end is None:
+                        end = self._normalize_schedule_minutes(row.get("endTime"))
+                    break
         if begin is None:
             begin = 120
         if end is None:
@@ -4340,6 +4375,7 @@ class BatteryRuntime:
         await coord.async_request_refresh()
 
     def _kick_reserve_readback(self) -> None:
+        self._reserve_reads_due.update(_PROFILE_SOURCES)
         state = self.battery_state
         state._storm_guard_cache_until = None
         state._battery_settings_cache_until = None
@@ -4363,7 +4399,42 @@ class BatteryRuntime:
                 message="Battery settings updates are unavailable.",
             )
 
-    def _assert_schedule_feature_writable(self, label: str | None = None) -> None:
+    async def _async_prepare_edit_source(
+        self, family: str, lock: asyncio.Lock, read: Callable[[], Awaitable[object]]
+    ) -> None:
+        """Share a concurrent refresh and check cooldowns after acquiring its lock."""
+        last_success = self.coordinator.endpoint_family_last_success_mono
+        previous = last_success(family)
+        if previous is None or time.monotonic() - previous < _EDIT_FRESHNESS_S:
+            return
+        async with lock:
+            if last_success(family) != previous:
+                return
+            if self.health.endpoint_family_can_refresh_readback(family):
+                await read()
+            if last_success(family) == previous:
+                self._raise_validation(
+                    "battery_settings_updates_unavailable",
+                    message="Battery settings updates are unavailable.",
+                )
+
+    async def async_prepare_schedule_edit(self) -> None:
+        """Revalidate the snapshot used for partial edits and conflict checks."""
+        await self._async_prepare_edit_source(
+            "battery_settings",
+            self._settings_refresh_lock,
+            lambda: self._async_read_battery_settings(force=True),
+        )
+        await self._async_prepare_edit_source(
+            "battery_schedules",
+            self._schedules_refresh_lock,
+            lambda: self._async_read_battery_schedules(force=True),
+        )
+
+    async def _async_assert_schedule_feature_writable(
+        self, label: str | None = None
+    ) -> None:
+        await self.async_prepare_schedule_edit()
         self._assert_schedule_readback()
         self._assert_battery_settings_feature_writable(
             f"{label or 'Charge from grid'} schedule is unavailable.",
@@ -4380,7 +4451,11 @@ class BatteryRuntime:
             self.assert_ai_managed_settings_writable()
 
     async def async_apply_battery_settings(
-        self, payload: dict[str, object], *, grid_switch: bool = False
+        self,
+        payload: dict[str, object],
+        *,
+        grid_switch: bool = False,
+        request_refresh: bool = True,
     ) -> None:
         coord = self.coordinator
         state = self.battery_state
@@ -4423,7 +4498,8 @@ class BatteryRuntime:
         self.set_cfg_settings_pending_from_payload(payload)
         state._battery_settings_cache_until = None
         coord.kick_fast(FAST_TOGGLE_POLL_HOLD_S)
-        await coord.async_request_refresh()
+        if request_refresh:
+            await coord.async_request_refresh()
 
     async def async_apply_battery_settings_compat(
         self,
@@ -4434,7 +4510,6 @@ class BatteryRuntime:
         merged_payload: bool = False,
         strip_devices: bool = False,
         partial_payload_only: bool = False,
-        request_refresh: bool = True,
         grid_switch: bool = False,
     ) -> None:
         coord = self.coordinator
@@ -4494,8 +4569,6 @@ class BatteryRuntime:
         self.set_cfg_settings_pending_from_payload(payload)
         state._battery_settings_cache_until = None
         coord.kick_fast(FAST_TOGGLE_POLL_HOLD_S)
-        if request_refresh:
-            await coord.async_request_refresh()
 
     def _profile_recovery_reserve_nudge(self, profile: str, reserve: int) -> int | None:
         normalized_profile = self.normalize_battery_profile_key(profile)
@@ -6226,9 +6299,8 @@ class BatteryRuntime:
         state = self.battery_state
         now = time.monotonic()
         family = "battery_status"
-        if not force and state._battery_status_cache_until:
-            if now < state._battery_status_cache_until:
-                return False
+        if self._battery_status_cached(now, force=force):
+            return False
         if not self.health.endpoint_family_should_run(family, force=force):
             return False
         fetcher = getattr(coord.client, "battery_status", None)
@@ -6331,21 +6403,16 @@ class BatteryRuntime:
         state = self.battery_state
         now = time.monotonic()
         family = "battery_settings"
-        pending_profile = self.profile_readback_fast or self.control_readback_fast(
-            "battery_settings"
-        )
-        if not force and not pending_profile and state._battery_settings_cache_until:
-            if now < state._battery_settings_cache_until:
-                return True
-        if not self.control_refresh_should_run(
-            family,
-            force=force,
-            pending=bool(pending_profile),
+        if self._profile_source_cached(
+            "battery_settings", state._battery_settings_cache_until, now, force=force
         ):
+            return True
+        if not self.health.endpoint_family_should_run(family, force=force):
             return False
         fetcher = getattr(coord.client, "battery_settings_details", None)
         if not callable(fetcher):
             return False
+        self._reserve_reads_due.discard(family)
         ev_generation = self.ev_preferences.generation
         read_generation = self.profile_read_generation
         profile_readback_allowed = self._pending_reserve_readback is None
@@ -6475,7 +6542,7 @@ class BatteryRuntime:
         self.schedules_read_failed = False
         self.health.note_endpoint_family_success(
             family,
-            success_ttl_s=self._battery_control_refresh_success_ttl_seconds(900.0),
+            success_ttl_s=0.0 if self._battery_control_state_settling() else None,
         )
 
     async def async_refresh_battery_site_settings(self, *, force: bool = False) -> None:
@@ -6679,7 +6746,8 @@ class BatteryRuntime:
     async def async_refresh_grid_outage_context(self, *, force: bool = False) -> None:
         # Recheck the cache under the lock so warmup and polling share one read.
         async with self._outage_refresh_lock:
-            await self._read_grid_outage_context(force=force)
+            if self.coordinator.runtime_active:
+                await self._read_grid_outage_context(force=force)
 
     async def _read_grid_outage_context(self, *, force: bool) -> None:
         coord = self.coordinator
@@ -6738,8 +6806,13 @@ class BatteryRuntime:
         self.parse_grid_outage_context_payload(payload)
         state._grid_outage_context_failures = 0
         state._grid_outage_context_last_success_mono = now
-        state._grid_outage_context_cache_until = now + GRID_OUTAGE_CONTEXT_CACHE_TTL
-        self.health.note_endpoint_family_success(family)
+        ttl = GRID_OUTAGE_FALLBACK_TTL
+        relay_seen = state._grid_mode_status_last_success_mono
+        if coord.grid_mode_status in {"on_grid", "off_grid"} and relay_seen is not None:
+            remaining = relay_seen + GRID_MODE_STATUS_STALE_AFTER_S - now
+            ttl = max(ttl, min(GRID_OUTAGE_CONTEXT_CACHE_TTL, remaining))
+        state._grid_outage_context_cache_until = now + ttl
+        self.health.note_endpoint_family_success(family, success_ttl_s=ttl)
 
     async def async_refresh_dry_contact_settings(self, *, force: bool = False) -> None:
         coord = self.coordinator
@@ -7051,17 +7124,11 @@ class BatteryRuntime:
         state = self.battery_state
         now = time.monotonic()
         family = "storm_guard"
-        pending_profile = self.profile_readback_fast or self.control_readback_fast(
-            "storm_guard"
-        )
-        if not force and not pending_profile and state._storm_guard_cache_until:
-            if now < state._storm_guard_cache_until:
-                return False
-        if not self.control_refresh_should_run(
-            family,
-            force=force,
-            pending=bool(pending_profile),
+        if self._profile_source_cached(
+            "storm_guard", state._storm_guard_cache_until, now, force=force
         ):
+            return False
+        if not self.health.endpoint_family_should_run(family, force=force):
             return False
         try:
             locale = getattr(coord.hass.config, "language", None)
@@ -7070,6 +7137,7 @@ class BatteryRuntime:
         fetcher = getattr(coord.client, "storm_guard_profile", None)
         if not callable(fetcher):
             return False
+        self._reserve_reads_due.discard(family)
         read_generation = getattr(state, "_battery_profile_read_generation", 0)
         try:
             if repair:
@@ -7254,6 +7322,13 @@ class BatteryRuntime:
                 "savings_profile_settings_unavailable",
                 message="Savings profile settings are unavailable.",
             )
+        # A subtype write also sends the reserve. Read the displayed value
+        # after revalidation so newer Settings feedback wins over cached Profile.
+        await self._async_prepare_edit_source(
+            "storm_guard",
+            self._profile_read_locks["storm_guard"],
+            lambda: self._async_read_storm_guard_profile(True, repair=False),
+        )
         reserve = current_control_value(
             coord,
             "battery_reserve",
@@ -7262,6 +7337,26 @@ class BatteryRuntime:
         )
         if reserve is None:
             reserve = self.target_reserve_for_profile("cost_savings")
+        if coord.endpoint_family_last_success_mono("storm_guard") is not None:
+            data = (
+                self.battery_settings_data(self.battery_state._battery_profile_payload)
+                or {}
+            )
+            raw = data.get("batteryBackupPercentage")
+            reported = self.battery_reserve_readback(data, from_profile=True)
+            if (
+                self._configured_profile_key(data.get("profile")) != profile
+                or (
+                    raw is not None
+                    and (reported is None or reported != coerce_optional_int(raw))
+                )
+                or self.normalize_battery_reserve_for_profile("cost_savings", reserve)
+                != reserve
+            ):
+                self._raise_validation(
+                    "savings_profile_settings_unavailable",
+                    message="Savings profile settings are unavailable.",
+                )
         sub_type = SAVINGS_OPERATION_MODE_SUBTYPE if enabled else None
         await self.async_apply_battery_profile(
             profile="cost_savings",
@@ -7400,7 +7495,9 @@ class BatteryRuntime:
             await self._async_accept_charge_from_grid_disclaimer()
             payload["acceptedItcDisclaimer"] = True
         await self._async_validate_cfg_schedule_commit()
-        await self.async_apply_battery_settings(payload, grid_switch=True)
+        await self.async_apply_battery_settings(
+            payload, grid_switch=True, request_refresh=False
+        )
 
         for attempt in range(4):
             await self.async_refresh_battery_settings(force=True)
@@ -7446,7 +7543,6 @@ class BatteryRuntime:
             payload,
             strip_devices=True,
             partial_payload_only=True,
-            request_refresh=False,
         )
 
         confirmed, authoritative_refresh_observed = (
@@ -7487,7 +7583,7 @@ class BatteryRuntime:
     @tracked_control("cfg_schedule", arguments=("enabled",), group="battery_settings")
     async def async_set_charge_from_grid_schedule_enabled(self, enabled: bool) -> None:
         coord = self.coordinator
-        self._assert_schedule_feature_writable()
+        await self._async_assert_schedule_feature_writable()
         if (
             self.ai_optimisation_blocks_writes
             or not coord.charge_from_grid_force_schedule_supported
@@ -7537,12 +7633,17 @@ class BatteryRuntime:
                     not enabled or coord.battery_charge_from_grid_enabled is True
                 ):
                     self.clear_battery_settings_write_pending()
+                    # Only the schedules response confirms Envoy synchronization.
+                    if coord.control_updates is not None:
+                        await self.async_refresh_battery_schedules()
                     return True
                 if attempt < 3:
                     await asyncio.sleep(0.75)
             return False
 
-        await self.async_apply_battery_settings(payload, grid_switch=True)
+        await self.async_apply_battery_settings(
+            payload, grid_switch=True, request_refresh=False
+        )
         if await _verify():
             return
 
@@ -7573,7 +7674,7 @@ class BatteryRuntime:
     ) -> None:
         coord = self.coordinator
         state = self.battery_state
-        self._assert_schedule_feature_writable()
+        await self._async_assert_schedule_feature_writable()
         self.assert_ai_managed_settings_writable()
         if not coord.charge_from_grid_schedule_supported:
             self._raise_validation(
@@ -7702,7 +7803,7 @@ class BatteryRuntime:
     async def async_set_cfg_schedule_limit(self, limit: int) -> None:
         coord = self.coordinator
         state = self.battery_state
-        self._assert_schedule_feature_writable()
+        await self._async_assert_schedule_feature_writable()
         if coord.battery_cfg_control_force_schedule_supported is False:
             self._raise_validation(
                 "charge_from_grid_schedule_unavailable",
@@ -8157,7 +8258,7 @@ class BatteryRuntime:
         state = self.battery_state
         label = self._battery_schedule_label(schedule_type)
         normalized_schedule_type = str(schedule_type).lower()
-        self._assert_schedule_feature_writable(label)
+        await self._async_assert_schedule_feature_writable(label)
         if self.ai_optimisation_blocks_writes or not getattr(
             coord, self._schedule_supported_property_name(schedule_type)
         ):
@@ -8268,7 +8369,6 @@ class BatteryRuntime:
                     enabled=enabled,
                 )
             self.clear_battery_settings_write_pending()
-            await coord.async_request_refresh()
             setattr(state, self._battery_schedule_enabled_attr(schedule_type), enabled)
         finally:
             self._clear_schedule_family_toggle_target(schedule_type)
@@ -8288,7 +8388,7 @@ class BatteryRuntime:
         coord = self.coordinator
         state = self.battery_state
         label = self._battery_schedule_label(schedule_type)
-        self._assert_schedule_feature_writable(label)
+        await self._async_assert_schedule_feature_writable(label)
         if not getattr(coord, self._schedule_supported_property_name(schedule_type)):
             self._raise_validation(
                 "schedule_unavailable",
@@ -8361,7 +8461,7 @@ class BatteryRuntime:
         coord = self.coordinator
         state = self.battery_state
         label = self._battery_schedule_label(schedule_type)
-        self._assert_schedule_feature_writable(label)
+        await self._async_assert_schedule_feature_writable(label)
         if not getattr(coord, self._schedule_supported_property_name(schedule_type)):
             self._raise_validation(
                 "schedule_unavailable",
@@ -8477,7 +8577,7 @@ class BatteryRuntime:
     ) -> None:
         coord = self.coordinator
         state = self.battery_state
-        self._assert_schedule_feature_writable()
+        await self._async_assert_schedule_feature_writable()
         if not hasattr(coord.client, "update_battery_schedule"):
             self._raise_validation(
                 "schedule_api_unavailable",

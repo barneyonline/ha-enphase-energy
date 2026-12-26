@@ -1871,10 +1871,14 @@ Config-entry diagnostics can read the history even while setup is retrying.
 
 Idle battery settings, Storm Guard profile, grid outage context and battery
 status use five-minute intervals. Battery schedules and dashboard system
-events (including standing alarms) use fifteen minutes plus up to thirty
+events (including standing alarms) use fifteen minutes plus up to ninety
 seconds of random delay. External changes can take that long plus the next
 coordinator poll to appear. The locked AI reserve exception retains the
-shorter settings and profile cadence required for editing.
+shorter settings and profile cadence required for editing. Without a
+confirmed grid relay state, outage context retains its one-minute cadence.
+Schedule edits revalidate snapshots aged at least one minute before merging
+fields. Savings After Peak changes check the profile and reserve again when the
+profile sample is at least a minute old. A failed or blocked preflight stops the edit.
 
 The coordinator uses the pending control's source mapping to admit confirmation
 reads and preserve unrelated cache deadlines. Grid outage reads recheck the

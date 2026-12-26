@@ -1049,6 +1049,9 @@ async def test_set_charge_from_grid_enable_uses_disclaimer_ack_and_bool_marker(
         "custom_components.enphase_ev.battery_runtime.dt_util.utcnow", lambda: fixed_now
     )
 
+    coord.client.battery_settings_details = AsyncMock(
+        return_value={"data": {"chargeFromGrid": True}}
+    )
     await coord.battery_runtime.async_set_charge_from_grid(True)
 
     args = coord.client.set_battery_settings.await_args.args
@@ -1061,7 +1064,8 @@ async def test_set_charge_from_grid_enable_uses_disclaimer_ack_and_bool_marker(
     coord.client.accept_battery_settings_disclaimer.assert_awaited_once_with("itc")
     coord.client.validate_battery_schedule.assert_awaited_once_with("cfg")
     assert coord.battery_charge_from_grid_enabled is True
-    coord.async_request_refresh.assert_awaited_once()
+    coord.client.battery_settings_details.assert_awaited_once_with()
+    coord.async_request_refresh.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -1080,13 +1084,17 @@ async def test_set_charge_from_grid_disable_omits_disclaimer(
     coord.async_request_refresh = AsyncMock()
     coord.kick_fast = MagicMock()
 
+    coord.client.battery_settings_details = AsyncMock(
+        return_value={"data": {"chargeFromGrid": False}}
+    )
     await coord.battery_runtime.async_set_charge_from_grid(False)
 
     payload = coord.client.set_battery_settings.await_args.args[0]
     assert payload == {"chargeFromGrid": False}
     coord.client.accept_battery_settings_disclaimer.assert_not_awaited()
     coord.client.validate_battery_schedule.assert_awaited_once_with("cfg")
-    coord.async_request_refresh.assert_awaited_once()
+    coord.client.battery_settings_details.assert_awaited_once_with()
+    coord.async_request_refresh.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -4650,6 +4658,7 @@ async def test_charge_from_grid_schedule_enabled_uses_cfg_payload_and_compat_ret
         AsyncMock(),
     )
 
+    coord.client.battery_schedules = AsyncMock(return_value={"cfg": {"details": []}})
     await runtime.async_set_charge_from_grid_schedule_enabled(True)
 
     payload = runtime.async_apply_battery_settings.await_args.args[0]
@@ -4670,6 +4679,7 @@ async def test_charge_from_grid_schedule_enabled_uses_cfg_payload_and_compat_ret
         "acceptedItcDisclaimer": payload["acceptedItcDisclaimer"],
     }
     assert isinstance(payload["acceptedItcDisclaimer"], str)
+    coord.client.battery_schedules.assert_awaited_once_with()
     runtime.async_apply_battery_settings_compat.assert_awaited_once()
 
 
@@ -6240,3 +6250,103 @@ async def test_late_settings_response_cannot_clear_newer_failure(coordinator_fac
     coord.client.battery_settings_details = delayed_settings
     assert not await runtime.async_refresh_battery_settings(force=True)
     assert coord.battery_settings_read_failed
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["fresh", "cooldown", "failed"])
+async def test_partial_edit_revalidates_older_schedule(coordinator_factory, mode):
+    coord = coordinator_factory()
+    _seed_schedule_family(coord, "dtg")
+    coord.note_endpoint_family_success("battery_schedules")
+    health = coord._endpoint_family_state("battery_schedules")
+    health.last_success_mono = time.monotonic() - 90
+    coord.client.battery_schedules = AsyncMock(
+        return_value={
+            "dtg": {
+                "details": [
+                    {
+                        "scheduleId": "sched-dtg",
+                        "startTime": "18:00",
+                        "endTime": "22:00",
+                        "limit": 7,
+                        "days": [2, 4],
+                        "timezone": "Europe/London",
+                        "isEnabled": True,
+                    }
+                ]
+            }
+        }
+    )
+    if mode == "fresh":
+        await coord.async_set_discharge_to_grid_schedule_time(start=dt_time(17, 30))
+        call_args = coord.client.update_battery_schedule.await_args
+        assert call_args.kwargs["end_time"] == "22:00"
+        assert call_args.kwargs["days"] == [2, 4]
+        assert call_args.kwargs["limit"] == 7
+    else:
+        health.cooldown_active = mode == "cooldown"
+        coord.client.battery_schedules.side_effect = TimeoutError()
+        with pytest.raises(ServiceValidationError):
+            await coord.async_set_discharge_to_grid_schedule_time(start=dt_time(17, 30))
+        coord.client.update_battery_schedule.assert_not_awaited()
+        assert coord.client.battery_schedules.await_count == int(mode == "failed")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failed", [False, True])
+async def test_disable_schedule_preserves_external_grid_setting(
+    coordinator_factory, failed
+):
+    coord = coordinator_factory()
+    runtime = coord.battery_runtime
+    coord._battery_has_encharge = True
+    coord._battery_user_is_owner = True
+    coord._battery_hide_charge_from_grid = False
+    settings = {
+        "chargeFromGrid": False,
+        "chargeFromGridScheduleEnabled": True,
+        "chargeBeginTime": 120,
+        "chargeEndTime": 300,
+        "cfgControl": {
+            "show": True,
+            "enabled": True,
+            "locked": False,
+            "showDaySchedule": True,
+            "scheduleSupported": True,
+            "forceScheduleSupported": True,
+            "forceScheduleOpted": True,
+        },
+    }
+    runtime.parse_battery_settings_payload({"data": settings})
+    coord.note_endpoint_family_success("battery_settings")
+    coord._endpoint_family_state("battery_settings").last_success_mono -= 120
+    latest = {**settings, "chargeFromGrid": True}
+    coord.client.battery_settings_details = AsyncMock(
+        side_effect=[
+            TimeoutError() if failed else {"data": latest},
+            {
+                "data": {
+                    **latest,
+                    "chargeFromGridScheduleEnabled": False,
+                    "cfgControl": {**latest["cfgControl"], "forceScheduleOpted": False},
+                }
+            },
+        ]
+    )
+    coord.client.set_battery_settings = AsyncMock(return_value={})
+    coord.client.battery_schedules = AsyncMock(
+        return_value={"cfg": {"details": [], "scheduleStatus": "active"}}
+    )
+    coord.note_endpoint_family_success("battery_schedules")
+    if failed:
+        with pytest.raises(ServiceValidationError):
+            await runtime.async_set_charge_from_grid_schedule_enabled(False)
+        coord.client.set_battery_settings.assert_not_awaited()
+    else:
+        await runtime.async_set_charge_from_grid_schedule_enabled(False)
+        assert (
+            coord.client.set_battery_settings.await_args.args[0]["chargeFromGrid"]
+            is True
+        )
+        coord.client.battery_schedules.assert_awaited_once_with()
+        assert coord.control_updates.updates["cfg_schedule", None].status == "confirmed"

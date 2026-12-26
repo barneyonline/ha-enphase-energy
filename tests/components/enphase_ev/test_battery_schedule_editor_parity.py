@@ -118,6 +118,7 @@ def _prepare_battery_schedule_coord(coord) -> dict[str, object]:
         return_value={"message": "success"}
     )
     coord.async_request_refresh = AsyncMock()
+    coord.async_request_background_refresh = AsyncMock()
     coord._battery_schedules_payload = payload  # noqa: SLF001
     coord.parse_battery_schedules_payload(payload)
     return payload
@@ -709,13 +710,16 @@ async def test_battery_schedule_save_preserves_edits_across_refresh(
     assert "changed the schedule during editing" in caplog.text
     caplog.clear()
     payload["cfg"]["details"][0].update(limit=95, endTime="04:00", days=[1, 3, 5, 6])
-    editor.sync_from_coordinator()
-    assert "changed the schedule during editing" in caplog.text
+    coord.note_endpoint_family_success("battery_schedules")
+    coord._endpoint_family_state("battery_schedules").last_success_mono -= 90
+    coord.client.battery_schedules = AsyncMock(return_value=payload)
     send = AsyncMock()
     monkeypatch.setattr(hass.services.__class__, "async_call", send)
     button = BatteryScheduleSaveButton(coord, config_entry)
     button.hass = hass
     await button.async_press()
+    coord.client.battery_schedules.assert_awaited_once_with()
+    assert "changed the schedule during editing" in caplog.text
     _, service, data = send.await_args.args
     assert service == "update_schedule"
     assert data["schedule_id"] == "abc123"
@@ -1903,7 +1907,7 @@ async def test_battery_schedule_services_support_crud_and_validation(
         )
     )
 
-    coord.async_request_refresh.assert_awaited()
+    coord.async_request_background_refresh.assert_awaited()
     coord.client.create_battery_schedule.assert_awaited_once_with(
         schedule_type="CFG",
         start_time="05:00",
@@ -2987,3 +2991,31 @@ def test_runtime_data_supports_battery_schedule_editor_field() -> None:
 
     assert runtime_data.battery_schedule_editor is None
     assert runtime_data.coordinator.site_id == "site"
+
+
+@pytest.mark.parametrize("change", ["retire", "selection", "limit"])
+async def test_schedule_save_never_follows_changed_entry_or_selection(
+    battery_creation, change
+):
+    from homeassistant.exceptions import ServiceValidationError
+
+    button, editor, rows, new, send = battery_creation
+
+    async def preflight():
+        if change == "retire":
+            button._coord.mark_runtime_stopped()
+        elif change == "limit":
+            editor.set_edit_limit(80)
+        else:
+            editor.select_schedule("abc123")
+
+    button._coord.battery_runtime.async_prepare_schedule_edit = preflight
+    if change == "retire":
+        await button.async_press()
+    else:
+        with pytest.raises(ServiceValidationError) as raised:
+            await button.async_press()
+        assert (
+            raised.value.translation_key == "battery_schedule_update_confirm_required"
+        )
+    send.assert_not_awaited()

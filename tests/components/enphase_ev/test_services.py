@@ -352,6 +352,7 @@ def _fake_service_coordinator(*, site_id: str, serials: set[str]):
         async_start_streaming=AsyncMock(return_value=None),
         async_stop_streaming=AsyncMock(return_value=None),
         async_request_refresh=AsyncMock(return_value=None),
+        async_request_background_refresh=AsyncMock(return_value=None),
         async_try_reauth_now=AsyncMock(
             return_value=SimpleNamespace(
                 success=True, reason=None, retry_after_seconds=None
@@ -3469,6 +3470,12 @@ async def test_schedule_uses_report_then_site_timezone(
             ),
         },
     }
+    coord.note_endpoint_family_success("battery_schedules")
+    coord._endpoint_family_state("battery_schedules").last_success_mono -= 90
+    coord.client.battery_schedules = AsyncMock(
+        return_value=coord._battery_schedules_payload
+    )
+    coord._battery_schedules_payload = {}
     coord.client.validate_battery_schedule = AsyncMock(return_value={"valid": True})
     write = AsyncMock()
     if create:
@@ -3476,7 +3483,7 @@ async def test_schedule_uses_report_then_site_timezone(
     else:
         coord.client.update_battery_schedule = write
     coord.battery_runtime.async_commit_cfg_schedule_write = AsyncMock()
-    coord.async_request_refresh = AsyncMock()
+    coord.async_request_background_refresh = AsyncMock()
     bind_loaded_enphase_entry(coord)
     service = _register_service_handlers(hass, monkeypatch)[
         (DOMAIN, "add_schedule" if create else "update_schedule")
@@ -3495,6 +3502,7 @@ async def test_schedule_uses_report_then_site_timezone(
             }
         )
     )
+    coord.async_request_background_refresh.assert_awaited_once_with()
     assert write.await_args.kwargs["timezone"] == (
         payload_timezone or "Australia/Melbourne"
     )
@@ -3504,7 +3512,8 @@ async def test_delete_schedule_without_cached_inventory(hass, monkeypatch):
     handlers = _register_service_handlers(hass, monkeypatch)
     coord = _fake_service_coordinator(site_id="battery-site", serials=set())
     coord.battery_runtime = SimpleNamespace(
-        async_delete_battery_schedule_batch=AsyncMock()
+        async_prepare_schedule_edit=AsyncMock(),
+        async_delete_battery_schedule_batch=AsyncMock(),
     )
     coord._battery_schedules_payload = {}
     coord.battery_write_access_confirmed = True
@@ -3524,4 +3533,5 @@ async def test_delete_schedule_without_cached_inventory(hass, monkeypatch):
             }
         )
     )
+    coord.battery_runtime.async_prepare_schedule_edit.assert_awaited_once_with()
     coord.battery_runtime.async_delete_battery_schedule_batch.assert_awaited_once()
