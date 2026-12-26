@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+### 🐛 Bug fixes
+
+- Refresh supported IQ EV Charger default charge levels on the first normal poll after five minutes, so changes made in the Enphase app appear sooner in Home Assistant.
+
 ### Changed
 
 - Updated installation, support, and firmware catalog links to use the renamed GitHub repository. Existing Home Assistant entries and entity IDs stay the same.
