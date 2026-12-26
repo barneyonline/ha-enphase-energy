@@ -850,7 +850,8 @@ def build_followup_plan(owner: object, *, force_full: bool = False) -> RefreshPl
                 "async_refresh_battery_status",
             )
         )
-    if inventory.devices_inventory_refresh_due():
+    inventory_due = inventory.devices_inventory_refresh_due()
+    if inventory_due:
         ordered.append(
             object_method_task(
                 "devices_inventory_s",
@@ -870,15 +871,32 @@ def build_followup_plan(owner: object, *, force_full: bool = False) -> RefreshPl
         )
     incident = getattr(owner, "cloud_incident", None)
     if incident is not None and incident.phase in ("outage", "recovering"):
-        deferred = getattr(owner, "deferred_retries")(
-            {
-                task.endpoint_family
-                for task in (*parallel, *ordered, *history)
-                if task.endpoint_family
-            }
+        families = {
+            task.endpoint_family
+            for task in (*parallel, *ordered, *history)
+            if task.endpoint_family
+        }
+        # The shared today read runs under inventory or heat pump tasks.
+        # Deferring its retry must leave healthy parent reads runnable.
+        today_source = inventory.site_today_retry_source(inventory_due=inventory_due)
+        if today_source is not None:
+            families.add("site_today")
+        defer_retries = getattr(owner, "deferred_retries")
+        deferred = defer_retries(families)
+        if "inventory_topology" in deferred and today_source == "inventory":
+            # A nested retry cannot use a slot if its parent lost admission.
+            families.remove("site_today")
+            deferred = defer_retries(families)
+        # A cooldown may expire while other tasks run. Only dispatch a retry
+        # considered by this plan, leaving a healthy first read unaffected.
+        inventory.site_today_retry_deferred = "site_today" in deferred or (
+            "site_today" not in families
+            and getattr(owner, "endpoint_family_has_failures")("site_today")
         )
         for group in (parallel, ordered, history):
             group[:] = [task for task in group if task.endpoint_family not in deferred]
+    elif incident is not None:
+        inventory.site_today_retry_deferred = False
     return _plan_from_stages(
         RefreshStage(
             defer_topology=True,

@@ -20,7 +20,9 @@ def _semantic_fields(
     model: type[BatteryState | HeatpumpState | InventoryState],
 ) -> tuple[str, ...]:
     return tuple(
-        item.name for item in fields(model) if item.metadata.get("publication", True)
+        item.metadata.get("publication_property", item.name)
+        for item in fields(model)
+        if item.metadata.get("publication", True)
     )
 
 

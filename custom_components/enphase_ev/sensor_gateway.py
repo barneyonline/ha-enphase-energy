@@ -1671,6 +1671,7 @@ class EnphaseGatewayConnectivityStatusSensor(_SiteBaseEntity):
     def extra_state_attributes(self) -> Any:
         snapshot = _gateway_inventory_snapshot(self._coord)
         attributes = {
+            "data_update_pending": snapshot.get("data_update_pending"),
             "total_devices": snapshot.get("total_devices"),
             "connected_devices": snapshot.get("connected_devices"),
             "disconnected_devices": snapshot.get("disconnected_devices"),

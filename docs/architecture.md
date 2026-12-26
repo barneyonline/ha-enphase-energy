@@ -359,6 +359,15 @@ retry deadlines. A successful read clears the saved retry. Authentication failur
 permission denials and successful response cache lifetimes are excluded.
 Older Grid Profile retry snapshots remain readable.
 
+IQ Gateway Connectivity uses the optional `site_today` family for the site-wide
+Data Update Pending attribute. Forcing device inventory refreshes the roster
+but keeps this separate ten-minute cache. Heat pump daily energy reads can
+refresh the flag sooner. During cold discovery, inventory waits for HEMS to
+identify a heat pump before requesting the same data. Dashboard diagnostics
+can explicitly refresh the flag and transport details. All three paths honor
+the shared failure cooldown, including after a reload. Only dashboard reads
+replace the gateway transport flags.
+
 ## Coordinator And Refresh Flow
 
 The EV charger's persistent Default Charge Level comes from charger configuration

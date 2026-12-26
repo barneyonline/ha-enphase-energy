@@ -1800,11 +1800,14 @@
       "gateway_connectivity_status": {
         "name": "Yhteydet",
         "state_attributes": {
-          "ip_address": {
-            "name": "IP-osoite"
-          },
           "connection_method": {
             "name": "Yhteystapa"
+          },
+          "data_update_pending": {
+            "name": "Tietojen päivitys odottaa"
+          },
+          "ip_address": {
+            "name": "IP-osoite"
           }
         }
       },

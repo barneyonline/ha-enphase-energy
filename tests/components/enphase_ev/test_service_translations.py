@@ -2618,6 +2618,11 @@ def test_charger_and_gateway_connectivity_labels_match() -> None:
         entity = _catalog(path)["entity"]
         charger = entity["binary_sensor"]["connected"]
         gateway = entity["sensor"]["gateway_connectivity_status"]
+        pending = gateway["state_attributes"]["data_update_pending"]["name"]
+        assert pending.strip()
+        assert (pending == "Data Update Pending") == (
+            path.name == "strings.json" or path.stem.startswith("en")
+        )
         assert charger["name"] == gateway["name"]
         assert (
             charger["state_attributes"]["connection"]["name"]
