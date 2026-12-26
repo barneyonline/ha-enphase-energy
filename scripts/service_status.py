@@ -1018,7 +1018,8 @@ def _render_wiki_page(
     raw_incidents_url = f"{raw_base_url}/incidents.json"
 
     sections = [
-        "# Service Status History",
+        '<img src="images/banners/energy-manager/service-status-history.png" '
+        'alt="Service status history" width="100%">',
         "",
         f"- Current status: **{current_status}**",
         f"- Last updated: `{_format_utc(checked_at)}`",
