@@ -247,7 +247,7 @@ class EnphaseBaseEntity(
         elif model_name:
             dev_name = model_name
         else:
-            dev_name = "Enphase Energy Charger"
+            dev_name = "IQ EV Charger"
 
         model_display = _compose_charger_model_display(display_name, model_name_raw)
         info = DeviceInfo(
