@@ -2954,6 +2954,9 @@
           "default_slew_rate": {
             "name": "Slew rate (W/sec)"
           },
+          "last_successful_readback": {
+            "name": "Last successful readback"
+          },
           "slew_rate_source": {
             "name": "Slew rate source",
             "state": {

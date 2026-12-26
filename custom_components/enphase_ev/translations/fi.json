@@ -2905,6 +2905,9 @@
           "default_slew_rate": {
             "name": "Muutosnopeus (W/sec)"
           },
+          "last_successful_readback": {
+            "name": "Viimeisin onnistunut luku"
+          },
           "slew_rate_source": {
             "name": "Muutosnopeuden lähde",
             "state": {

@@ -2905,6 +2905,9 @@
           "default_slew_rate": {
             "name": "Скорост на изменение (W/sec)"
           },
+          "last_successful_readback": {
+            "name": "Последно успешно прочитане"
+          },
           "slew_rate_source": {
             "name": "Източник на скоростта на изменение",
             "state": {

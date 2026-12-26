@@ -175,10 +175,10 @@ disabled response contains only `enable: false`, so the reported rate
 is null when using the override while disabled. The attributes identify the
 saved source and mark the rate unverified. A target-only request using
 that default can settle on fresh, matching gateway identity and target
-feedback while the default is unchanged. An explicit rate change, a
-retry or a request originating on the legacy path still requires the
-requested rate to match. Preparation and submission
-check the actual editable Enlighten form. Enphase decides permission on submission
+feedback while the default is unchanged. Retries retain that distinction.
+Explicit rate changes and requests originating on the legacy path still
+require a matching reported rate. Preparation and submission check the
+actual editable Enlighten form. Enphase decides permission on submission
 when the form and gateway checks pass. A definitive submission denial blocks
 further writes with the same credentials across config-entry reloads in the running
 Home Assistant instance. A successful form read can clear a form-only denial.
@@ -219,8 +219,10 @@ A background HTTP 404 from the settings service uses the same ten-minute
 expiry. A 404 during gateway identification or an explicit refresh clears
 the reading immediately. The optional `coordinator.export_limit.read_error`
 diagnostic records only the stage and HTTP status. It clears on recovery.
-The Export Limit sensor also publishes successful readback timestamps for
-freshness consumers. Recorder excludes this timestamp from stored attributes.
+The Export Limit sensor, dropdown and IQ Gateway Update Status publish each
+successful readback timestamp, even when the limit stays the same. Recorder
+excludes the top-level timestamp on the sensor and dropdown. The status
+sensor includes it under `updates.export_limit`.
 The Export Limit select shows the requested option during preparation and while
 the request is pending. It returns to gateway readback after rejection or when the
 request becomes unconfirmed. A durable unresolved request still blocks ordinary writes.
@@ -230,9 +232,13 @@ The admin actions `set_export_limit` and `disable_export_limit` accept an option
 the entry lock the runtime checks the ten-minute observation window, cooldown,
 action and watts. It reads fresh settings and the active gateway. A late match
 confirms the original without another submission. Otherwise the gateway and
-effective slew must match the pending request, and normal form and submission
-checks still apply. The runtime saves `retry_of` with the new pending timestamp
-before sending. Each reservation invalidates the previous timestamp and starts
+effective slew must match the pending request. For a target-only request
+with a zero site configuration rate, the unchanged saved default can satisfy
+this check. Only retries that continue to use the saved default for a target-only
+request can confirm without a reported rate.
+Normal form and submission checks still apply. The runtime saves `retry_of`
+with the new pending timestamp before sending. Each reservation invalidates
+the previous timestamp and starts
 a new ten-minute wait, including across reloads and restarts. A longer provider
 cooldown takes precedence. A failed or rejected retry keeps the request open
 because an earlier attempt could still apply. The original repair and its

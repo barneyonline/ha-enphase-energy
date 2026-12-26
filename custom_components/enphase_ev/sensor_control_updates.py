@@ -87,7 +87,9 @@ class EnphaseDeviceUpdateStatusSensor(EnphaseSiteSensorEntity):
             runtime = self._coord.export_limit_runtime
             if isinstance(runtime, ExportLimitRuntime) and runtime.enabled:
                 self.async_on_remove(
-                    runtime.async_add_listener(self.async_write_ha_state)
+                    runtime.async_add_listener(
+                        self.async_write_ha_state, include_readback=True
+                    )
                 )
 
     @property

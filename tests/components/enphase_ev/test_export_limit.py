@@ -1851,6 +1851,7 @@ async def test_export_limit_select(runtime, hass):
     assert entity.extra_state_attributes == {
         "default_limit_watts": 0,
         "default_slew_rate": None,
+        "last_successful_readback": None,
         "slew_rate_source": "gateway",
     }
     with patch(
@@ -1863,6 +1864,7 @@ async def test_export_limit_select(runtime, hass):
     assert entity.extra_state_attributes == {
         "default_limit_watts": 0,
         "default_slew_rate": 6000,
+        "last_successful_readback": runtime.last_readback,
         "slew_rate_source": "gateway",
     }
     runtime.snapshot = replace(runtime.snapshot, enabled=False)
@@ -1891,6 +1893,7 @@ async def test_export_limit_select(runtime, hass):
         assert entity.extra_state_attributes == {
             "default_limit_watts": 2000,
             "default_slew_rate": 80,
+            "last_successful_readback": runtime.last_readback,
             "slew_rate_source": "saved_override",
         }
         await entity.async_select_option("disable_limit")
@@ -5217,7 +5220,6 @@ async def test_export_entities_subscribe_only_to_relevant_updates(
         await runtime.async_refresh(background=True)
         assert hass.states.get(export_sensor.entity_id).state == "limited"
         assert hass.states.get(export_select.entity_id).state == "enable_limit"
-        previous_status = hass.states.get(status_sensor.entity_id)
         previous_battery_status = hass.states.get(battery_status_sensor.entity_id)
 
         clock += 60
@@ -5228,7 +5230,18 @@ async def test_export_entities_subscribe_only_to_relevant_updates(
             ]
             == clock
         )
-        assert hass.states.get(status_sensor.entity_id) is previous_status
+        assert (
+            hass.states.get(export_select.entity_id).attributes[
+                "last_successful_readback"
+            ]
+            == clock
+        )
+        assert (
+            hass.states.get(status_sensor.entity_id).attributes["updates"][
+                "export_limit"
+            ]["last_successful_readback"]
+            == clock
+        )
         assert (
             hass.states.get(battery_status_sensor.entity_id) is previous_battery_status
         )
@@ -6619,6 +6632,146 @@ async def test_activation_config_http(monkeypatch, loopback_sockets, case):
         else:
             with pytest.raises(surface.OptionalEndpointUnavailable):
                 await read_settings(client)
+
+
+@pytest.fixture
+def enphase_export_limit_retry_settings(runtime, hass):
+    from custom_components.enphase_ev.api_client.export_limit_surface import SiteLimit
+
+    entry = runtime.coordinator.config_entry
+    client = runtime.coordinator.client
+    client.async_get_export_limit_settings.return_value = SiteLimit(
+        "test-envoy", True, True, 0, 0
+    )
+    fields = parse_form(form().replace("6000", "0").replace("5000", "0"), "123")
+    client.async_get_export_limit_form.return_value = fields
+
+    def save_rate(rate):
+        hass.config_entries.async_update_entry(
+            entry, options={**entry.options, OPT_EXPORT_LIMIT_SLEW_RATE: rate}
+        )
+
+    save_rate(6980)
+    return fields, save_rate
+
+
+async def _prepare_dropdown_retry(runtime, clock, watts):
+    """Wait out the original request and mirror the dropdown's rate selection."""
+    original = await runtime.async_apply(watts, confirm=True)
+    clock.now += 601
+
+    async def retry():
+        return await runtime.async_apply(
+            watts,
+            confirm=True,
+            from_select=True,
+            slew_rate=6980 if watts is not None else None,
+            retry_pending_at=original["pending_requested_at"],
+        )
+
+    return retry
+
+
+@pytest.mark.parametrize("watts", [None, 2000])
+@pytest.mark.parametrize("stage", ["before", "form", "dispatch"])
+async def test_site_retry_rechecks_default(
+    runtime, enphase_export_limit_retry_settings, enphase_retry_clock, watts, stage
+):
+    fields, save_rate = enphase_export_limit_retry_settings
+    client = runtime.coordinator.client
+    retry = await _prepare_dropdown_retry(runtime, enphase_retry_clock, watts)
+
+    def change_default():
+        save_rate(7000)
+        return fields
+
+    async def change_before_dispatch(*args, before_write):
+        save_rate(7000)
+        before_write()
+        pytest.fail("Retry dispatched after the saved rate changed")
+
+    if stage == "before":
+        save_rate(7000)
+    elif stage == "form":
+        client.async_get_export_limit_form.side_effect = change_default
+    else:
+        client.async_set_export_limit.side_effect = change_before_dispatch
+
+    with pytest.raises(ServiceValidationError) as error:
+        await retry()
+    assert error.value.translation_key == "export_limit_changed"
+    assert runtime.request_status == "unconfirmed"
+    if stage != "dispatch":
+        client.async_set_export_limit.assert_awaited_once()
+
+
+@pytest.mark.parametrize("watts", [None, 2000])
+async def test_site_retry_preserves_target_only_with_matching_reported_rate(
+    runtime, enphase_export_limit_retry_settings, enphase_retry_clock, watts
+):
+    from custom_components.enphase_ev.api_client.export_limit_surface import SiteLimit
+
+    fields, _ = enphase_export_limit_retry_settings
+    client = runtime.coordinator.client
+    retry = await _prepare_dropdown_retry(runtime, enphase_retry_clock, watts)
+    client.async_get_export_limit_settings.return_value = SiteLimit(
+        "test-envoy", True, True, 0, 6980
+    )
+    await retry()
+    client.async_set_export_limit.assert_awaited_with(
+        fields, watts, 6980, before_write=ANY
+    )
+    client.async_get_export_limit_settings.return_value = SiteLimit(
+        "test-envoy", watts is not None, watts is not None, watts or 0, 0
+    )
+    feedback = await runtime.async_refresh()
+    assert feedback["request_status"] == "confirmed"
+    assert not feedback["slew_rate_verified"]
+
+
+@pytest.mark.parametrize(
+    "initial_rate, retry_rate, pending",
+    [(None, None, False), (6980, 6980, True), (None, 6980, True)],
+)
+async def test_site_config_disable_retry(
+    runtime,
+    enphase_export_limit_retry_settings,
+    enphase_retry_clock,
+    initial_rate,
+    retry_rate,
+    pending,
+):
+    from custom_components.enphase_ev.api_client.export_limit_surface import SiteLimit
+
+    fields, _ = enphase_export_limit_retry_settings
+    client = runtime.coordinator.client
+    original = await runtime.async_apply(None, confirm=True, slew_rate=initial_rate)
+    enphase_retry_clock.now += 601
+    timestamp = original["pending_requested_at"]
+    if initial_rate is not None:
+        with pytest.raises(ServiceValidationError) as error:
+            await runtime.async_apply(
+                None, confirm=True, from_select=True, retry_pending_at=timestamp
+            )
+        assert error.value.translation_key == "export_limit_changed"
+    retry = await runtime.async_apply(
+        None,
+        confirm=True,
+        slew_rate=retry_rate,
+        from_select=retry_rate is None,
+        retry_pending_at=timestamp,
+    )
+    assert retry["retry_used"]
+    assert (
+        client.async_set_export_limit.await_args_list
+        == [call(fields, None, 6980, before_write=ANY)] * 2
+    )
+    client.async_get_export_limit_settings.return_value = SiteLimit(
+        "test-envoy", False, False, 0, 0
+    )
+    feedback = await runtime.async_refresh()
+    assert feedback["pending"] is pending
+    assert feedback["slew_rate_verified"] is False
 
 
 @pytest.mark.parametrize("explicit", [True, False])
