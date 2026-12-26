@@ -1,5 +1,5 @@
 blueprint:
-  name: Enphase Energy Grid Mode (OTP)
+  name: Energy Manager for Enphase Grid Mode (OTP)
   description: >
     Run an OTP-gated grid mode change for a single Enphase site.
     Select an Enphase config entry and mode when creating the script. Run the

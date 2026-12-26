@@ -31,7 +31,7 @@
   "config": {
     "step": {
       "user": {
-        "title": "Enphase Energy",
+        "title": "Energy Manager for Enphase",
         "description": "Přihlaste se pomocí údajů Enlighten.",
         "data": {
           "email": "E-mail",
@@ -578,7 +578,7 @@
   "options": {
     "step": {
       "init": {
-        "title": "Možnosti Enphase Energy",
+        "title": "Možnosti Energy Manager for Enphase",
         "description": "Vyberte, co chcete s tímto záznamem integrace udělat.",
         "menu_options": {
           "settings": "Dotazování",
@@ -732,7 +732,7 @@
       },
       "migrate_envoy_intro": {
         "title": "Migrovat historii Envoy",
-        "description": "Tento průvodce přenese vybraná ID energetických entit Enphase Envoy na odpovídající senzory Enphase Energy.\n\nHistorie Home Assistant Energy je navázána na ID entity používané pro dlouhodobé statistiky.\n\nPřed pokračováním vytvořte úplnou zálohu Home Assistantu.\n\nMigrujte pouze senzory, které představují stejný kumulativní součet energie.\n\nVybraná integrace Envoy bude během přeřazení ID entit dočasně odpojena a po migraci znovu obnovena.\n\nTím se aktualizuje registr entit a změnu nelze automaticky vrátit.\n\nVybraný zdroj Envoy: **{source_title}**.",
+        "description": "Tento průvodce přenese vybraná ID energetických entit Enphase Envoy na odpovídající senzory Energy Manager for Enphase.\n\nHistorie Home Assistant Energy je navázána na ID entity používané pro dlouhodobé statistiky.\n\nPřed pokračováním vytvořte úplnou zálohu Home Assistantu.\n\nMigrujte pouze senzory, které představují stejný kumulativní součet energie.\n\nVybraná integrace Envoy bude během přeřazení ID entit dočasně odpojena a po migraci znovu obnovena.\n\nTím se aktualizuje registr entit a změnu nelze automaticky vrátit.\n\nVybraný zdroj Envoy: **{source_title}**.",
         "data": {
           "backup_confirmed": "Mám aktuální zálohu Home Assistant"
         }
@@ -759,7 +759,7 @@
       },
       "migrate_envoy_confirm": {
         "title": "Potvrďte migraci historie Envoy",
-        "description": "Vybrané zdrojové entity budou přejmenovány na archivovaná starší ID entit.\n\nEntity Enphase Energy budou poté přejmenovány na původní ID zdrojových entit.\n\nPokud je některé mapování chybné, nyní to zrušte. Obnovení ze zálohy je nejbezpečnější způsob návratu.\n\n{mapping_preview}{warning_preview}",
+        "description": "Vybrané zdrojové entity budou přejmenovány na archivovaná starší ID entit.\n\nEntity Energy Manager for Enphase budou poté přejmenovány na původní ID zdrojových entit.\n\nPokud je některé mapování chybné, nyní to zrušte. Obnovení ze zálohy je nejbezpečnější způsob návratu.\n\n{mapping_preview}{warning_preview}",
         "data": {
           "confirm_reassign": "Rozumím, že vybraná ID zdrojových entit budou znovu přiřazena",
           "disable_archived_envoy_sensors": "Po migraci zakázat archivované zdrojové senzory"
@@ -996,7 +996,7 @@
     },
     "abort": {
       "migration_no_envoy_sources": "Nejsou k dispozici žádné energetické senzory Enphase Envoy pro migraci.",
-      "migration_no_targets": "Nejsou k dispozici žádné kompatibilní senzory Enphase Energy pro migraci.",
+      "migration_no_targets": "Nejsou k dispozici žádné kompatibilní senzory Energy Manager for Enphase pro migraci.",
       "migration_partial_failure": "Migrace se zastavila po částečném dokončení.\n\nDokončená mapování:\n{completed_mappings}\n\nSelhalo při zpracování `{failed_entity_id}`: {failure_reason}\n\nPokud výsledek nevyhovuje, obnovte zálohu.",
       "grid_profile_unavailable": "Ovládání síťového profilu není dostupné.",
       "grid_profile_installer_required": "Enphase zamítla oprávnění ke změně síťového profilu.",
@@ -1006,8 +1006,8 @@
       "grid_profile_session_expired": "Relace Enlighten vypršela nebo byla odmítnuta. Otevřete Ověřování, spusťte nové ověření a zkuste to znovu."
     },
     "create_entry": {
-      "migration_success": "Migrace dokončena. Enphase Energy nyní vlastní vybraná ID zdrojových entit. Po příští aktualizaci zkontrolujte panel Energy a Developer Tools > Statistics.",
-      "migration_success_reload_needed": "Migrace byla dokončena, ale jednu nebo více integrací se nepodařilo automaticky znovu načíst. V případě potřeby ručně znovu načtěte Enphase Energy a Enphase Envoy a poté zkontrolujte panel Energy a Developer Tools > Statistics."
+      "migration_success": "Migrace dokončena. Energy Manager for Enphase nyní vlastní vybraná ID zdrojových entit. Po příští aktualizaci zkontrolujte panel Energy a Developer Tools > Statistics.",
+      "migration_success_reload_needed": "Migrace byla dokončena, ale jednu nebo více integrací se nepodařilo automaticky znovu načíst. V případě potřeby ručně znovu načtěte Energy Manager for Enphase a Enphase Envoy a poté zkontrolujte panel Energy a Developer Tools > Statistics."
     }
   },
   "selector": {
@@ -3039,51 +3039,51 @@
       "description": "Některé služby pro lokalitu {site_id} nejsou dostupné. Pokusy se automaticky opakují."
     },
     "reauth_required": {
-      "title": "Enphase Energy vyžaduje reautentizaci",
+      "title": "Energy Manager for Enphase vyžaduje reautentizaci",
       "description": "Lokalita {site_id} vyžaduje aktualizované hlavičky relace. Proveďte reautentizaci."
     },
     "auth_blocked": {
-      "title": "Ověření Enphase Energy je dočasně zablokováno",
+      "title": "Ověření Energy Manager for Enphase je dočasně zablokováno",
       "description": "Enphase zřejmě dočasně blokuje ověření pro lokalitu {site_id}. Automatické pokusy jsou pozastaveny do {blocked_until}. Úspěšné ruční opětovné ověření může blokování ukončit dříve."
     },
     "too_many_active_sessions": {
-      "title": "Enphase Energy má příliš mnoho aktivních relací",
+      "title": "Energy Manager for Enphase má příliš mnoho aktivních relací",
       "description": "Enphase odmítlo ověření pro lokalitu {site_id}, protože je aktivních příliš mnoho relací účtu. Automatické opakování je pozastaveno do {blocked_until}. Odhlaste se z jiných relací aplikace nebo prohlížeče Enphase a poté zkuste ověření znovu."
     },
     "rate_limited": {
-      "title": "Enphase Energy je omezeno limitem",
+      "title": "Energy Manager for Enphase je omezeno limitem",
       "description": "Cloudové API vrátilo omezení četnosti. Dotazování se zpomalí do {backoff_ends}."
     },
     "cloud_unreachable": {
-      "title": "Cloud Enphase Energy nedostupný",
+      "title": "Cloud Energy Manager for Enphase nedostupný",
       "description": "Home Assistant se nemůže spojit s cloudem Enphase pro lokalitu {site_id}. Dotazování se automaticky zpomalí; ověřte stav služby a síť."
     },
     "cloud_dns_resolution": {
-      "title": "Chyba DNS pro Enphase Energy",
+      "title": "Chyba DNS pro Energy Manager for Enphase",
       "description": "Home Assistant nemohl přeložit enlighten.enphaseenergy.com pro lokalitu {site_id}. Zkontrolujte DNS resolver nebo připojení k internetu."
     },
     "cloud_service_unavailable": {
-      "title": "Chyby cloudu Enphase Energy",
+      "title": "Chyby cloudu Energy Manager for Enphase",
       "description": "Cloud Enphase pro lokalitu {site_id} odpovídá chybami. Dotazování se automaticky omezuje; zkontrolujte stav služby nebo limity použití."
     },
     "scheduler_unavailable": {
-      "title": "Plánovač Enphase Energy není k dispozici",
+      "title": "Plánovač Energy Manager for Enphase není k dispozici",
       "description": "Služba plánovače Enphase pro systém {site_id} není k dispozici. Výběr režimu nabíjení a plánovaná synchronizace jsou dočasně zakázány."
     },
     "session_history_unavailable": {
-      "title": "Historie relace Enphase Energy není k dispozici",
+      "title": "Historie relace Energy Manager for Enphase není k dispozici",
       "description": "Služba Enphase historie relací pro systém {site_id} není k dispozici. Senzory historie relací budou zobrazovat data uložená v mezipaměti, dokud se služba neobnoví."
     },
     "site_energy_unavailable": {
-      "title": "Energie místa Enphase Energy není k dispozici",
+      "title": "Energie místa Energy Manager for Enphase není k dispozici",
       "description": "Služba Enphase Lifetime Energy pro systém {site_id} není k dispozici. Energetické senzory systému budou zobrazovat data uložená v mezipaměti, dokud se služba neobnoví."
     },
     "auth_settings_unavailable": {
-      "title": "Nastavení ověřování Enphase Energy není k dispozici",
+      "title": "Nastavení ověřování Energy Manager for Enphase není k dispozici",
       "description": "Služba nastavení ověření nabíječky Enphase pro systém {site_id} není k dispozici. Ovládací prvky ověřování aplikací jsou dočasně zakázány."
     },
     "battery_profile_pending": {
-      "title": "Změna profilu baterie Enphase Energy vyžaduje pozornost",
+      "title": "Změna profilu baterie Energy Manager for Enphase vyžaduje pozornost",
       "fix_flow": {
         "step": {
           "init": {
@@ -3133,7 +3133,7 @@
       }
     },
     "hems_auth_degraded": {
-      "title": "Enphase Energy HEMS je dočasně pozastaveno",
+      "title": "Energy Manager for Enphase HEMS je dočasně pozastaveno",
       "description": "Dotazování Heat Pump/HEMS pro lokalitu {site_id} je pozastaveno do {backoff_until} po {failure_count} chybách podobných ověření ({reason}). Wallbox, baterie, brána a ostatní data mohou pokračovat. Vypněte skupinu Heat Pump, nebo použijte Clear HEMS Auth Backoff po obnově Enphase."
     },
     "active_system_event": {
@@ -3280,7 +3280,7 @@
   "services": {
     "start_charging": {
       "name": "Spustit nabíjení",
-      "description": "Spustit nabíjení na vybrané nabíječce Enphase Energy.",
+      "description": "Spustit nabíjení na vybrané nabíječce Energy Manager for Enphase.",
       "sections": {
         "advanced": {
           "name": "Pokročilé možnosti"
@@ -3299,7 +3299,7 @@
     },
     "stop_charging": {
       "name": "Zastavit nabíjení",
-      "description": "Zastavit nabíjení na vybrané nabíječce Enphase Energy."
+      "description": "Zastavit nabíjení na vybrané nabíječce Energy Manager for Enphase."
     },
     "trigger_message": {
       "name": "Spustit zprávu OCPP",

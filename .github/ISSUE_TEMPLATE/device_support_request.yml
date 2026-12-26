@@ -111,7 +111,7 @@ body:
         Diagnostics are the fastest way to confirm a model or capability gap.
 
         To capture them in Home Assistant:
-        1. Go to `Settings -> Devices & Services -> Integrations -> Enphase Energy`.
+        1. Go to `Settings -> Devices & Services -> Integrations -> Energy Manager for Enphase`.
         2. Use `Download diagnostics` for the integration.
         3. For a specific device, open the device page and use `Download diagnostics` there as well.
 

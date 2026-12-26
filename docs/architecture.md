@@ -1,6 +1,6 @@
 # Architecture
 
-This document is a contributor map for the Enphase Energy integration. It explains where behavior lives and how the main pieces interact. For domain terms, see the [glossary](glossary.md).
+This document is a contributor map for the Energy Manager for Enphase integration. It explains where behavior lives and how the main pieces interact. For domain terms, see the [glossary](glossary.md).
 
 ## Runtime Shape
 

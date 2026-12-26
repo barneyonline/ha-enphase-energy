@@ -20,5 +20,5 @@ trigger:
 ```
 
 The integration does not provide custom automation conditions. Use Home
-Assistant's standard device or entity-state conditions with Enphase Energy
+Assistant's standard device or entity-state conditions with Energy Manager for Enphase
 entities.

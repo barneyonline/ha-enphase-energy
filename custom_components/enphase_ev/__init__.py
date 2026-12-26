@@ -269,7 +269,7 @@ async def async_migrate_entry(hass: HomeAssistant, entry: EnphaseConfigEntry) ->
     if entry.version != 1:
         _LOGGER.error(
             "Cannot migrate config entry schema version %s: supported major version "
-            "is 1. Check that the installed Enphase Energy integration version "
+            "is 1. Check that the installed Energy Manager for Enphase integration version "
             "matches the config entry",
             entry.version,
         )

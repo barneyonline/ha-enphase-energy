@@ -65,7 +65,7 @@ jobs:
               "",
               "In Home Assistant:",
               "1. Open `Settings -> Devices & Services -> Integrations`",
-              "2. Select `Enphase Energy`",
+              "2. Select `Energy Manager for Enphase`",
               "3. Use `Download diagnostics`",
               "4. For device-specific issues, open the affected device page and download diagnostics there as well",
               "",

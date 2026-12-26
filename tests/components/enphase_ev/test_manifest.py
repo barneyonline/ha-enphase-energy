@@ -33,7 +33,7 @@ def test_manifest_keys_present():
 
 def test_branding_name_is_aligned_across_manifest_hacs_and_strings():
     root = pathlib.Path(__file__).resolve().parents[3]
-    expected_name = "Enphase Energy"
+    expected_name = "Energy Manager for Enphase"
 
     manifest = json.loads(
         (root / "custom_components" / "enphase_ev" / "manifest.json").read_text()

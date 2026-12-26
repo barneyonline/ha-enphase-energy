@@ -226,7 +226,7 @@ async def test_unsupported_migration_preserves_entry_and_registries(hass, caplog
     assert dict(entities.entities) == before_entities
     assert entities.async_get(entity.entity_id) is entity
     assert "schema version 2: supported major version is 1" in caplog.text
-    assert "installed Enphase Energy integration version" in caplog.text
+    assert "installed Energy Manager for Enphase integration version" in caplog.text
     for private_value in (*entry.data.values(), "private-device"):
         assert private_value not in caplog.text
 
