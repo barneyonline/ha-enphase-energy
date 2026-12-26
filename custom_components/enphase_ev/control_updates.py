@@ -241,24 +241,31 @@ class ControlUpdates:
         tokens: Mapping[tuple[str, str | None], object],
         *,
         request_values: dict[str, object] | None = None,
-    ) -> None:
+        batch_read: bool = False,
+    ) -> bool:
+        """Return whether publication is warranted. Batch reads defer it to the caller."""
         key = (control, serial)
         update = self.updates.get(key)
         owner = self.held_by.get(key) or update
         if not self.read_is_current(key, tokens):
-            return
+            return False
         self.record_confirmed_values(key, values)
         if (
             update is None
             or update is not owner
             or update.status in {"failed", "idle", "cancelled"}
         ):
-            return
+            return False
         feedback = values if request_values is None else request_values
+        if batch_read and update.status == "confirmed" and update.observed == feedback:
+            return False
         update.observed = {**(update.observed or {}), **deepcopy(feedback)}
         if not update.submitting and self._matches(update):
             self._confirm(key, update)
-            self.publish()
+            if not batch_read:
+                self.publish()
+            return True
+        return False
 
     def value(
         self, control: str, field: str, fallback: Any, serial: str | None = None

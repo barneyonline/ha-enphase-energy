@@ -3749,6 +3749,114 @@ async def test_malformed_schedule_read_logs_once_until_recovery(hass, caplog):
         assert "Failed to fetch schedules" in warnings[-1].message
 
 
+async def test_schedule_confirmations_publish_one_complete_batch(hass):
+    from custom_components.enphase_ev.control_updates import ControlUpdates
+
+    entry = MockConfigEntry(domain=DOMAIN, data={"site_id": RANDOM_SITE_ID})
+    sync, client = await _setup_sync(hass, entry, {"slots": [_slot("old")]})
+    coord = sync._coordinator
+    serials = [RANDOM_SERIAL, "second"]
+    coord.iter_serials = lambda: serials
+    coord.publish_runtime_state_update = MagicMock()
+    runtime = coord.control_updates = ControlUpdates(coord)
+    control = "evse_schedule_delete"
+    for sn in serials:
+        update = runtime.begin(control, sn, {"deleted_slot": "old"}, {})
+        runtime.finish((control, sn), update)
+
+    def snapshot():
+        return [
+            (sn, sync.schedules_read(sn), runtime.updates[control, sn].status)
+            for sn in serials
+        ]
+
+    snapshots = []
+    editor = MagicMock(side_effect=lambda: snapshots.append(snapshot()))
+    direct = MagicMock()
+    sync.async_add_listener(editor, also_on_coordinator=True)
+    sync.async_add_listener(direct)
+    coord.publish_runtime_state_update = MagicMock(side_effect=lambda _: editor())
+    client.get_schedules.return_value = {"slots": []}
+    await sync.async_refresh(reason="interval")
+    coord.publish_runtime_state_update.assert_called_once_with("control_updates")
+    direct.assert_called_once()
+    assert snapshots == [[(sn, True, "confirmed") for sn in serials]]
+
+    await sync.async_refresh(reason="interval")
+    coord.publish_runtime_state_update.assert_called_once()
+    assert editor.call_count == direct.call_count == 2
+
+
+@pytest.mark.parametrize("cached_reload", [False, True])
+async def test_schedule_batch_updates_editor_once(hass, monkeypatch, cached_reload):
+    from custom_components.enphase_ev.evse_schedule_editor import (
+        EvseScheduleEditorManager,
+    )
+
+    entry = MockConfigEntry(domain=DOMAIN, data={"site_id": RANDOM_SITE_ID})
+    sync, client = await _setup_sync(hass, entry, {"slots": [_slot("a"), _slot("b")]})
+    coord = sync._coordinator
+    coord.schedule_sync = sync
+    serials = [RANDOM_SERIAL, "second", "third", "fourth"]
+    coord.iter_serials = lambda: serials
+    coord.cached_reload = cached_reload
+    coord.evse_schedule_control_available = lambda sn: True
+    editor = EvseScheduleEditorManager(coord)
+    remove = sync.async_add_listener(editor.sync_from_coordinator)
+    now = dt_util.utcnow()
+    monkeypatch.setattr(
+        schedule_sync_mod, "dt_util", SimpleNamespace(utcnow=lambda: now)
+    )
+    await sync.async_refresh(reason="interval")
+    assert all(len(editor.schedules_by_serial[sn]) == 2 for sn in serials)
+    visits = MagicMock(wraps=editor._sync_serial)
+    monkeypatch.setattr(editor, "_sync_serial", visits)
+    timer_events = []
+    expected = []
+    if cached_reload:
+        expected = [
+            ("schedule", 300),
+            ("cancel", 300),
+            ("schedule", 280),
+            ("cancel", 280),
+        ]
+
+    def track_expiry(_hass, delay, callback):
+        assert callback == sync._expire_schedule_authority
+        timer_events.append(("schedule", delay))
+        return lambda: timer_events.append(("cancel", delay))
+
+    monkeypatch.setattr(schedule_sync_mod, "async_call_later", track_expiry)
+    client.get_schedules.reset_mock()
+    await sync.async_refresh(reason="interval")
+    assert client.get_schedules.await_count == len(serials)
+    assert visits.call_count == len(serials)
+    assert timer_events == expected[:1]
+    visits.reset_mock()
+
+    async def mixed_read(sn):
+        if sn == RANDOM_SERIAL:
+            raise _schedule_http_error(400)
+        return {"slots": []}
+
+    client.get_schedules.side_effect = mixed_read
+    now += timedelta(seconds=20)
+    # Leave one healthy charger on its original (earlier) deadline.
+    await sync.async_refresh(reason="interval", serials=serials[:-1])
+    assert sync.diagnostics()["last_status"] == "read_cooldown"
+    assert visits.call_count == len(serials)
+    assert RANDOM_SERIAL not in sync._schedule_confirmed_until
+    assert len(editor.schedules_by_serial[RANDOM_SERIAL]) == 2
+    assert all(not editor.schedules_by_serial[sn] for sn in serials[1:-1])
+    assert len(editor.schedules_by_serial[serials[-1]]) == 2
+    assert timer_events == expected[:3]
+    remove()
+    assert await sync.async_stop()
+    assert not sync._refresh_tasks
+    assert not sync._pending_patch_refresh_tasks
+    assert timer_events == expected
+
+
 async def test_coordinator_retries_after_cooldown_between_interval_ticks(
     hass, schedule_clock
 ):

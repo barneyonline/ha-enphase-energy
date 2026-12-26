@@ -24,7 +24,9 @@ from custom_components.enphase_ev.api import InvalidPayloadError
 from custom_components.enphase_ev.diagnostics import async_get_config_entry_diagnostics
 from custom_components.enphase_ev.entity import EnphaseBaseEntity
 from custom_components.enphase_ev.evse_status_health import (
+    EvseStatusHandoff,
     EvseStatusHealth,
+    EvseStatusIncident,
     async_load_status_history,
 )
 from custom_components.enphase_ev.sensor import (
@@ -36,6 +38,12 @@ from tests.components.enphase_ev.random_ids import RANDOM_SERIAL
 
 NOW = datetime(2026, 10, 2, 10, 0, tzinfo=timezone.utc)
 REQUEST_ID = "dde1a765-fcc2-458c-9b29-7da2c6cffc54"
+
+
+def status_handoff(until: float, failures: int = 1) -> EvseStatusHandoff:
+    """Build an active charger outage for reload and publication tests."""
+    incident = EvseStatusIncident(until, failures, health_mod.dt_util.utcnow())
+    return EvseStatusHandoff(incident, None, ())
 
 
 def server_error(status=500, headers=None):
@@ -57,6 +65,12 @@ def status_clock(monkeypatch):
     monkeypatch.setattr(health_mod.dt_util, "utcnow", lambda: clock.now)
     monkeypatch.setattr(health_mod.time, "monotonic", lambda: clock.mono)
     monkeypatch.setattr(cloud_retry.random, "uniform", min)
+
+    def advance(seconds):
+        clock.now += timedelta(seconds=seconds)
+        clock.mono += seconds
+
+    clock.advance = advance
 
     def schedule(_hass, delay, callback):
         cancel = Mock()
@@ -208,6 +222,151 @@ async def test_status_history_survives_restart_and_setup_retry(
     restored.stop()
     expired.stop()
     recovered.stop()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "failures, headers, expected",
+    [(1, None, 120), (5, None, 480), (5, {"Retry-After": "900"}, 900)],
+)
+async def test_restart_keeps_status_retry_stage(
+    coordinator_factory, status_clock, failures, headers, expected
+):
+    clock, timers = status_clock
+    coord = coordinator_factory()
+    health = coord.evse_status_health
+    coord._start_backoff_refresh = Mock()
+
+    for _ in range(failures - 1):
+        await health.async_failure(server_error(503))
+        clock.advance(timers[-1][0])
+    await health.async_failure(server_error(503))
+    remaining = timers[-1][0] - 10
+    clock.advance(10)
+    health.stop()
+    restored = EvseStatusHealth(coord)
+    await restored.async_restore()
+    assert restored.cooldown_active
+    assert timers[-1][0] == remaining
+    coord._start_backoff_refresh.assert_not_called()
+    clock.advance(remaining)
+    timers[-1][1](clock.now)
+    coord._start_backoff_refresh.assert_called_once()
+    assert not restored.cooldown_active
+    await restored.async_failure(server_error(503, headers))
+    assert timers[-1][0] == expected
+    assert restored.capture_handoff().incident.failures == failures + 1
+    await restored.async_success()
+    await restored.async_failure(server_error(503))
+    assert timers[-1][0] == 60
+    restored.stop()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failures, expected", [(1, 120), (9, 480)])
+@pytest.mark.parametrize("expiry", ["pending", "before_capture", "after_capture"])
+async def test_newer_status_handoff_takes_precedence(
+    coordinator_factory, status_clock, failures, expected, expiry, caplog
+):
+    clock, timers = status_clock
+    coord = coordinator_factory()
+    health = EvseStatusHealth(coord)
+    for _ in range(6):
+        await health.async_failure(server_error())
+    health.stop()
+    # Simulate an outdated storage record after failed saves.
+    source = coord.evse_status_health
+    source._async_save = AsyncMock()
+    clock.advance(30)
+    for _ in range(failures):
+        await source.async_failure(server_error())
+    elapsed = 10 if expiry == "pending" else timers[-1][0]
+    if expiry == "before_capture":
+        coord._start_backoff_refresh = Mock()
+        clock.advance(elapsed)
+        timers[-1][1](clock.now)
+    handoff = coord.capture_reload_cooldowns().charger_status
+    assert handoff.incident.failures == failures
+    source.stop()
+    if expiry != "before_capture":
+        clock.advance(elapsed)
+    restored = EvseStatusHealth(coord)
+    restored.restore_handoff(handoff)
+    await restored.async_restore()
+    assert restored.cooldown_active == (expiry == "pending")
+    assert restored.capture_handoff().incident.failures == failures
+    assert len(restored.diagnostics()["failures"]) == failures
+    assert not restored.available
+    await restored.async_failure(server_error())
+    assert timers[-1][0] == expected
+    restored.stop()
+    restarted = EvseStatusHealth(coord)
+    await restarted.async_restore()
+    assert restarted.capture_handoff().incident.failures == failures + 1
+    caplog.set_level("INFO", logger=health_mod.__name__)
+    await restarted.async_success()
+    message = (
+        f"recovered after {int(elapsed)} seconds (failed requests: {failures + 1})"
+    )
+    assert message in caplog.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cached", [True, False])
+async def test_reenable_charger_polling_preserves_provider_deadline(
+    coordinator_factory, status_clock, cached
+):
+    clock, timers = status_clock
+    source = coordinator_factory()
+    await source.evse_status_health.async_failure(
+        server_error(503, {"Retry-After": "900"})
+    )
+    disabled = coordinator_factory(serials=[])
+    disabled.site_only = True
+    if cached:
+        disabled.restore_reload_cooldowns(source.capture_reload_cooldowns())
+    source.evse_status_health.stop()
+    await disabled.evse_status_health.async_restore()
+    assert disabled.evse_status_available
+    assert not disabled.evse_status_health.cooldown_active
+    assert len(timers) == 1
+    clock.advance(90)
+    enabled = coordinator_factory()
+    enabled.restore_reload_cooldowns(disabled.capture_reload_cooldowns())
+    health = enabled.evse_status_health
+    await health.async_restore()
+    assert health.cooldown_active
+    assert timers[-1][0] == 810
+    clock.advance(810)
+    await health.async_failure(server_error())
+    assert timers[-1][0] == 120
+    health.stop()
+
+
+@pytest.mark.asyncio
+async def test_reload_keeps_recovery_when_storage_write_failed(
+    coordinator_factory, status_clock, monkeypatch, caplog
+):
+    clock, timers = status_clock
+    coord = coordinator_factory()
+    health = coord.evse_status_health
+    await health.async_failure(server_error())
+    clock.advance(60)
+    with monkeypatch.context() as patch:
+        patch.setattr(health_mod.Store, "async_save", AsyncMock(side_effect=OSError))
+        await health.async_success()
+    assert "Unable to save charger-status incident history" in caplog.messages
+
+    restored = coordinator_factory()
+    restored.restore_reload_cooldowns(coord.capture_reload_cooldowns())
+    target = restored.evse_status_health
+    await target.async_restore()
+    assert target.available
+    assert target.last_success_utc == clock.now.isoformat()
+    assert target.diagnostics()["failures"] == health.diagnostics()["failures"]
+    await target.async_failure(server_error())
+    assert timers[-1][0] == 60
+    target.stop()
 
 
 @pytest.mark.asyncio

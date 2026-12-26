@@ -141,7 +141,7 @@ class ScheduleSync:
         self._storage_collection: ScheduleStorageCollection | None = None
         self._unsub_interval: Callable[[], None] | None = None
         self._unsub_coordinator: Callable[[], None] | None = None
-        self._listeners: list[Callable[[], None]] = []
+        self._listeners: list[tuple[Callable[[], None], bool]] = []
         self._disabled_cleanup_done = False
         self._storage_sanitize_done = False
         self._last_refresh_check: datetime | None = None
@@ -268,18 +268,23 @@ class ScheduleSync:
         }
 
     @callback
-    def async_add_listener(self, listener: Callable[[], None]) -> Callable[[], None]:
-        self._listeners.append(listener)
+    def async_add_listener(
+        self, listener: Callable[[], None], *, also_on_coordinator: bool = False
+    ) -> Callable[[], None]:
+        registration = (listener, also_on_coordinator)
+        self._listeners.append(registration)
 
         def _unsub() -> None:
-            if listener in self._listeners:
-                self._listeners.remove(listener)
+            if registration in self._listeners:
+                self._listeners.remove(registration)
 
         return _unsub
 
     @callback
-    def _notify_listeners(self) -> None:
-        for listener in list(self._listeners):
+    def _notify_listeners(self, *, coordinator_notified: bool = False) -> None:
+        for listener, also_on_coordinator in list(self._listeners):
+            if coordinator_notified and also_on_coordinator:
+                continue
             try:
                 listener()
             except Exception:  # noqa: BLE001 - keep other listeners alive
@@ -1141,19 +1146,14 @@ class ScheduleSync:
             slots, timestamp, config if isinstance(config, dict) else None, tokens
         )
 
-    def _revoke_schedule_authority(self, serials: Iterable[str]) -> None:
-        revoked = self._schedule_confirmed_until.keys() & set(serials)
-        for serial in revoked:
-            self._schedule_confirmed_until.pop(serial)
-        if revoked and getattr(self._coordinator, "cached_reload", False) is True:
-            self._schedule_authority_expiry()
-            self._notify_listeners()
-
     def _apply_read_batch(self, results: list[_ReadResult]) -> bool:
         """Resolve shared scheduler health once, regardless of charger order."""
         errors = [(sn, err) for sn, err in results if isinstance(err, Exception)]
         reads = [(sn, read) for sn, read in results if isinstance(read, _ScheduleRead)]
-        self._revoke_schedule_authority(sn for sn, _ in errors)
+        revoked = False
+        for sn, _ in errors:
+            if self._schedule_confirmed_until.pop(sn, None) is not None:
+                revoked = True
         outage = next(
             ((sn, err) for sn, err in errors if isinstance(err, SchedulerUnavailable)),
             None,
@@ -1164,22 +1164,35 @@ class ScheduleSync:
             self._last_status = "scheduler_unavailable"
         # Authentication takes display precedence without losing a sibling's
         # shared outage deadline.
-        for _, error in errors:
-            if isinstance(error, EnphaseLoginWallUnauthorized):
-                self._note_login_wall_unauthorized(error)
-                return False
-        if not outage:
+        login_error = next(
+            (err for _, err in errors if isinstance(err, EnphaseLoginWallUnauthorized)),
+            None,
+        )
+        if login_error:
+            self._note_login_wall_unauthorized(login_error)
+            reads.clear()
+        elif not outage:
             if reads:
                 self._mark_scheduler_available()
                 self._last_error = None
             if errors:
                 self._last_status = "read_cooldown"
                 self._last_error = self._read_error_text(*errors[0])
+        publish_controls = False
         for sn, response in reads:
-            self._publish_schedule_read(sn, response)
+            if self._apply_schedule_read(sn, response):
+                publish_controls = True
+        if reads or (
+            revoked and getattr(self._coordinator, "cached_reload", False) is True
+        ):
+            self._schedule_authority_expiry()
+            if publish_controls:
+                self._coordinator.control_updates.publish()
+            self._notify_listeners(coordinator_notified=publish_controls)
         return not errors
 
-    def _publish_schedule_read(self, sn: str, response: _ScheduleRead) -> None:
+    def _apply_schedule_read(self, sn: str, response: _ScheduleRead) -> bool:
+        """Apply one read and defer control publication until the batch is complete."""
         if response.timestamp:
             self._meta_cache[sn] = response.timestamp
         else:
@@ -1189,10 +1202,10 @@ class ScheduleSync:
         else:
             self._config_cache.pop(sn, None)
         self._schedule_confirmed_until[sn] = dt_util.utcnow() + SYNC_INTERVAL
-        self._schedule_authority_expiry()
         self._slot_cache[sn] = response.slots
         self._read_serials.add(sn)
         runtime = getattr(self._coordinator, "control_updates", None)
+        publish_controls = False
         if runtime:
             values = {"slots": response.slots}
             for control in (
@@ -1201,8 +1214,11 @@ class ScheduleSync:
                 "evse_schedule_save",
                 "evse_schedule_delete",
             ):
-                runtime.observe(control, sn, values, response.tokens)
-        self._notify_listeners()
+                if runtime.observe(
+                    control, sn, values, response.tokens, batch_read=True
+                ):
+                    publish_controls = True
+        return publish_controls
 
     def _default_server_timestamp(self) -> str:
         return cast(str, dt_util.utcnow().isoformat(timespec="milliseconds"))

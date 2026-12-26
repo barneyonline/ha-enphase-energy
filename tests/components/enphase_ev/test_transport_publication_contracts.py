@@ -40,7 +40,7 @@ from custom_components.enphase_ev.state_models import EndpointFamilyHealth
 from .conftest import confirm_cached_reload_chargers
 
 from .test_api_client_methods import _FakeResponse, _FakeSession
-from .test_evse_status_health import server_error
+from .test_evse_status_health import server_error, status_handoff
 
 
 @pytest.mark.asyncio
@@ -2800,10 +2800,8 @@ async def test_startup_session_history_ignores_results_for_replaced_session_day(
 async def test_cached_reload_accepts_fresh_summary_during_status_cooldown(
     coordinator_factory, monkeypatch
 ):
-    import time
     from homeassistant.helpers.update_coordinator import UpdateFailed
     from homeassistant.util import dt as dt_util
-    from custom_components.enphase_ev.cloud_retry import ReadCooldown
     from custom_components.enphase_ev.sensor import (
         EnphaseElectricalPhaseSensor,
         EnphaseStatusSensor,
@@ -2815,7 +2813,7 @@ async def test_cached_reload_accepts_fresh_summary_during_status_cooldown(
     now = dt_util.utcnow()
     expiry = now + timedelta(minutes=1)
     coord.begin_cached_reload(None)
-    coord.evse_status_health.restore_cooldown(ReadCooldown(time.monotonic() + 120, 1))
+    coord.evse_status_health.restore_handoff(status_handoff(monotonic() + 120))
     monkeypatch.setattr(coord.summary, "read_deadline", lambda: expiry)
     coord.publish_enrichment({serial: {"status": "available", "phase_mode": "1P"}})
     assert not EnphaseStatusSensor(coord, serial).available
@@ -2848,9 +2846,7 @@ async def test_cached_reload_accepts_fresh_summary_during_status_cooldown(
 def test_reload_restores_recent_summary_during_core_status_cooldown(
     coordinator_factory, monkeypatch
 ):
-    import time
     from homeassistant.helpers.update_coordinator import UpdateFailed
-    from custom_components.enphase_ev.cloud_retry import ReadCooldown
     from custom_components.enphase_ev.reload_snapshot import ReloadSnapshot
     from custom_components.enphase_ev.sensor import (
         EnphaseElectricalPhaseSensor,
@@ -2875,9 +2871,7 @@ def test_reload_restores_recent_summary_during_core_status_cooldown(
         update,
     )
     previous.publish_enrichment(update)
-    previous.evse_status_health.restore_cooldown(
-        ReadCooldown(time.monotonic() + 120, 1)
-    )
+    previous.evse_status_health.restore_handoff(status_handoff(monotonic() + 120))
 
     current = coordinator_factory()
     ReloadSnapshot.capture(previous).apply(current)
@@ -4027,7 +4021,6 @@ async def test_degraded_poll_reconciles_history_without_mutating_published_rows(
 ):
     import time
 
-    from custom_components.enphase_ev.cloud_retry import ReadCooldown
     from custom_components.enphase_ev.const import EVSE_SESSION_HISTORY_DAY
     from custom_components.enphase_ev.session_history import (
         SESSION_CACHE_STATE_VALID,
@@ -4054,7 +4047,7 @@ async def test_degraded_poll_reconciles_history_without_mutating_published_rows(
     published = coord.data
     coord._has_successful_refresh = True
     coord._devices_inventory_ready = False
-    coord.evse_status_health.restore_cooldown(ReadCooldown(time.monotonic() + 60, 1))
+    coord.evse_status_health.restore_handoff(status_handoff(monotonic() + 60))
     coord.session_history._set_cache_entry(
         serial,
         today,

@@ -2959,7 +2959,7 @@ class EnphaseCoordinator(
                 self._auth_settings_backoff_until, self._auth_settings_failures
             ),
             summary=self.summary.capture_cooldown(),
-            charger_status=self.evse_status_health.capture_cooldown(),
+            charger_status=self.evse_status_health.capture_handoff(),
             session_history=self.session_history.capture_cooldown(),
             site_energy=(
                 energy.capture_site_energy_cooldown() if energy is not None else None
@@ -2993,8 +2993,8 @@ class EnphaseCoordinator(
             self._auth_settings_backoff_ends_utc = cooldown.utc_deadline
         if cooldown := cooldowns.summary:
             self.summary.restore_cooldown(cooldown)
-        if cooldown := cooldowns.charger_status:
-            self.evse_status_health.restore_cooldown(cooldown)
+        if cooldowns.charger_status is not None:
+            self.evse_status_health.restore_handoff(cooldowns.charger_status)
         if cooldown := cooldowns.session_history:
             self.session_history.restore_cooldown(cooldown)
         if cooldown := cooldowns.site_energy:

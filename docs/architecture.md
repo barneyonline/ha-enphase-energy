@@ -1410,6 +1410,12 @@ entry to another site. Platform setup uses a separate runtime accessor.
 
 EVSE schedules use Home Assistant schedule helpers through `schedule_sync.py`. The sync layer mirrors Enphase scheduler slots into helper entities and pushes helper changes back to Enphase. It keeps server timestamps as optimistic concurrency metadata and refreshes shortly after writes because scheduler reads can lag writes.
 
+Schedule sync applies accepted reads and revokes failed chargers' edit authority
+before notifying the editor once per batch. If the batch confirms pending
+controls, the coordinator publishes those changes together. The editor
+receives that publication while schedule-only listeners receive a direct
+notification. Cached reloads use one timer for the earliest remaining expiry.
+
 Schedule write helpers return an explicit success result, including existing-slot
 updates, toggles, collection replacements, and deletion. Save and Delete buttons
 surface rejection with the same translated error instead of treating a swallowed
@@ -1789,7 +1795,11 @@ A config-entry storage record retains the latest 16 server failures through
 recovery and restarts. It contains timestamps, HTTP status codes, a fixed allowlist
 of backend error codes, and UUID request IDs. It excludes credentials, raw URLs,
 response bodies, telemetry, and exception messages. Restore validates these fields,
-honors an outstanding retry deadline, and never restores authoritative telemetry.
-Disabling charger polling retains the history but clears its active cooldown and
-repair so site-only entries do not report an obsolete charger outage.
+honors an outstanding retry deadline and resumes the retry stage from the
+unresolved outage count. Cached reloads carry the latest incident or recovery
+and bounded failure history directly, so an older storage record cannot
+override them. Neither path restores authoritative charger status.
+Disabling charger polling retains the history but clears its active timer and
+repair so site-only entries do not report an obsolete charger outage. Re-enabling
+polling resumes any remaining provider delay.
 Config-entry diagnostics can read the history even while setup is retrying.
