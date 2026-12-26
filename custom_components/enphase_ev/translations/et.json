@@ -31,7 +31,7 @@
   "config": {
     "step": {
       "user": {
-        "title": "Enphase Energy",
+        "title": "Energy Manager for Enphase",
         "description": "Logige sisse Enlighten mandaadiga.",
         "data": {
           "email": "E-post",
@@ -578,7 +578,7 @@
   "options": {
     "step": {
       "init": {
-        "title": "Enphase Energy valikud",
+        "title": "Energy Manager for Enphase valikud",
         "description": "Vali, mida selle integratsiooni kirjega teha.",
         "menu_options": {
           "settings": "Küsitlus",
@@ -732,7 +732,7 @@
       },
       "migrate_envoy_intro": {
         "title": "Migreeri Envoy ajalugu",
-        "description": "See abiline määrab valitud Enphase Envoy energiaolemite ID-d ümber vastavatele Enphase Energy anduritele.\n\nHome Assistant Energy ajalugu on seotud olemi ID-ga, mida kasutatakse pikaajalise statistika jaoks.\n\nLoo enne jätkamist täielik Home Assistanti varukoopia.\n\nMigreeri ainult andureid, mis tähistavad sama kumulatiivset energia kogusummat.\n\nValitud Envoy integratsioon laaditakse olemi ID-de ümbermääramise ajaks ajutiselt maha ja taastatakse pärast migreerimist.\n\nSee uuendab olemite registrit ja seda ei saa automaatselt tagasi pöörata.\n\nValitud Envoy allikas: **{source_title}**.",
+        "description": "See abiline määrab valitud Enphase Envoy energiaolemite ID-d ümber vastavatele Energy Manager for Enphase anduritele.\n\nHome Assistant Energy ajalugu on seotud olemi ID-ga, mida kasutatakse pikaajalise statistika jaoks.\n\nLoo enne jätkamist täielik Home Assistanti varukoopia.\n\nMigreeri ainult andureid, mis tähistavad sama kumulatiivset energia kogusummat.\n\nValitud Envoy integratsioon laaditakse olemi ID-de ümbermääramise ajaks ajutiselt maha ja taastatakse pärast migreerimist.\n\nSee uuendab olemite registrit ja seda ei saa automaatselt tagasi pöörata.\n\nValitud Envoy allikas: **{source_title}**.",
         "data": {
           "backup_confirmed": "Mul on värske Home Assistanti varukoopia"
         }
@@ -759,7 +759,7 @@
       },
       "migrate_envoy_confirm": {
         "title": "Kinnita Envoy ajaloo migratsioon",
-        "description": "Valitud lähteolemid nimetatakse ümber arhiveeritud pärand-olemi ID-deks.\n\nSeejärel nimetatakse Enphase Energy olemid ümber algseteks lähteolemi ID-deks.\n\nKui mõni vastendus on vale, katkesta nüüd. Varukoopiast taastamine on kõige turvalisem tagasipööramise viis.\n\n{mapping_preview}{warning_preview}",
+        "description": "Valitud lähteolemid nimetatakse ümber arhiveeritud pärand-olemi ID-deks.\n\nSeejärel nimetatakse Energy Manager for Enphase olemid ümber algseteks lähteolemi ID-deks.\n\nKui mõni vastendus on vale, katkesta nüüd. Varukoopiast taastamine on kõige turvalisem tagasipööramise viis.\n\n{mapping_preview}{warning_preview}",
         "data": {
           "confirm_reassign": "Mõistan, et valitud lähteolemite ID-d määratakse ümber",
           "disable_archived_envoy_sensors": "Keela arhiveeritud lähteandurid pärast migratsiooni"
@@ -996,7 +996,7 @@
     },
     "abort": {
       "migration_no_envoy_sources": "Ühtegi Enphase Envoy energiaandurit pole migratsiooniks saadaval.",
-      "migration_no_targets": "Ühtegi ühilduvat Enphase Energy andurit pole migratsiooniks saadaval.",
+      "migration_no_targets": "Ühtegi ühilduvat Energy Manager for Enphase andurit pole migratsiooniks saadaval.",
       "migration_partial_failure": "Migratsioon peatus pärast osalist lõpetamist.\n\nLõpetatud seosed:\n{completed_mappings}\n\nTõrge elemendi `{failed_entity_id}` töötlemisel: {failure_reason}\n\nKui tulemus ei sobi, taasta varukoopiast.",
       "grid_profile_unavailable": "Võrguprofiili juhtimine pole saadaval.",
       "grid_profile_installer_required": "Enphase keeldus võrguprofiili muutmise loast.",
@@ -1006,8 +1006,8 @@
       "grid_profile_session_expired": "Enlighteni seanss on aegunud või tagasi lükatud. Avage Autentimine, autentige uuesti ja proovige uuesti."
     },
     "create_entry": {
-      "migration_success": "Migratsioon on lõpule viidud. Enphase Energy omab nüüd valitud lähteolemite ID-sid. Kontrolli pärast järgmist värskendust Energy armatuurlauda ja Developer Tools > Statistics.",
-      "migration_success_reload_needed": "Migratsioon viidi lõpule, kuid üht või mitut integratsiooni ei saanud automaatselt uuesti laadida. Laadi vajadusel käsitsi uuesti Enphase Energy ja Enphase Envoy ning kontrolli seejärel Energy armatuurlauda ja Developer Tools > Statistics."
+      "migration_success": "Migratsioon on lõpule viidud. Energy Manager for Enphase omab nüüd valitud lähteolemite ID-sid. Kontrolli pärast järgmist värskendust Energy armatuurlauda ja Developer Tools > Statistics.",
+      "migration_success_reload_needed": "Migratsioon viidi lõpule, kuid üht või mitut integratsiooni ei saanud automaatselt uuesti laadida. Laadi vajadusel käsitsi uuesti Energy Manager for Enphase ja Enphase Envoy ning kontrolli seejärel Energy armatuurlauda ja Developer Tools > Statistics."
     }
   },
   "selector": {
@@ -3039,51 +3039,51 @@
       "description": "Mõned teenused pole objektil {site_id} saadaval. Uued katsed toimuvad automaatselt."
     },
     "reauth_required": {
-      "title": "Enphase Energy vajab taasautentimist",
+      "title": "Energy Manager for Enphase vajab taasautentimist",
       "description": "Koht {site_id} nõuab uuendatud seansi päiseid. Palun taasautentige."
     },
     "auth_blocked": {
-      "title": "Enphase Energy autentimine on ajutiselt blokeeritud",
+      "title": "Energy Manager for Enphase autentimine on ajutiselt blokeeritud",
       "description": "Enphase näib ajutiselt blokeerivat asukoha {site_id} autentimist. Automaatsed katsed on peatatud kuni {blocked_until}. Edukas käsitsi taasautentimine võib blokeeringu varem eemaldada."
     },
     "too_many_active_sessions": {
-      "title": "Enphase Energy kontol on liiga palju aktiivseid seansse",
+      "title": "Energy Manager for Enphase kontol on liiga palju aktiivseid seansse",
       "description": "Enphase lükkas asukoha {site_id} autentimise tagasi, sest kontol on liiga palju aktiivseid seansse. Automaatsed korduskatsed on peatatud kuni {blocked_until}. Logige teistest Enphase rakenduse või brauseri seanssidest välja ja proovige seejärel uuesti autentida."
     },
     "rate_limited": {
-      "title": "Enphase Energy on piiratud",
+      "title": "Energy Manager for Enphase on piiratud",
       "description": "Pilve API tagastas sageduspiirangu. Pollimine aeglustub kuni {backoff_ends}."
     },
     "cloud_unreachable": {
-      "title": "Enphase Energy pilv pole kättesaadav",
+      "title": "Energy Manager for Enphase pilv pole kättesaadav",
       "description": "Home Assistant ei saa Enphase pilveni koha {site_id} jaoks. Küsitlus aeglustub automaatselt; kontrollige teenuse olekut ja võrku."
     },
     "cloud_dns_resolution": {
-      "title": "Enphase Energy DNS lahenduse viga",
+      "title": "Energy Manager for Enphase DNS lahenduse viga",
       "description": "Home Assistant ei suutnud lahendada enlighten.enphaseenergy.com koha {site_id} jaoks. Kontrollige DNS-lahendajat või internetiühendust."
     },
     "cloud_service_unavailable": {
-      "title": "Enphase Energy pilvevead",
+      "title": "Energy Manager for Enphase pilvevead",
       "description": "Enphase pilv koha {site_id} jaoks vastab vigadega. Küsitlus vähendab automaatselt sagedust; kontrollige teenuse olekut või kasutuspiire."
     },
     "scheduler_unavailable": {
-      "title": "Enphase Energy ajakava pole saadaval",
+      "title": "Energy Manager for Enphase ajakava pole saadaval",
       "description": "Enphase'i ajakava teenus asukoha {site_id} jaoks pole saadaval. Laadimisrežiimi valik ja ajakava sünkroonimine on ajutiselt keelatud."
     },
     "session_history_unavailable": {
-      "title": "Enphase Energy seansi ajalugu pole saadaval",
+      "title": "Energy Manager for Enphase seansi ajalugu pole saadaval",
       "description": "Enphase'i seansi ajaloo teenus asukoha {site_id} jaoks pole saadaval. Seansiajaloo andurid näitavad vahemällu salvestatud andmeid, kuni teenus taastub."
     },
     "site_energy_unavailable": {
-      "title": "Enphase Energy asukoha energia pole saadaval",
+      "title": "Energy Manager for Enphase asukoha energia pole saadaval",
       "description": "Enphase'i eluaegne energiateenus asukoha {site_id} jaoks pole saadaval. Asukoha energiaandurid näitavad vahemällu salvestatud andmeid, kuni teenus taastub."
     },
     "auth_settings_unavailable": {
-      "title": "Enphase Energy autentimise seaded pole saadaval",
+      "title": "Energy Manager for Enphase autentimise seaded pole saadaval",
       "description": "Enphase laadija autentimisseadete teenus asukoha {site_id} jaoks pole saadaval. Rakenduse autentimise juhtelemendid on ajutiselt keelatud."
     },
     "battery_profile_pending": {
-      "title": "Enphase Energy aku profiili muudatus vajab tähelepanu",
+      "title": "Energy Manager for Enphase aku profiili muudatus vajab tähelepanu",
       "fix_flow": {
         "step": {
           "init": {
@@ -3133,7 +3133,7 @@
       }
     },
     "hems_auth_degraded": {
-      "title": "Enphase Energy HEMS on ajutiselt peatatud",
+      "title": "Energy Manager for Enphase HEMS on ajutiselt peatatud",
       "description": "Heat Pump/HEMS päringud asukohale {site_id} on peatatud kuni {backoff_until} pärast {failure_count} autentimislaadset tõrget ({reason}). Wallbox, aku, lüüs ja muud andmed võivad jätkata. Keela Heat Pump seadmerühm või kasuta Clear HEMS Auth Backoff pärast Enphase taastumist."
     },
     "active_system_event": {
@@ -3280,7 +3280,7 @@
   "services": {
     "start_charging": {
       "name": "Alusta laadimist",
-      "description": "Alusta laadimist valitud Enphase Energy laadijal.",
+      "description": "Alusta laadimist valitud Energy Manager for Enphase laadijal.",
       "sections": {
         "advanced": {
           "name": "Täpsemad valikud"
@@ -3299,7 +3299,7 @@
     },
     "stop_charging": {
       "name": "Peata laadimine",
-      "description": "Peata laadimine valitud Enphase Energy laadijal."
+      "description": "Peata laadimine valitud Energy Manager for Enphase laadijal."
     },
     "trigger_message": {
       "name": "Käivita OCPP sõnum",

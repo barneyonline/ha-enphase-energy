@@ -68,7 +68,7 @@ def _intentional_identical_translation(
 ) -> bool:
     """Return whether an English-identical value is valid in this locale."""
 
-    if path == "config.step.user.title" and value == "Enphase Energy":
+    if path == "config.step.user.title" and value == "Energy Manager for Enphase":
         return True
     if path == "entity.switch.power_match.name" and value == "PowerMatch":
         return True
@@ -217,6 +217,20 @@ def test_charger_authentication_disabled_translations_use_device_sense() -> None
     for locale, expected_value in expected.items():
         catalog = _catalog(ROOT / "translations" / f"{locale}.json")
         assert _at_path(catalog, path) == expected_value
+
+
+def test_setup_and_envoy_migration_use_integration_name() -> None:
+    """Keep the migration destination consistent with the setup title."""
+    name = _catalog(ROOT / "manifest.json")["name"]
+    for path in sorted((ROOT / "translations").glob("*.json")):
+        catalog = _flat_catalog(path)
+        assert catalog["config.step.user.title"] == name, path.name
+        for key in (
+            "options.step.migrate_envoy_intro.description",
+            "options.step.migrate_envoy_confirm.description",
+            "options.abort.migration_no_targets",
+        ):
+            assert name in catalog[key], f"{path.name}:{key}"
 
 
 def test_non_english_catalogs_preserve_envoy_brand_name() -> None:

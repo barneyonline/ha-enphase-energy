@@ -1,4 +1,4 @@
-# Contributing to Enphase Energy
+# Contributing to Energy Manager for Enphase
 
 Thanks for helping improve this Home Assistant custom integration! We follow Home Assistant and HACS standards to keep the project healthy and dependable. Please read through this guide before opening a pull request.
 
@@ -27,13 +27,13 @@ Use the GitHub issue forms so reports are routed into the right triage path:
 Before opening a bug or device-support issue, capture diagnostics in Home Assistant:
 
 1. Go to `Settings -> Devices & Services -> Integrations`.
-2. Open `Enphase Energy` and choose `Download diagnostics`.
+2. Open `Energy Manager for Enphase` and choose `Download diagnostics`.
 3. For device-specific problems, open the affected device page and download device diagnostics too.
 4. Review the redacted file, then drag it into the GitHub issue body or a follow-up comment.
 
 Include the integration version, Home Assistant version, affected entity IDs, device model or firmware details, and whether the issue started after an update.
 
-For a reproducible problem, enable debug logging from the Enphase Energy
+For a reproducible problem, enable debug logging from the Energy Manager for Enphase
 integration menu and select **Show logs** in the debug banner. Review the log
 before sharing it and omit Grid Mode action history that contains an OTP.
 

@@ -21,6 +21,10 @@ All notable changes to this project will be documented in this file.
 - Preserve EV charger status retry delays across Home Assistant restarts during an ongoing outage.
 - Refresh the schedule editor once per batch of charger reads to avoid repeated processing on multi-charger sites.
 
+### Changed
+
+- Renamed the integration to **Energy Manager for Enphase** and refreshed the light and dark artwork. Existing installations keep their configuration and entity IDs.
+
 ## v5.8.8 - 2026-12-23
 
 ### 🐛 Bug fixes

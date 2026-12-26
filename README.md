@@ -1,7 +1,7 @@
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/readme-banner-dark.png">
   <source media="(prefers-color-scheme: light)" srcset="docs/images/readme-banner-light.png">
-  <img src="docs/images/readme-banner-light.png" alt="Enphase Energy — Control your Enphase system from Home Assistant, illustrated with a solar home, battery and EV charger." width="1200">
+  <img src="docs/images/readme-banner-light.png" alt="Energy Manager for Enphase — Control your Enphase system from Home Assistant, illustrated with a solar home, battery and EV charger." width="1200">
 </picture>
 
 <p align="center">
@@ -19,7 +19,9 @@
 </p>
 
 > [!IMPORTANT]
-> This is an unofficial community project, not affiliated with, endorsed by, or supported by Enphase Energy. It relies on undocumented cloud APIs that may change or stop working without notice.
+> **Energy Manager for Enphase** is an independent community integration for Home Assistant. It is not affiliated with, sponsored by, endorsed by or supported by Enphase Energy, Inc.
+>
+> Enphase, Enlighten and related product names are trademarks of their respective owners and are used here to identify compatible products. This integration relies on undocumented Enphase cloud interfaces that may change or stop working without notice.
 
 ## Key features
 
@@ -241,9 +243,11 @@ much each source contributes to each destination.
 
 ## Get started
 
+Already using **Enphase Energy**? The integration has a new name and icon. Keep your existing setup and entity IDs.
+
 <!-- ha-marketplace:exclude-start -->
 
-1. <a href="https://my.home-assistant.io/redirect/marketplace_repository/?owner=barneyonline&amp;repository=ha-enphase-energy&amp;category=integration"><img src="https://my.home-assistant.io/badges/marketplace_repository.svg" alt="Open Enphase Energy in Home Assistant Marketplace"></a>
+1. <a href="https://my.home-assistant.io/redirect/marketplace_repository/?owner=barneyonline&amp;repository=ha-enphase-energy&amp;category=integration"><img src="https://my.home-assistant.io/badges/marketplace_repository.svg" alt="Open Energy Manager for Enphase in Home Assistant Marketplace"></a>
 2. Select **Install** to open the integration setup.
 
 Enter your Home Assistant URL if prompted by the link.

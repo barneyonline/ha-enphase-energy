@@ -1,4 +1,4 @@
-# Home Assistant 2026.11 and Enphase Energy
+# Home Assistant 2026.11 and Energy Manager for Enphase
 
 The minimum version at the time of this review was 2026.11.0. See the [README](../README.md) for current requirements. This review covers the 2026.11 release notes, the 2026.11.0 and 2026.11.2 Core sources, and the Enphase integration. Marketplace installation, frontend rendering, and Enphase hardware still need live verification. [Home Assistant 2026.11 release notes](https://www.home-assistant.io/blog/2026/11/04/release-202611/)
 
@@ -17,7 +17,7 @@ The minimum version at the time of this review was 2026.11.0. See the [README](.
 
 ## Marketplace and names
 
-- New installs start in Marketplace, where the manifest classifies Enphase Energy under Solar & Batteries and EV Charging. Home Assistant migrates existing HACS installations and update entity IDs. The Marketplace catalog includes `barneyonline/ha-enphase-energy` via `hacs/default`, and publishing still uses `hacs.json`. [Marketplace user documentation](https://www.home-assistant.io/integrations/marketplace/) · [Integration categories](https://contributors.home-assistant.io/core/integrations/categories/#energy) · [Catalog entry](https://github.com/hacs/default/blob/master/integration)
+- New installs start in Marketplace, where the manifest classifies Energy Manager for Enphase under Solar & Batteries and EV Charging. Home Assistant migrates existing HACS installations and update entity IDs. The Marketplace catalog includes `barneyonline/ha-enphase-energy` via `hacs/default`, and publishing still uses `hacs.json`. [Marketplace user documentation](https://www.home-assistant.io/integrations/marketplace/) · [Integration categories](https://contributors.home-assistant.io/core/integrations/categories/#energy) · [Catalog entry](https://github.com/hacs/default/blob/master/integration)
 - Home Assistant computes names from the entity, device, and optional parent and area context. The main charging switch takes its name from its charger. Grouped battery sensors use the discovered unit name or serial, and grouped inverter sensors include the serial. Child devices describe logical parts of a single product. Enphase's grouped devices represent separately serialized equipment, and the recorded charger API shows connector 1. [Naming changes](https://www.home-assistant.io/blog/2026/11/03/naming-things-in-home-assistant/) · [Child devices](https://contributors.home-assistant.io/core/integrations/device-registry/#child-devices) · [Enphase charger API](api/api_spec.md)
 
 ## Diagnostics and energy troubleshooting

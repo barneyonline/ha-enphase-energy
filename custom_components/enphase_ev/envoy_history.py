@@ -750,7 +750,7 @@ def execute_takeover(
             return EnvoyHistoryExecutionError(
                 completed=completed,
                 failed=mapping,
-                reason="Enphase Energy target entity is no longer available.",
+                reason="Energy Manager for Enphase target entity is no longer available.",
             )
         try:
             update_kwargs: dict[str, object] = {
@@ -783,7 +783,7 @@ def format_mapping_preview(mappings: list[EnvoyHistoryMapping]) -> str:
             f"`{mapping.archived_entity_id}`"
         )
         lines.append(
-            f"- Reassign Enphase Energy: `{mapping.new_entity_id}` -> "
+            f"- Reassign Energy Manager for Enphase: `{mapping.new_entity_id}` -> "
             f"`{mapping.old_entity_id}`"
         )
     return "\n".join(lines)
@@ -801,12 +801,12 @@ def format_warning_preview(warnings: list[EnvoyHistoryWarning]) -> str:
     lines = [
         "",
         "",
-        "Warning: selected Enphase Energy totals are currently lower than the "
+        "Warning: selected Energy Manager for Enphase totals are currently lower than the "
         "existing source totals. Migration can still continue.",
     ]
     for warning in warnings:
         lines.append(
-            f"- `{warning.label}`: Enphase Energy `{warning.new_entity_id}` = "
+            f"- `{warning.label}`: Energy Manager for Enphase `{warning.new_entity_id}` = "
             f"{warning.new_value_kwh:.2f} kWh; existing `{warning.old_entity_id}` = "
             f"{warning.old_value_kwh:.2f} kWh"
         )
@@ -823,6 +823,6 @@ def format_selection_preview(
         if not old_entity_id or target is None:
             continue
         lines.append(
-            f"- Reassign Enphase Energy: `{target.entity_id}` -> `{old_entity_id}`"
+            f"- Reassign Energy Manager for Enphase: `{target.entity_id}` -> `{old_entity_id}`"
         )
     return "\n".join(lines)

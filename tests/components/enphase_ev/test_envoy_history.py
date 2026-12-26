@@ -1212,9 +1212,9 @@ def test_format_warning_preview_lists_lower_value_mappings() -> None:
             )
         ]
     ) == (
-        "\n\nWarning: selected Enphase Energy totals are currently lower than the "
+        "\n\nWarning: selected Energy Manager for Enphase totals are currently lower than the "
         "existing source totals. Migration can still continue.\n"
-        "- `Site Solar Production`: Enphase Energy `sensor.site_solar_production` "
+        "- `Site Solar Production`: Energy Manager for Enphase `sensor.site_solar_production` "
         "= 4.00 kWh; existing `sensor.envoy_lifetime_production` = 5.00 kWh"
     )
 
@@ -1520,7 +1520,10 @@ def test_execute_takeover_reports_missing_old_or_target(hass, monkeypatch) -> No
         ],
     )
     assert error is not None
-    assert error.reason == "Enphase Energy target entity is no longer available."
+    assert (
+        error.reason
+        == "Energy Manager for Enphase target entity is no longer available."
+    )
 
 
 def test_execute_takeover_archives_external_source_and_reassigns_target(
@@ -1730,20 +1733,20 @@ def test_format_helpers_render_markdown_lists() -> None:
     assert format_mapping_preview([mapping]) == (
         "- Archive source entity: `sensor.envoy_lifetime_production` -> "
         "`sensor.envoy_lifetime_production_envoy_legacy`\n"
-        "- Reassign Enphase Energy: `sensor.site_solar_production` -> "
+        "- Reassign Energy Manager for Enphase: `sensor.site_solar_production` -> "
         "`sensor.envoy_lifetime_production`"
     )
     assert (
         format_selection_preview(
             {"solar_production": "sensor.envoy_lifetime_production"}, targets
         )
-        == "- Reassign Enphase Energy: `sensor.site_solar_production` -> "
+        == "- Reassign Energy Manager for Enphase: `sensor.site_solar_production` -> "
         "`sensor.envoy_lifetime_production`"
     )
     assert format_completed_preview([mapping]) == (
         "- Archive source entity: `sensor.envoy_lifetime_production` -> "
         "`sensor.envoy_lifetime_production_envoy_legacy`\n"
-        "- Reassign Enphase Energy: `sensor.site_solar_production` -> "
+        "- Reassign Energy Manager for Enphase: `sensor.site_solar_production` -> "
         "`sensor.envoy_lifetime_production`"
     )
     assert format_completed_preview([]) == "No mappings were completed."
