@@ -195,7 +195,10 @@ def test_render_wiki_page_with_no_incidents(service_status_module) -> None:
         raw_base_url="https://raw.githubusercontent.com/barneyonline/ha-enphase-energy/service-status",
     )
 
-    assert "# Service Status History" in content
+    assert content.startswith(
+        '<img src="images/banners/energy-manager/service-status-history.png" '
+        'alt="Service status history" width="100%">\n\n'
+    )
     assert "No incidents observed" in content
     assert "```mermaid" in content
     assert "history.json" in content
