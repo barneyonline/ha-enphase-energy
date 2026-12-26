@@ -403,21 +403,25 @@ async def test_native_current_does_not_restart_on_missing_config(
 
 
 @pytest.mark.parametrize(
-    ("gen1", "mode", "default", "session", "explicit", "expected"),
+    ("gen1", "mode", "default", "session", "explicit", "known_start", "expected"),
     [
-        (False, "MANUAL_CHARGING", 12, None, None, 12),
-        (False, "MANUAL_CHARGING", 12, 8, None, 8),
-        (False, "MANUAL_CHARGING", 12, None, 8, 8),
-        (False, "MANUAL_CHARGING", 12, 10, 8, 10),
-        (False, "MANUAL_CHARGING", None, None, None, 16),
-        (False, "SCHEDULED_CHARGING", 12, None, None, 6),
-        (False, "GREEN_CHARGING", 12, None, None, 6),
-        (True, "MANUAL_CHARGING", 12, None, None, 6),
-        (None, "MANUAL_CHARGING", 12, None, None, 6),
+        # A reload or external start leaves the session limit unknown.
+        (False, "MANUAL_CHARGING", 6, None, None, False, 16),
+        (False, "MANUAL_CHARGING", 6, 10, None, False, 10),
+        (False, "MANUAL_CHARGING", 6, None, None, True, 6),
+        (False, "MANUAL_CHARGING", 12, None, None, True, 12),
+        (False, "MANUAL_CHARGING", 12, 8, None, True, 8),
+        (False, "MANUAL_CHARGING", 12, None, 8, True, 8),
+        (False, "MANUAL_CHARGING", 12, 10, 8, True, 10),
+        (False, "MANUAL_CHARGING", None, None, None, True, 16),
+        (False, "SCHEDULED_CHARGING", 12, None, None, True, 6),
+        (False, "GREEN_CHARGING", 12, None, None, True, 6),
+        (True, "MANUAL_CHARGING", 12, None, None, True, 6),
+        (None, "MANUAL_CHARGING", 12, None, None, True, 6),
     ],
 )
 def test_native_current_power_estimation(
-    coordinator_factory, gen1, mode, default, session, explicit, expected
+    coordinator_factory, gen1, mode, default, session, explicit, known_start, expected
 ):
     """Fresh config and session evidence outrank a stale synthetic current."""
     from datetime import UTC, datetime, timedelta
@@ -437,11 +441,12 @@ def test_native_current_power_estimation(
         lifetime_kwh=40.0,
     )
     runtime = coord.evse_runtime
-    if explicit is not None:
+    if known_start:
         runtime._record_session_start_intent(RANDOM_SERIAL, 1, explicit)  # noqa: SLF001
 
     # Simulate the readback arriving in the new refresh before coord.data changes.
     old = coord.data[RANDOM_SERIAL].copy()
+    old["session_charge_level"] = session
     started = datetime(2026, 12, 24, 8, 0, tzinfo=UTC)
     runtime.apply_power_observation(
         RANDOM_SERIAL,
@@ -557,6 +562,7 @@ def test_native_power_window_keeps_previous_limit_until_meter_advances(
         lifetime_kwh=40.0,
     )
     runtime = coord.evse_runtime
+    runtime._record_session_start_intent(RANDOM_SERIAL, 1, None)  # noqa: SLF001
     sensor = EnphasePowerSensor(coord, RANDOM_SERIAL)
     sensor.async_write_ha_state = MagicMock()
     start = datetime(2026, 12, 24, 8, 0, tzinfo=UTC)

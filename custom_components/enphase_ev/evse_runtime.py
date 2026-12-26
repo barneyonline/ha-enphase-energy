@@ -1635,8 +1635,12 @@ class EvseRuntime:
             and self.resolve_charge_mode_pref(serial, row=row) == "MANUAL_CHARGING"
         ):
             inputs["native_manual_current"] = True
-            inputs["charging_level"] = self.native_session_fallback_level(
-                serial, row=row
+            # An external start or reload can hide a limit above the default.
+            # Leave the session reading and hardware limits to the estimator.
+            inputs["charging_level"] = (
+                self.native_session_fallback_level(serial, row=row)
+                if serial in self._session_starts
+                else None
             )
         return inputs
 

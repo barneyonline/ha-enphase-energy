@@ -6,6 +6,7 @@ All notable changes to this project will be documented in this file.
 
 ### 🐛 Bug fixes
 
+- Avoid underestimating charging power after a reload or external start when the session current is missing and the saved default is lower than the actual current.
 - Preserve the requested connector when resuming native Manual charging. Skip recovery after an interrupted Start leaves the current uncertain. Reject Charging Current changes if the mode or support changes before dispatch so users can retry.
 - Use the native Default Charge Level for Manual charging on chargers with confirmed non-Gen1 current control. Charging Current changes no longer stop and restart these chargers; implicit starts use the charger setting rather than a cached current. Preserve explicit current overrides across automatic recovery, including when plug telemetry is missing, and use confirmed native current settings for power estimation without clipping energy intervals at a newly reduced current. Skip native automatic recovery when the original charging intent is unknown, and prevent legacy current restarts when the native charge mode is unknown. Legacy chargers retain their existing behavior.
 

@@ -391,8 +391,9 @@ telemetry or a synthetic disconnected flag from normalization cannot clear it.
 An invalid explicit limit is not silently dropped or increased on resume.
 The Current Amps sensor prefers the active session current, then the explicit
 session limit, then the confirmed default. Native Manual power estimation uses
-the same current precedence against the new refresh row rather than the old
-published snapshot. A cumulative energy window retains its highest observed
+the new refresh row and applies the default ceiling only for a known implicit
+start. After a reload or external start, a missing session current leaves the
+hardware limit as the ceiling. A cumulative energy window retains its highest observed
 native current ceiling until the meter baseline advances, so decreasing the
 current does not truncate energy measured before the change. Missing
 configuration falls back to hardware throughput
