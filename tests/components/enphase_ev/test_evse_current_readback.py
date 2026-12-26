@@ -438,7 +438,7 @@ def test_native_current_power_estimation(
     )
     runtime = coord.evse_runtime
     if explicit is not None:
-        runtime._session_start_amps[RANDOM_SERIAL] = explicit  # noqa: SLF001
+        runtime._record_session_start_intent(RANDOM_SERIAL, 1, explicit)  # noqa: SLF001
 
     # Simulate the readback arriving in the new refresh before coord.data changes.
     old = coord.data[RANDOM_SERIAL].copy()
@@ -528,7 +528,9 @@ async def test_native_legacy_slider_refresh_discovers_manual_or_unknown(
     coord.async_request_refresh = AsyncMock(side_effect=refresh)
     coord.schedule_amp_restart = MagicMock()
     coord.async_stop_charging = AsyncMock()
-    await ChargingAmpsNumber(coord, RANDOM_SERIAL).async_set_native_value(12)
+    with pytest.raises(ServiceValidationError) as exc:
+        await ChargingAmpsNumber(coord, RANDOM_SERIAL).async_set_native_value(12)
+    assert exc.value.translation_key == "charger_status_unavailable"
     coord.schedule_amp_restart.assert_not_called()
     await coord.evse_runtime.async_restart_after_amp_change(RANDOM_SERIAL, 0)
     coord.async_stop_charging.assert_not_awaited()
@@ -591,3 +593,71 @@ def test_native_power_window_keeps_previous_limit_until_meter_advances(
     assert publish(5, 6, 40.25) == (3000 if not gen1 else 1380)
     # The next complete interval is capped by the new current.
     assert publish(10, 6, 40.5) == 1380
+
+
+@pytest.mark.parametrize("previous", [None, 10, 14])
+async def test_current_discovery_rejects_temporary_setting(
+    coordinator_factory, previous
+):
+    """Discovery during refresh must not report success or overwrite a newer setting."""
+    coord = _native_current_coordinator(coordinator_factory, gen1=None, charging=True)
+    serial = RANDOM_SERIAL
+    if previous is not None:
+        coord.last_set_amps[serial] = previous
+
+    async def discover():
+        coord._parse_evse_feature_flags_payload(
+            {"data": {serial: {"evse_charge_level_gen1": False}}}
+        )
+        if previous == 14:
+            coord.last_set_amps[serial] = 16
+
+    coord.async_request_refresh = discover
+    coord.schedule_amp_restart = MagicMock()
+    coord.client.set_default_charge_level = AsyncMock(return_value={})
+    number = ChargingAmpsNumber(coord, serial)
+    with pytest.raises(ServiceValidationError) as exc:
+        await number.async_set_native_value(12)
+    assert exc.value.translation_key == "charger_status_unavailable"
+    assert coord.last_set_amps.get(serial) == (16 if previous == 14 else previous)
+    coord.schedule_amp_restart.assert_not_called()
+    coord.client.set_default_charge_level.assert_not_awaited()
+    await number.async_set_native_value(12)
+    coord.client.set_default_charge_level.assert_awaited_once_with(serial, 12)
+    coord.control_updates.cleanup()
+
+
+@pytest.mark.parametrize("change", ["mode", "config", "generation"])
+async def test_native_current_rechecks_before_dispatch(coordinator_factory, change):
+    """Revalidate only the Manual slider when a queued write reaches the transport."""
+    from custom_components.enphase_ev.api_client.common import (
+        check_evse_write_authority,
+    )
+
+    coord = _native_current_coordinator(coordinator_factory)
+    serial = RANDOM_SERIAL
+    sent = MagicMock()
+
+    async def dispatch(sn, amps):
+        if change == "mode":
+            coord.data[sn]["charge_mode_pref"] = "GREEN_CHARGING"
+        elif change == "config":
+            coord.data[sn].pop("default_charge_level_supported_source")
+        else:
+            coord._parse_evse_feature_flags_payload(
+                {"data": {sn: {"evse_charge_level_gen1": True}}}
+            )
+        check_evse_write_authority()
+        sent(sn, amps)
+        return {}
+
+    coord.client.set_default_charge_level = AsyncMock(side_effect=dispatch)
+    coord.async_request_refresh = AsyncMock()
+    with pytest.raises(ServiceValidationError):
+        await ChargingAmpsNumber(coord, serial).async_set_native_value(12)
+    coord.client.set_default_charge_level.assert_awaited_once_with(serial, 12)
+    sent.assert_not_called()
+    if change == "mode":
+        await DefaultChargeLevelNumber(coord, serial).async_set_native_value(10)
+        sent.assert_called_once_with(serial, 10)
+    coord.control_updates.cleanup()

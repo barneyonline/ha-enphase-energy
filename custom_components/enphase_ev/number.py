@@ -531,25 +531,32 @@ class ChargingAmpsNumber(EnphaseBaseEntity, NumberEntity):  # type: ignore[misc]
                 translation_domain=DOMAIN, translation_key="charger_status_unavailable"
             )
         if runtime.native_manual_charge_control(self._sn):
-            if not runtime.native_default_charge_control_ready(self._sn):
-                raise ServiceValidationError(
-                    translation_domain=DOMAIN,
-                    translation_key="default_charge_level_unavailable",
-                )
-            await runtime.async_set_default_charge_level(self._sn, int(value))
+            await runtime.async_set_default_charge_level(
+                self._sn, int(value), native_slider=True
+            )
             return
         require_evse_amp_capability(self._coord, self._sn)
         amps = int(value)
         intent = self._coord.charging_command_token(self._sn)
         # Store desired setpoint locally; do not start charging here.
         # Start actions (switch/button/service) will use this setpoint.
+        previous = self._coord.last_set_amps.get(self._sn)
         self._coord.set_last_set_amps(self._sn, amps)
         await self._coord.async_request_refresh()
-        if (
-            bool(self.data.get("charging"))
-            and evse_amp_control_applicable(self._coord, self._sn)
-            and not runtime.native_manual_charge_control(self._sn)
-            and not runtime.native_current_mode_unknown(self._sn)
+        if runtime.native_manual_charge_control(
+            self._sn
+        ) or runtime.native_current_mode_unknown(self._sn):
+            # A temporary setpoint must not silently become a persistent write.
+            if self._coord.last_set_amps.get(self._sn) == amps:
+                if previous is None:
+                    self._coord.last_set_amps.pop(self._sn, None)
+                else:
+                    self._coord.last_set_amps[self._sn] = previous
+            raise ServiceValidationError(
+                translation_domain=DOMAIN, translation_key="charger_status_unavailable"
+            )
+        if bool(self.data.get("charging")) and evse_amp_control_applicable(
+            self._coord, self._sn
         ):
             # Restart the active session so the updated amps take effect
             self._coord.schedule_amp_restart(self._sn, expected_token=intent)

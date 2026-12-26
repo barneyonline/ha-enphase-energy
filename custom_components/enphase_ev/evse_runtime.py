@@ -228,6 +228,16 @@ class _ManagedPreferenceEvidence:
     sampled_at: datetime | None
 
 
+@dataclass(slots=True)
+class _SessionStart:
+    """Accepted start and connection evidence for the same charging session."""
+
+    connector: int
+    amps: int | None
+    seen_plugged: bool
+    sampled_at: datetime | None
+
+
 @dataclass(frozen=True, slots=True)
 class _AutoResumeEvidence:
     sampled_at: datetime | None
@@ -381,11 +391,7 @@ class EvseRuntime:
         self._charge_mode_status_readbacks: dict[str, tuple[str, datetime]] = {}
         self._phase_readbacks: dict[str, tuple[bool | None, float]] = {}
         self._native_default_charge_serials: set[str] = set()
-        # A present None records an accepted connector-only Manual start.
-        # An absent entry means session intent is unknown (including after reload).
-        self._session_start_amps: dict[str, int | None] = {}
-        self._session_seen_plugged: set[str] = set()
-        self._session_plug_sampled_at: dict[str, datetime] = {}
+        self._session_starts: dict[str, _SessionStart] = {}
         self._auto_resume_evidence: dict[str, _AutoResumeEvidence] = {}
         self._auto_resume_retry_at: dict[str, float] = {}
         self._auto_resume_status_revision = object()
@@ -961,11 +967,9 @@ class EvseRuntime:
             coord._serial_order = [sn for sn in keep_serials]
         self.state.prune(keep_serials)
         self._native_default_charge_serials.intersection_update(keep_serials)
-        self._session_seen_plugged.intersection_update(keep_serials)
         for readbacks in (
             self._auto_resume_evidence,
-            self._session_start_amps,
-            self._session_plug_sampled_at,
+            self._session_starts,
             self._auto_resume_retry_at,
             self._charge_mode_scheduler_received_at,
             self._phase_readbacks,
@@ -1110,17 +1114,17 @@ class EvseRuntime:
             connector = first_mapping_or_empty(charger.get("connectors"))
             # Match the existing suspension-evidence freshness policy.
             # Missing plug telemetry must not erase the last confirmed connection.
-            plug_sampled_at = self._session_plug_sampled_at.get(serial)
+            session = self._session_starts.get(serial)
             if (
                 authoritative
-                and serial in self._session_start_amps
+                and session is not None
                 and (
-                    plug_sampled_at is None
-                    or (sampled_at is not None and sampled_at > plug_sampled_at)
+                    session.sampled_at is None
+                    or (sampled_at is not None and sampled_at > session.sampled_at)
                 )
             ):
                 if sampled_at is not None:
-                    self._session_plug_sampled_at[serial] = sampled_at
+                    session.sampled_at = sampled_at
                 plugged = coerce_binary_bool(
                     charger.get(
                         "status_plugged",
@@ -1128,9 +1132,9 @@ class EvseRuntime:
                     )
                 )
                 if plugged is True:
-                    self._session_seen_plugged.add(serial)
-                elif plugged is False and serial in self._session_seen_plugged:
-                    self._clear_session_start_intent(serial)
+                    session.seen_plugged = True
+                elif plugged is False and session.seen_plugged:
+                    self._session_starts.pop(serial, None)
             managed_suspension = (
                 connector.get("connectorStatusReason") == "INSUFFICIENT_SOLAR"
                 or self.normalize_effective_charge_mode(charger.get("mode"))
@@ -1377,12 +1381,15 @@ class EvseRuntime:
         coord = self.coordinator
         prefs = self.charge_mode_start_preferences(sn_str)
         requested_amps = None
+        connector = 1
         if self.native_default_charge_control(sn_str):
             # A reload or an externally initiated session may have an explicit
             # limit that is not represented by the persistent default.
-            if sn_str not in self._session_start_amps:
+            session = self._session_starts.get(sn_str)
+            if session is None:
                 return
-            requested_amps = self._session_start_amps[sn_str]
+            requested_amps = session.amps
+            connector = session.connector
         amps = (
             requested_amps
             if requested_amps is not None
@@ -1393,6 +1400,7 @@ class EvseRuntime:
                 sn_str,
                 amps,
                 prefs,
+                connector_id=connector,
                 requested_amps=requested_amps,
                 expected_token=token,
                 expected_status_revision=status_revision,
@@ -1574,22 +1582,18 @@ class EvseRuntime:
             and self.resolve_charge_mode_pref(serial) is None
         )
 
-    def _clear_session_start_intent(self, serial: str) -> None:
-        self._session_start_amps.pop(serial, None)
-        self._session_seen_plugged.discard(serial)
-        self._session_plug_sampled_at.pop(serial, None)
-
-    def _record_session_start_intent(self, serial: str, amps: int | None) -> None:
-        self._clear_session_start_intent(serial)
-        self._session_start_amps[serial] = amps
+    def _record_session_start_intent(
+        self, serial: str, connector: int, amps: int | None
+    ) -> None:
         evidence = self._auto_resume_evidence.get(serial)
-        if evidence is not None and evidence.sampled_at is not None:
-            self._session_plug_sampled_at[serial] = evidence.sampled_at
         row = mapping_or_empty(mapping_or_empty(self.coordinator.data).get(serial))
-        if coerce_binary_bool(row.get("mqtt_plugged", row.get("plugged"))) is True:
-            self._session_seen_plugged.add(serial)
-        else:
-            self._session_seen_plugged.discard(serial)
+        self._session_starts[serial] = _SessionStart(
+            connector=connector,
+            amps=amps,
+            seen_plugged=coerce_binary_bool(row.get("mqtt_plugged", row.get("plugged")))
+            is True,
+            sampled_at=evidence.sampled_at if evidence is not None else None,
+        )
 
     def native_default_charge_level(
         self, serial: str, *, row: Mapping[str, object] | None = None
@@ -1616,9 +1620,9 @@ class EvseRuntime:
         self, serial: str, *, row: Mapping[str, object] | None = None
     ) -> int | None:
         """Use explicit session intent before the confirmed persistent default."""
-        requested = self._session_start_amps.get(serial)
-        if requested is not None:
-            return requested
+        session = self._session_starts.get(serial)
+        if session is not None and session.amps is not None:
+            return session.amps
         return self.native_default_charge_level(serial, row=row)
 
     def power_current_inputs(
@@ -1644,6 +1648,17 @@ class EvseRuntime:
             and row.get("default_charge_level_supported_source") == "charger_config"
             and self.default_charge_level_control_ready(serial)
         )
+
+    def _require_native_current(self, serial: str) -> None:
+        if not self.native_manual_charge_control(serial):
+            raise ServiceValidationError(
+                translation_domain=DOMAIN, translation_key="charger_status_unavailable"
+            )
+        if not self.native_default_charge_control_ready(serial):
+            raise ServiceValidationError(
+                translation_domain=DOMAIN,
+                translation_key="default_charge_level_unavailable",
+            )
 
     def require_start_level(self, serial: str, requested: int | float | str) -> None:
         """Reject an unsupported explicit current before superseding a command."""
@@ -1882,6 +1897,9 @@ class EvseRuntime:
         if expected_token is not None and not self._charging_command_is_current(
             sn_str, expected_token
         ):
+            # A dispatched Start may have taken effect before the newer
+            # command acquired the lock. Never resume the previous limit.
+            self._session_starts.pop(sn_str, None)
             return {"status": "superseded"}
         result = _charging_result(
             result, level=amps if level_dispatched else None, connector=connector
@@ -1903,11 +1921,11 @@ class EvseRuntime:
             if expected_status_revision is None:
                 # Only a new accepted Start can replace the session intent.
                 if level_dispatched:
-                    self._record_session_start_intent(sn_str, amps)
+                    self._record_session_start_intent(sn_str, connector, amps)
                 elif self.native_manual_charge_control(sn_str):
-                    self._record_session_start_intent(sn_str, None)
+                    self._record_session_start_intent(sn_str, connector, None)
                 else:
-                    self._clear_session_start_intent(sn_str)
+                    self._session_starts.pop(sn_str, None)
         return result
 
     @tracked_control(
@@ -1954,7 +1972,7 @@ class EvseRuntime:
             if not self._charging_command_is_current(sn_str, token):
                 return self._charging_result_after_command_change(raw_result)
             result = _charging_result(raw_result)
-            self._clear_session_start_intent(sn_str)
+            self._session_starts.pop(sn_str, None)
             runtime = getattr(coord, "control_updates", None)
             if runtime:
                 runtime.invalidate_observations("charging", sn_str)
@@ -1977,9 +1995,7 @@ class EvseRuntime:
         """Invalidate delayed commands before lifecycle task cancellation."""
         self._amp_restart_intents.clear()
         self._charging_command_tokens.clear()
-        self._session_start_amps.clear()
-        self._session_seen_plugged.clear()
-        self._session_plug_sampled_at.clear()
+        self._session_starts.clear()
 
     def charging_command_token(self, sn: str) -> object:
         """Identify the latest explicit command for one charger."""
@@ -3315,16 +3331,30 @@ class EvseRuntime:
         "default_charge_level",
         arguments=("amps",),
         serial_argument="sn",
-        require_dispatch_capability=_require_default_charge_level_control,
     )
-    async def async_set_default_charge_level(self, sn: str, amps: int) -> None:
+    async def async_set_default_charge_level(
+        self, sn: str, amps: int, *, native_slider: bool = False
+    ) -> None:
         sn_str = str(sn)
-        self._require_default_charge_level_control(sn_str)
+        check = partial(
+            (
+                self._require_native_current
+                if native_slider
+                else self._require_default_charge_level_control
+            ),
+            sn_str,
+        )
+        check()
         try:
-            response = await self.coordinator.client.set_default_charge_level(
+            with cached_evse_dispatch_scope(
+                self.coordinator,
                 sn_str,
-                int(amps),
-            )
+                check,
+                always_check=native_slider,
+            ):
+                response = await self.coordinator.client.set_default_charge_level(
+                    sn_str, int(amps)
+                )
         except ChargerConfigUnavailable as err:
             raise ServiceValidationError(
                 "Default charge level settings are unavailable while the Enphase "

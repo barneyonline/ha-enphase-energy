@@ -4435,3 +4435,84 @@ async def test_native_implicit_start_rechecks_unknown_mode_before_dispatch(
     assert error.value.translation_key == "charger_status_unavailable"
     coord.client.start_charging.assert_awaited_once()
     assert not requests
+
+
+@pytest.mark.usefixtures("loopback_sockets")
+@pytest.mark.parametrize("amps", [None, 6])
+async def test_native_resume_same_connector(coordinator_factory, monkeypatch, amps):
+    """Implicit and explicitly limited sessions retain their original outlet."""
+    coord, serial = _native_resume_coordinator(coordinator_factory)
+    requests = []
+
+    async def accept(request):
+        requests.append(await request.json())
+        return web.json_response({"status": "ok"})
+
+    async with _serve_guarded_charger_requests(coord, monkeypatch, accept):
+        await coord.async_start_charging(serial, connector_id=2, requested_amps=amps)
+        await coord.evse_runtime.async_auto_resume(serial)
+    payload = {"connectorId": 2}
+    if amps is not None:
+        payload["chargingLevel"] = amps
+    assert requests == [payload, payload]
+
+
+def _native_resume_coordinator(coordinator_factory):
+    coord = coordinator_factory()
+    serial = coord.iter_serials()[0]
+    coord.data[serial].update(
+        plugged=True,
+        charging_amps_supported=True,
+        default_charge_level_supported=True,
+        default_charge_level_supported_source="charger_config",
+        default_charge_level=16,
+        min_amp=6,
+        max_amp=16,
+        charge_mode_pref="MANUAL_CHARGING",
+    )
+    coord._parse_evse_feature_flags_payload(
+        {"data": {serial: {"evse_charge_level_gen1": False}}}
+    )
+    coord.client.charge_mode = AsyncMock(return_value="MANUAL_CHARGING")
+    coord.evse_runtime.set_charge_mode_cache(serial, "MANUAL_CHARGING")
+    coord.async_start_streaming = AsyncMock()
+    coord.async_request_refresh = AsyncMock()
+    return coord, serial
+
+
+@pytest.mark.usefixtures("loopback_sockets")
+async def test_superseded_native_start_then_failed_stop(
+    coordinator_factory, monkeypatch
+):
+    """Never replay the old higher limit after a racing Stop fails."""
+    coord, serial = _native_resume_coordinator(coordinator_factory)
+    coord.client.stop_charging = AsyncMock(
+        side_effect=aiohttp.ClientResponseError(None, (), status=403)
+    )
+    requests = []
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    async def accept(request):
+        requests.append(await request.json())
+        if len(requests) == 2:
+            entered.set()
+            await release.wait()
+        return web.json_response({"status": "ok"})
+
+    async with _serve_guarded_charger_requests(coord, monkeypatch, accept):
+        await coord.async_start_charging(serial, requested_amps=16)
+        start = asyncio.create_task(
+            coord.async_start_charging(serial, requested_amps=6)
+        )
+        await asyncio.wait_for(entered.wait(), 5)
+        token = coord.charging_command_token(serial)
+        stop = asyncio.create_task(coord.async_stop_charging(serial))
+        await asyncio.sleep(0)
+        release.set()
+        assert token is not coord.charging_command_token(serial)
+        await start
+        with pytest.raises(HomeAssistantError):
+            await stop
+        await coord.evse_runtime.async_auto_resume(serial)
+    assert [request["chargingLevel"] for request in requests] == [16, 6]

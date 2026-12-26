@@ -378,8 +378,10 @@ persistent current setting. Charging Current retains its entity ID, but mirrors
 Default Charge Level and writes the same configuration without restarting the
 charging session. An implicit start omits `chargingLevel`; an explicit start
 service argument still requests the supplied current. The runtime keeps an
-accepted explicit limit separate from the transport cache and reuses it when
-automatically resuming the same intent. A successful Stop, observed disconnect,
+accepted connector and explicit limit together, separate from the transport
+cache, and reuses both when automatically resuming the same intent. A
+superseded Start invalidates recovery before the next command acquires the
+lock, even if that command subsequently fails. A successful Stop, observed disconnect,
 charger removal or runtime unload clears it. A new accepted connector-only
 Manual start records the absence of an override explicitly. Native automatic
 recovery is skipped when the original start intent is unknown, including after
@@ -402,6 +404,10 @@ in this runtime and configuration becomes unavailable, the Manual control must
 not silently fall back to a restart. An unknown charge mode also blocks
 implicit starts and legacy current writes or queued restarts on known native
 chargers. An explicitly true Gen1 flag invalidates cached native detection.
+The slider rechecks Manual mode and support at dispatch. If a refresh
+changes a temporary adjustment into a native or unknown-mode operation,
+the adjustment fails and the user can retry. Direct Default Charge Level
+writes remain independent of the slider's Manual mode requirement.
 Automations that relied on a temporary
 start-current override should use the explicit start service argument instead.
 
