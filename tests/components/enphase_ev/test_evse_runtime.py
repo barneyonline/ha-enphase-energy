@@ -4652,3 +4652,116 @@ async def test_amp_restart_rechecks_native_before_stop(
         await coord.async_stop_charging(serial)
         assert requests == ["stop_charging"]
         assert coord.get_desired_charging(serial) is False
+
+
+@pytest.mark.usefixtures("loopback_sockets")
+@pytest.mark.parametrize("phase", ["refresh", "delay", "dispatch", "retry"])
+@pytest.mark.parametrize("change", ["manual", "unknown", "higher_minimum", "managed"])
+async def test_restart_preserves_adjustment_after_stop(
+    coordinator_factory, monkeypatch, phase, change
+):
+    """Never replace the requested 6 A with a newly discovered 16 A default."""
+    coord = coordinator_factory()
+    serial = coord.iter_serials()[0]
+    coord.data[serial].update(
+        plugged=True,
+        charging=True,
+        charging_amps_supported=True,
+        default_charge_level_supported=True,
+        default_charge_level_supported_source="charger_config",
+        default_charge_level=16,
+        min_amp=6,
+        max_amp=16,
+        charge_mode_pref="MANUAL_CHARGING",
+    )
+    coord.set_last_set_amps(serial, 6)
+    coord.async_start_streaming = AsyncMock()
+    requests = []
+    discovered = False
+
+    def discover():
+        nonlocal discovered
+        coord._parse_evse_feature_flags_payload(
+            {"data": {serial: {"evse_charge_level_gen1": False}}}
+        )
+        if change == "unknown":
+            coord.data[serial].pop("charge_mode_pref")
+        elif change == "higher_minimum":
+            coord.data[serial]["min_amp"] = 10
+        elif change == "managed":
+            coord.data[serial]["charge_mode_pref"] = "GREEN_CHARGING"
+        discovered = True
+
+    async def refresh():
+        if len(requests) == 1:
+            # A refresh can overwrite the transport cache after Stop.
+            coord.last_set_amps[serial] = 16
+            if phase == "refresh":
+                discover()
+
+    async def delay(seconds):
+        assert seconds == 30
+        if phase == "delay":
+            discover()
+
+    send = coord.client._json
+
+    async def before_dispatch(*args, **kwargs):
+        if phase == "dispatch" and len(requests) == 1 and not discovered:
+            discover()
+        return await send(*args, **kwargs)
+
+    async def respond(request):
+        action = request.path.rsplit("/", 1)[-1]
+        requests.append(
+            (action, await request.json() if request.can_read_body else None)
+        )
+        if phase == "retry" and action == "start_charging" and not discovered:
+            discover()
+            return web.json_response({}, status=405)
+        return web.json_response({"status": "ok"})
+
+    coord.async_request_refresh = refresh
+    monkeypatch.setattr(
+        "custom_components.enphase_ev.evse_runtime.asyncio",
+        SimpleNamespace(**(vars(asyncio) | {"sleep": delay})),
+    )
+    monkeypatch.setattr(coord.client, "_json", before_dispatch)
+    async with _serve_guarded_charger_requests(coord, monkeypatch, respond):
+        coord.schedule_amp_restart(serial, delay=30)
+        await coord._amp_restart_tasks[serial]
+    assert discovered
+    start = ("start_charging", {"connectorId": 1, "chargingLevel": 6})
+    expected = [("stop_charging", None)]
+    if phase == "retry":
+        expected.append(start)
+    if change == "manual":
+        expected.append(start)
+    assert requests == expected
+    assert coord.get_desired_charging(serial) is (change == "manual")
+    assert coord.data[serial]["default_charge_level"] == 16
+
+
+@pytest.mark.usefixtures("loopback_sockets")
+async def test_amp_restart_without_target_skips_new_native_default(
+    coordinator_factory, monkeypatch
+):
+    """A restart without a captured current cannot use the native default."""
+    coord, serial = _native_resume_coordinator(coordinator_factory)
+    coord.data[serial].pop("default_charge_level_supported_source")
+    coord.last_set_amps.pop(serial, None)
+    requests = []
+
+    async def refresh():
+        coord.data[serial]["default_charge_level_supported_source"] = "charger_config"
+
+    async def respond(request):
+        requests.append(request.path.rsplit("/", 1)[-1])
+        return web.json_response({"status": "ok"})
+
+    coord.async_request_refresh = refresh
+    async with _serve_guarded_charger_requests(coord, monkeypatch, respond):
+        coord.schedule_amp_restart(serial, delay=0)
+        await coord._amp_restart_tasks[serial]
+    assert requests == ["stop_charging"]
+    assert coord.get_desired_charging(serial) is False

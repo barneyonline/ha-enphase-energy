@@ -417,6 +417,10 @@ chargers. An explicitly true Gen1 flag invalidates cached native detection.
 Each Stop request in a legacy current restart rechecks eligibility at dispatch,
 including retries after waiting for the charger lock. If eligibility changes,
 the entire restart is cancelled. This guard does not apply to an explicit Stop.
+Once Stop succeeds, the restart uses the current captured when the adjustment
+was queued. Each Start attempt rechecks mode and current limits, including
+after the refresh and restart delay. A newly discovered native Manual charger
+can resume at the requested current, but cannot substitute its saved default.
 The slider rechecks Manual mode and support at dispatch. If a refresh
 changes a temporary adjustment into a native or unknown-mode operation,
 the adjustment fails and the user can retry. Direct Default Charge Level

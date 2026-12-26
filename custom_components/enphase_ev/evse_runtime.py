@@ -349,6 +349,7 @@ class ChargeModeResolution:
 class _AmpRestartIntent:
     """Own a restart before Home Assistant eagerly executes its task."""
 
+    requested_amps: int | None
     owner: object | None = None
 
 
@@ -1711,6 +1712,7 @@ class EvseRuntime:
     ) -> object:
         coord = self.coordinator
         sn_str = str(sn)
+        amp_restart = self._is_amp_restart_owner(sn_str)
         superseded_command = self._begin_charging_command(sn_str)
         token = self.charging_command_token(sn_str)
         async with self._charging_command_lock(sn_str):
@@ -1727,7 +1729,7 @@ class EvseRuntime:
                 requested_amps is None
                 and connector_id in (None, 1)
                 and not superseded_command
-                and not self._is_amp_restart_owner(sn_str)
+                and not amp_restart
                 and self.get_desired_charging(sn_str) is not False
                 and evse_power_is_actively_charging(
                     data.get("connector_status"),
@@ -1753,6 +1755,7 @@ class EvseRuntime:
                 prefs,
                 connector_id=connector_id,
                 requested_amps=requested_amps,
+                amp_restart=amp_restart,
                 expected_token=token,
             )
             if not self._charging_command_is_current(sn_str, token):
@@ -1786,6 +1789,7 @@ class EvseRuntime:
         *,
         connector_id: int | None = 1,
         requested_amps: int | float | str | None = None,
+        amp_restart: bool = False,
         expected_token: object | None = None,
         expected_status_revision: object | None = None,
     ) -> object:
@@ -1835,6 +1839,18 @@ class EvseRuntime:
             ):
                 raise _AutoResumeBlocked
             require_evse_control_status(coord, sn_str)
+            # Discovery can finish after Stop, even between HTTP variants.
+            # Never restart a native session with an unknown mode or limit.
+            if amp_restart and (
+                self.native_current_mode_unknown(sn_str)
+                or (
+                    requested_amps is None and self.native_manual_charge_control(sn_str)
+                )
+            ):
+                raise ServiceValidationError(
+                    translation_domain=DOMAIN,
+                    translation_key="charger_status_unavailable",
+                )
             if requested_amps is not None:
                 self.require_start_level(sn_str, requested_amps)
             elif self.native_current_mode_unknown(sn_str):
@@ -2107,7 +2123,9 @@ class EvseRuntime:
             existing.cancel()
         # HA may start tasks eagerly, before async_create_task returns.
         # Publish intent before creating the task so its first await can see it.
-        self._amp_restart_intents[sn_str] = _AmpRestartIntent()
+        self._amp_restart_intents[sn_str] = _AmpRestartIntent(
+            requested_amps=coord.last_set_amps.get(sn_str)
+        )
         restart = self._instance_override("_async_restart_after_amp_change")
         if not callable(restart):
             restart = self.async_restart_after_amp_change
@@ -2174,7 +2192,13 @@ class EvseRuntime:
         if intent is not None and self._amp_restart_intents.get(sn_str) is not intent:
             return
         try:
-            await coord.async_start_charging(sn_str)
+            # Stop's follow-up refresh may have replaced the cached current.
+            if intent is not None and intent.requested_amps is not None:
+                await coord.async_start_charging(
+                    sn_str, requested_amps=intent.requested_amps
+                )
+            else:
+                await coord.async_start_charging(sn_str)
         except asyncio.CancelledError:
             raise
         except ServiceValidationError as err:
