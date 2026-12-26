@@ -31,7 +31,7 @@
   "config": {
     "step": {
       "user": {
-        "title": "Enphase Energy",
+        "title": "Energy Manager for Enphase",
         "description": "Jelentkezzen be Enlighten hitelesítő adataival.",
         "data": {
           "email": "E-mail",
@@ -578,7 +578,7 @@
   "options": {
     "step": {
       "init": {
-        "title": "Enphase Energy beállítások",
+        "title": "Energy Manager for Enphase beállítások",
         "description": "Válassza ki, mit szeretne tenni ezzel az integrációs bejegyzéssel.",
         "menu_options": {
           "settings": "Lekérdezés",
@@ -732,7 +732,7 @@
       },
       "migrate_envoy_intro": {
         "title": "Envoy előzmények migrálása",
-        "description": "Ez a segéd a kiválasztott Enphase Envoy energiaentitás-azonosítókat a megfelelő Enphase Energy érzékelőkhöz rendeli át.\n\nA Home Assistant Energy előzményei ahhoz az entitásazonosítóhoz kötődnek, amelyet a hosszú távú statisztikák használnak.\n\nA folytatás előtt készíts teljes Home Assistant biztonsági mentést.\n\nCsak olyan érzékelőket migrálj, amelyek ugyanazt a kumulatív energiaösszeget képviselik.\n\nA kiválasztott Envoy integráció ideiglenesen le lesz állítva, amíg az entitásazonosítók át vannak rendezve, majd a migráció után helyreáll.\n\nEz frissíti az entitásregisztert, és nem vonható vissza automatikusan.\n\nKiválasztott Envoy-forrás: **{source_title}**.",
+        "description": "Ez a segéd a kiválasztott Enphase Envoy energiaentitás-azonosítókat a megfelelő Energy Manager for Enphase érzékelőkhöz rendeli át.\n\nA Home Assistant Energy előzményei ahhoz az entitásazonosítóhoz kötődnek, amelyet a hosszú távú statisztikák használnak.\n\nA folytatás előtt készíts teljes Home Assistant biztonsági mentést.\n\nCsak olyan érzékelőket migrálj, amelyek ugyanazt a kumulatív energiaösszeget képviselik.\n\nA kiválasztott Envoy integráció ideiglenesen le lesz állítva, amíg az entitásazonosítók át vannak rendezve, majd a migráció után helyreáll.\n\nEz frissíti az entitásregisztert, és nem vonható vissza automatikusan.\n\nKiválasztott Envoy-forrás: **{source_title}**.",
         "data": {
           "backup_confirmed": "Van friss Home Assistant biztonsági mentésem"
         }
@@ -759,7 +759,7 @@
       },
       "migrate_envoy_confirm": {
         "title": "Envoy előzmény-migráció megerősítése",
-        "description": "A kiválasztott forrásentitások archivált örökölt entitásazonosítókra lesznek átnevezve.\n\nEzután az Enphase Energy entitások az eredeti forrásentitás-azonosítókra lesznek átnevezve.\n\nHa bármelyik párosítás hibás, most szakítsa meg. A biztonsági mentésből való visszaállítás a legbiztonságosabb visszaállítási mód.\n\n{mapping_preview}{warning_preview}",
+        "description": "A kiválasztott forrásentitások archivált örökölt entitásazonosítókra lesznek átnevezve.\n\nEzután az Energy Manager for Enphase entitások az eredeti forrásentitás-azonosítókra lesznek átnevezve.\n\nHa bármelyik párosítás hibás, most szakítsa meg. A biztonsági mentésből való visszaállítás a legbiztonságosabb visszaállítási mód.\n\n{mapping_preview}{warning_preview}",
         "data": {
           "confirm_reassign": "Megértettem, hogy a kiválasztott forrásentitás-azonosítók újra lesznek rendelve",
           "disable_archived_envoy_sensors": "Az archivált forrásérzékelők letiltása a migráció után"
@@ -996,7 +996,7 @@
     },
     "abort": {
       "migration_no_envoy_sources": "Nincsenek elérhető Enphase Envoy energiaérzékelők a migrációhoz.",
-      "migration_no_targets": "Nincsenek elérhető kompatibilis Enphase Energy érzékelők a migrációhoz.",
+      "migration_no_targets": "Nincsenek elérhető kompatibilis Energy Manager for Enphase érzékelők a migrációhoz.",
       "migration_partial_failure": "A migráció részleges befejezés után leállt.\n\nBefejezett hozzárendelések:\n{completed_mappings}\n\nHiba a(z) `{failed_entity_id}` feldolgozásakor: {failure_reason}\n\nHa az eredmény nem elfogadható, állítsa vissza a biztonsági mentést.",
       "grid_profile_unavailable": "A hálózati profil vezérlése nem érhető el.",
       "grid_profile_installer_required": "Az Enphase nem engedélyezte a hálózati profil módosítását.",
@@ -1006,8 +1006,8 @@
       "grid_profile_session_expired": "Az Enlighten-munkamenet lejárt vagy elutasításra került. Nyissa meg a Hitelesítés menüt, jelentkezzen be újra, majd próbálja újra."
     },
     "create_entry": {
-      "migration_success": "A migráció befejeződött. Az Enphase Energy most már a kiválasztott forrásentitás-azonosítókat használja. Ellenőrizze a következő frissítés után az Energy irányítópultot és a Developer Tools > Statistics oldalt.",
-      "migration_success_reload_needed": "A migráció befejeződött, de egy vagy több integrációt nem sikerült automatikusan újratölteni. Szükség esetén töltse újra kézzel az Enphase Energy és az Enphase Envoy integrációt, majd ellenőrizze az Energy irányítópultot és a Developer Tools > Statistics oldalt."
+      "migration_success": "A migráció befejeződött. Az Energy Manager for Enphase most már a kiválasztott forrásentitás-azonosítókat használja. Ellenőrizze a következő frissítés után az Energy irányítópultot és a Developer Tools > Statistics oldalt.",
+      "migration_success_reload_needed": "A migráció befejeződött, de egy vagy több integrációt nem sikerült automatikusan újratölteni. Szükség esetén töltse újra kézzel az Energy Manager for Enphase és az Enphase Envoy integrációt, majd ellenőrizze az Energy irányítópultot és a Developer Tools > Statistics oldalt."
     }
   },
   "selector": {
@@ -3036,51 +3036,51 @@
       "description": "Egyes szolgáltatások nem érhetők el a(z) {site_id} helyszínen. Az újrapróbálkozás automatikus."
     },
     "reauth_required": {
-      "title": "Enphase Energy újrahitelesítést igényel",
+      "title": "Energy Manager for Enphase újrahitelesítést igényel",
       "description": "A(z) {site_id} helyszín frissített munkamenet-fejléceket igényel. Kérjük, hitelesítsen újra."
     },
     "auth_blocked": {
-      "title": "Az Enphase Energy hitelesítése ideiglenesen blokkolva",
+      "title": "Az Energy Manager for Enphase hitelesítése ideiglenesen blokkolva",
       "description": "Úgy tűnik, az Enphase ideiglenesen blokkolja a(z) {site_id} hely hitelesítését. Az automatikus próbálkozások {blocked_until} időpontig szünetelnek. A sikeres kézi újrahitelesítés korábban is feloldhatja a blokkolást."
     },
     "too_many_active_sessions": {
-      "title": "Az Enphase Energy túl sok aktív munkamenettel rendelkezik",
+      "title": "Az Energy Manager for Enphase túl sok aktív munkamenettel rendelkezik",
       "description": "Az Enphase elutasította a(z) {site_id} hely hitelesítését, mert túl sok aktív fiókmunkamenet van. Az automatikus újrapróbálkozások {blocked_until} időpontig szünetelnek. Jelentkezzen ki a többi Enphase alkalmazás- vagy böngészőmunkamenetből, majd próbálja meg újra a hitelesítést."
     },
     "rate_limited": {
-      "title": "Az Enphase Energy kérésszáma korlátozva van",
+      "title": "Az Energy Manager for Enphase kérésszáma korlátozva van",
       "description": "A felhő API kérésszám-korlátozást jelzett. A lekérdezés {backoff_ends} időpontig lassul."
     },
     "cloud_unreachable": {
-      "title": "Enphase Energy cloud nem érhető el",
+      "title": "Energy Manager for Enphase cloud nem érhető el",
       "description": "A Home Assistant nem éri el az Enphase felhőt a(z) {site_id} helyszínhez. A lekérdezés automatikusan lassul; ellenőrizze a szolgáltatás állapotát és a hálózatot."
     },
     "cloud_dns_resolution": {
-      "title": "Enphase Energy DNS-feloldási hiba",
+      "title": "Energy Manager for Enphase DNS-feloldási hiba",
       "description": "A Home Assistant nem tudta feloldani az enlighten.enphaseenergy.com címet a(z) {site_id} helyszínhez. Ellenőrizze a DNS-kiszolgálót vagy az internetkapcsolatot."
     },
     "cloud_service_unavailable": {
-      "title": "Enphase Energy cloud hibák",
+      "title": "Energy Manager for Enphase cloud hibák",
       "description": "Az Enphase cloud a(z) {site_id} helyszínhez hibákkal válaszol. A lekérdezés automatikusan visszavesz; ellenőrizze a szolgáltatás állapotát vagy a használati limiteket."
     },
     "scheduler_unavailable": {
-      "title": "Az Enphase Energy ütemező nem érhető el",
+      "title": "Az Energy Manager for Enphase ütemező nem érhető el",
       "description": "A {site_id} helyszín Enphase ütemező szolgáltatása nem érhető el. A töltési mód kiválasztása és az ütemezés szinkronizálása átmenetileg le van tiltva."
     },
     "session_history_unavailable": {
-      "title": "Az Enphase Energy munkamenet előzményei nem érhetők el",
+      "title": "Az Energy Manager for Enphase munkamenet előzményei nem érhetők el",
       "description": "Az Enphase munkamenet-előzmények szolgáltatása a {site_id} helyszínhez nem érhető el. A munkamenet-előzmények érzékelői a szolgáltatás helyreállításáig a gyorsítótárazott adatokat mutatják."
     },
     "site_energy_unavailable": {
-      "title": "Az Enphase Energy helyszíni energiája nem érhető el",
+      "title": "Az Energy Manager for Enphase helyszíni energiája nem érhető el",
       "description": "A {site_id} helyszín Enphase élettartamára vonatkozó energiaszolgáltatása nem érhető el. A helyszín energiaérzékelői a gyorsítótárazott adatokat mutatják, amíg a szolgáltatás helyreáll."
     },
     "auth_settings_unavailable": {
-      "title": "Az Enphase Energy hitelesítési beállítások nem érhetők el",
+      "title": "Az Energy Manager for Enphase hitelesítési beállítások nem érhetők el",
       "description": "Az Enphase töltő hitelesítési beállítási szolgáltatása a {site_id} helyszínhez nem érhető el. Az alkalmazáshitelesítési vezérlők ideiglenesen le vannak tiltva."
     },
     "battery_profile_pending": {
-      "title": "Az Enphase Energy akkumulátorprofiljának módosítása figyelmet igényel",
+      "title": "Az Energy Manager for Enphase akkumulátorprofiljának módosítása figyelmet igényel",
       "fix_flow": {
         "step": {
           "init": {
@@ -3130,7 +3130,7 @@
       }
     },
     "hems_auth_degraded": {
-      "title": "Az Enphase Energy HEMS ideiglenesen szünetel",
+      "title": "Az Energy Manager for Enphase HEMS ideiglenesen szünetel",
       "description": "A Heat Pump/HEMS lekérdezés a(z) {site_id} helyen {backoff_until} időpontig szünetel {failure_count} hitelesítés jellegű hiba után ({reason}). A wallbox, akkumulátor, gateway és más adatok tovább működhetnek. Kapcsold ki a Heat Pump eszközcsoportot, vagy használd a Clear HEMS Auth Backoff műveletet az Enphase helyreállása után."
     },
     "active_system_event": {
@@ -3277,7 +3277,7 @@
   "services": {
     "start_charging": {
       "name": "Töltés indítása",
-      "description": "Töltés indítása a kiválasztott Enphase Energy töltőn.",
+      "description": "Töltés indítása a kiválasztott Energy Manager for Enphase töltőn.",
       "sections": {
         "advanced": {
           "name": "Speciális beállítások"
@@ -3296,7 +3296,7 @@
     },
     "stop_charging": {
       "name": "Töltés leállítása",
-      "description": "Töltés leállítása a kiválasztott Enphase Energy töltőn."
+      "description": "Töltés leállítása a kiválasztott Energy Manager for Enphase töltőn."
     },
     "trigger_message": {
       "name": "OCPP üzenet indítása",

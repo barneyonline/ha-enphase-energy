@@ -31,7 +31,7 @@
   "config": {
     "step": {
       "user": {
-        "title": "Enphase Energy",
+        "title": "Energy Manager for Enphase",
         "description": "Accedi con le tue credenziali Enlighten.",
         "data": {
           "email": "E-mail",
@@ -578,7 +578,7 @@
   "options": {
     "step": {
       "init": {
-        "title": "Opzioni Enphase Energy",
+        "title": "Opzioni Energy Manager for Enphase",
         "description": "Scegli cosa vuoi fare con questa voce dell'integrazione.",
         "menu_options": {
           "settings": "Interrogazione",
@@ -732,7 +732,7 @@
       },
       "migrate_envoy_intro": {
         "title": "Migra cronologia Envoy",
-        "description": "Questa procedura guidata riassegna gli ID entità energia selezionati di Enphase Envoy ai corrispondenti sensori Enphase Energy.\n\nLa cronologia di Home Assistant Energy è legata all’ID entità usato per le statistiche a lungo termine.\n\nCrea un backup completo di Home Assistant prima di continuare.\n\nMigra solo sensori che rappresentano lo stesso totale energetico cumulativo.\n\nL’integrazione Envoy selezionata verrà scaricata temporaneamente mentre gli ID entità vengono riassegnati e verrà ripristinata dopo la migrazione.\n\nQuesto aggiorna il registro entità e non può essere annullato automaticamente.\n\nSorgente Envoy selezionata: **{source_title}**.",
+        "description": "Questa procedura guidata riassegna gli ID entità energia selezionati di Enphase Envoy ai corrispondenti sensori Energy Manager for Enphase.\n\nLa cronologia di Home Assistant Energy è legata all’ID entità usato per le statistiche a lungo termine.\n\nCrea un backup completo di Home Assistant prima di continuare.\n\nMigra solo sensori che rappresentano lo stesso totale energetico cumulativo.\n\nL’integrazione Envoy selezionata verrà scaricata temporaneamente mentre gli ID entità vengono riassegnati e verrà ripristinata dopo la migrazione.\n\nQuesto aggiorna il registro entità e non può essere annullato automaticamente.\n\nSorgente Envoy selezionata: **{source_title}**.",
         "data": {
           "backup_confirmed": "Ho un backup recente di Home Assistant"
         }
@@ -759,7 +759,7 @@
       },
       "migrate_envoy_confirm": {
         "title": "Conferma migrazione cronologia Envoy",
-        "description": "Le entità sorgente selezionate verranno rinominate con ID entità legacy archiviati.\n\nLe entità Enphase Energy verranno quindi rinominate con gli ID entità originali delle sorgenti.\n\nSe un'associazione è errata, annulla ora. Ripristinare da un backup è il modo più sicuro per tornare indietro.\n\n{mapping_preview}{warning_preview}",
+        "description": "Le entità sorgente selezionate verranno rinominate con ID entità legacy archiviati.\n\nLe entità Energy Manager for Enphase verranno quindi rinominate con gli ID entità originali delle sorgenti.\n\nSe un'associazione è errata, annulla ora. Ripristinare da un backup è il modo più sicuro per tornare indietro.\n\n{mapping_preview}{warning_preview}",
         "data": {
           "confirm_reassign": "Comprendo che gli ID entità sorgente selezionati verranno riassegnati",
           "disable_archived_envoy_sensors": "Disattiva i sensori sorgente archiviati dopo la migrazione"
@@ -996,7 +996,7 @@
     },
     "abort": {
       "migration_no_envoy_sources": "Non sono disponibili sensori energia Enphase Envoy da migrare.",
-      "migration_no_targets": "Non sono disponibili sensori Enphase Energy compatibili da migrare.",
+      "migration_no_targets": "Non sono disponibili sensori Energy Manager for Enphase compatibili da migrare.",
       "migration_partial_failure": "La migrazione si è fermata dopo un completamento parziale.\n\nAssociazioni completate:\n{completed_mappings}\n\nErrore durante l'elaborazione di `{failed_entity_id}`: {failure_reason}\n\nRipristina dal backup se il risultato non è accettabile.",
       "grid_profile_unavailable": "Il controllo del profilo di rete non è disponibile.",
       "grid_profile_installer_required": "Enphase ha negato l’autorizzazione a modificare il profilo di rete.",
@@ -1006,8 +1006,8 @@
       "grid_profile_session_expired": "La sessione Enlighten è scaduta o è stata rifiutata. Apri Autenticazione, avvia una nuova autenticazione e riprova."
     },
     "create_entry": {
-      "migration_success": "Migrazione completata. Enphase Energy ora possiede gli ID entità sorgente selezionati. Verifica la dashboard Energy e Developer Tools > Statistics dopo il prossimo aggiornamento.",
-      "migration_success_reload_needed": "Migrazione completata, ma una o più integrazioni non sono state ricaricate automaticamente. Ricarica manualmente Enphase Energy e Enphase Envoy se necessario, poi verifica la dashboard Energy e Developer Tools > Statistics."
+      "migration_success": "Migrazione completata. Energy Manager for Enphase ora possiede gli ID entità sorgente selezionati. Verifica la dashboard Energy e Developer Tools > Statistics dopo il prossimo aggiornamento.",
+      "migration_success_reload_needed": "Migrazione completata, ma una o più integrazioni non sono state ricaricate automaticamente. Ricarica manualmente Energy Manager for Enphase e Enphase Envoy se necessario, poi verifica la dashboard Energy e Developer Tools > Statistics."
     }
   },
   "selector": {
@@ -3036,51 +3036,51 @@
       "description": "Alcuni servizi non sono disponibili per il sito {site_id}. I tentativi proseguono automaticamente."
     },
     "reauth_required": {
-      "title": "Enphase Energy richiede riautenticazione",
+      "title": "Energy Manager for Enphase richiede riautenticazione",
       "description": "Il sito {site_id} richiede intestazioni di sessione aggiornate. Esegui la riautenticazione."
     },
     "auth_blocked": {
-      "title": "Autenticazione Enphase Energy temporaneamente bloccata",
+      "title": "Autenticazione Energy Manager for Enphase temporaneamente bloccata",
       "description": "Enphase sembra bloccare temporaneamente l’autenticazione per il sito {site_id}. I tentativi automatici sono sospesi fino a {blocked_until}. Una riautenticazione manuale riuscita può rimuovere il blocco prima."
     },
     "too_many_active_sessions": {
-      "title": "Enphase Energy ha troppe sessioni attive",
+      "title": "Energy Manager for Enphase ha troppe sessioni attive",
       "description": "Enphase ha rifiutato l’autenticazione per il sito {site_id} perché sono attive troppe sessioni dell’account. I tentativi automatici sono sospesi fino a {blocked_until}. Esci dalle altre sessioni dell’app o del browser Enphase, quindi riprova l’autenticazione."
     },
     "rate_limited": {
-      "title": "Enphase Energy ha limitazione di frequenza",
+      "title": "Energy Manager for Enphase ha limitazione di frequenza",
       "description": "L’API cloud ha restituito un limite di frequenza. Il polling rallenterà fino a {backoff_ends}."
     },
     "cloud_unreachable": {
-      "title": "Cloud Enphase Energy non raggiungibile",
+      "title": "Cloud Energy Manager for Enphase non raggiungibile",
       "description": "Home Assistant non riesce a raggiungere il cloud Enphase per il sito {site_id}. Il polling rallenta automaticamente; verifica lo stato del servizio e la tua rete."
     },
     "cloud_dns_resolution": {
-      "title": "Errore risoluzione DNS Enphase Energy",
+      "title": "Errore risoluzione DNS Energy Manager for Enphase",
       "description": "Home Assistant non ha potuto risolvere enlighten.enphaseenergy.com per il sito {site_id}. Controlla il resolver DNS o la connessione Internet."
     },
     "cloud_service_unavailable": {
-      "title": "Errori cloud Enphase Energy",
+      "title": "Errori cloud Energy Manager for Enphase",
       "description": "Il cloud Enphase per il sito {site_id} risponde con errori. Il polling riduce automaticamente la frequenza; verifica lo stato del servizio o i limiti di utilizzo."
     },
     "scheduler_unavailable": {
-      "title": "Programmatore Enphase Energy non disponibile",
+      "title": "Programmatore Energy Manager for Enphase non disponibile",
       "description": "Il servizio di pianificazione Enphase per il sito {site_id} non è disponibile. La selezione della modalità di ricarica e la sincronizzazione della pianificazione sono temporaneamente disattivate."
     },
     "session_history_unavailable": {
-      "title": "Cronologia sessioni Enphase Energy non disponibile",
+      "title": "Cronologia sessioni Energy Manager for Enphase non disponibile",
       "description": "Il servizio di cronologia sessioni Enphase per il sito {site_id} non è disponibile. I sensori della cronologia delle sessioni mostreranno i dati memorizzati nella cache fino al ripristino del servizio."
     },
     "site_energy_unavailable": {
-      "title": "Energia del sito Enphase Energy non disponibile",
+      "title": "Energia del sito Energy Manager for Enphase non disponibile",
       "description": "Il servizio energetico a vita Enphase per il sito {site_id} non è disponibile. I sensori energetici del sito mostreranno i dati memorizzati nella cache fino al ripristino del servizio."
     },
     "auth_settings_unavailable": {
-      "title": "Impostazioni di autenticazione Enphase Energy non disponibili",
+      "title": "Impostazioni di autenticazione Energy Manager for Enphase non disponibili",
       "description": "Il servizio di impostazioni di autenticazione del caricabatterie Enphase per il sito {site_id} non è disponibile. I controlli di autenticazione dell'app sono temporaneamente disabilitati."
     },
     "battery_profile_pending": {
-      "title": "La modifica del profilo della batteria Enphase Energy richiede attenzione",
+      "title": "La modifica del profilo della batteria Energy Manager for Enphase richiede attenzione",
       "fix_flow": {
         "step": {
           "init": {
@@ -3130,7 +3130,7 @@
       }
     },
     "hems_auth_degraded": {
-      "title": "HEMS Enphase Energy temporaneamente in pausa",
+      "title": "HEMS Energy Manager for Enphase temporaneamente in pausa",
       "description": "Il polling Heat Pump/HEMS del sito {site_id} è in pausa fino a {backoff_until} dopo {failure_count} errori simili ad autenticazione ({reason}). Wallbox, batteria, gateway e altri dati possono continuare. Disattiva il gruppo Heat Pump oppure usa Clear HEMS Auth Backoff dopo il ripristino di Enphase."
     },
     "active_system_event": {
@@ -3277,7 +3277,7 @@
   "services": {
     "start_charging": {
       "name": "Avvia ricarica",
-      "description": "Avvia la ricarica sul caricatore Enphase Energy selezionato.",
+      "description": "Avvia la ricarica sul caricatore Energy Manager for Enphase selezionato.",
       "sections": {
         "advanced": {
           "name": "Opzioni avanzate"
@@ -3296,7 +3296,7 @@
     },
     "stop_charging": {
       "name": "Interrompi ricarica",
-      "description": "Interrompi la ricarica sul caricatore Enphase Energy selezionato."
+      "description": "Interrompi la ricarica sul caricatore Energy Manager for Enphase selezionato."
     },
     "trigger_message": {
       "name": "Attiva messaggio OCPP",

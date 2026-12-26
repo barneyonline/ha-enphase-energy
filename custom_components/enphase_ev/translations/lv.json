@@ -31,7 +31,7 @@
   "config": {
     "step": {
       "user": {
-        "title": "Enphase Energy",
+        "title": "Energy Manager for Enphase",
         "description": "Pierakstieties ar Enlighten akreditācijas datiem.",
         "data": {
           "email": "E-pasts",
@@ -578,7 +578,7 @@
   "options": {
     "step": {
       "init": {
-        "title": "Enphase Energy opcijas",
+        "title": "Energy Manager for Enphase opcijas",
         "description": "Izvēlieties, ko darīt ar šo integrācijas ierakstu.",
         "menu_options": {
           "settings": "Aptauja",
@@ -732,7 +732,7 @@
       },
       "migrate_envoy_intro": {
         "title": "Migrēt Envoy vēsturi",
-        "description": "Šis vednis pāradresē atlasītos Enphase Envoy enerģijas entītiju ID uz atbilstošiem Enphase Energy sensoriem.\n\nHome Assistant Energy vēsture ir saistīta ar entītijas ID, kas tiek izmantots ilgtermiņa statistikai.\n\nPirms turpināt, izveido pilnu Home Assistant dublējumu.\n\nMigrē tikai sensorus, kas attēlo to pašu uzkrāto kopējo enerģiju.\n\nAtlasītā Envoy integrācija tiks īslaicīgi izlādēta, kamēr tiek pāradresēti entītiju ID, un pēc migrācijas tiks atjaunota.\n\nTas atjaunina entītiju reģistru un to nevar automātiski atsaukt.\n\nAtlasītais Envoy avots: **{source_title}**.",
+        "description": "Šis vednis pāradresē atlasītos Enphase Envoy enerģijas entītiju ID uz atbilstošiem Energy Manager for Enphase sensoriem.\n\nHome Assistant Energy vēsture ir saistīta ar entītijas ID, kas tiek izmantots ilgtermiņa statistikai.\n\nPirms turpināt, izveido pilnu Home Assistant dublējumu.\n\nMigrē tikai sensorus, kas attēlo to pašu uzkrāto kopējo enerģiju.\n\nAtlasītā Envoy integrācija tiks īslaicīgi izlādēta, kamēr tiek pāradresēti entītiju ID, un pēc migrācijas tiks atjaunota.\n\nTas atjaunina entītiju reģistru un to nevar automātiski atsaukt.\n\nAtlasītais Envoy avots: **{source_title}**.",
         "data": {
           "backup_confirmed": "Man ir nesens Home Assistant dublējums"
         }
@@ -759,7 +759,7 @@
       },
       "migrate_envoy_confirm": {
         "title": "Apstiprināt Envoy vēstures migrāciju",
-        "description": "Atlasītās avota entītijas tiks pārdēvētas par arhivētiem mantotajiem entītiju ID.\n\nPēc tam Enphase Energy entītijas tiks pārdēvētas uz sākotnējiem avota entītiju ID.\n\nJa kāda sasaiste ir nepareiza, atceliet tagad. Atjaunošana no dublējuma ir drošākais atgriešanās veids.\n\n{mapping_preview}{warning_preview}",
+        "description": "Atlasītās avota entītijas tiks pārdēvētas par arhivētiem mantotajiem entītiju ID.\n\nPēc tam Energy Manager for Enphase entītijas tiks pārdēvētas uz sākotnējiem avota entītiju ID.\n\nJa kāda sasaiste ir nepareiza, atceliet tagad. Atjaunošana no dublējuma ir drošākais atgriešanās veids.\n\n{mapping_preview}{warning_preview}",
         "data": {
           "confirm_reassign": "Es saprotu, ka atlasītie avota entītiju ID tiks pārdalīti",
           "disable_archived_envoy_sensors": "Atspējot arhivētos avota sensorus pēc migrācijas"
@@ -996,7 +996,7 @@
     },
     "abort": {
       "migration_no_envoy_sources": "Migrācijai nav pieejami Enphase Envoy enerģijas sensori.",
-      "migration_no_targets": "Migrācijai nav pieejami saderīgi Enphase Energy sensori.",
+      "migration_no_targets": "Migrācijai nav pieejami saderīgi Energy Manager for Enphase sensori.",
       "migration_partial_failure": "Migrācija apstājās pēc daļējas pabeigšanas.\n\nPabeigtās sasaistes:\n{completed_mappings}\n\nKļūda, apstrādājot `{failed_entity_id}`: {failure_reason}\n\nJa rezultāts nav pieņemams, atjaunojiet no dublējuma.",
       "grid_profile_unavailable": "Tīkla profila vadība nav pieejama.",
       "grid_profile_installer_required": "Enphase neatļāva mainīt tīkla profilu.",
@@ -1006,8 +1006,8 @@
       "grid_profile_session_expired": "Enlighten sesija ir beigusies vai noraidīta. Atveriet Autentifikācija, autentificējieties atkārtoti un mēģiniet vēlreiz."
     },
     "create_entry": {
-      "migration_success": "Migrācija pabeigta. Enphase Energy tagad izmanto atlasītos avota entītiju ID. Pēc nākamās atjaunināšanas pārbaudiet Energy informācijas paneli un Developer Tools > Statistics.",
-      "migration_success_reload_needed": "Migrācija ir pabeigta, bet vienu vai vairākas integrācijas nevarēja automātiski pārlādēt. Ja nepieciešams, manuāli pārlādējiet Enphase Energy un Enphase Envoy, pēc tam pārbaudiet Energy informācijas paneli un Developer Tools > Statistics."
+      "migration_success": "Migrācija pabeigta. Energy Manager for Enphase tagad izmanto atlasītos avota entītiju ID. Pēc nākamās atjaunināšanas pārbaudiet Energy informācijas paneli un Developer Tools > Statistics.",
+      "migration_success_reload_needed": "Migrācija ir pabeigta, bet vienu vai vairākas integrācijas nevarēja automātiski pārlādēt. Ja nepieciešams, manuāli pārlādējiet Energy Manager for Enphase un Enphase Envoy, pēc tam pārbaudiet Energy informācijas paneli un Developer Tools > Statistics."
     }
   },
   "selector": {
@@ -3036,51 +3036,51 @@
       "description": "Daži pakalpojumi objektā {site_id} nav pieejami. Mēģinājumi tiek automātiski atkārtoti."
     },
     "reauth_required": {
-      "title": "Enphase Energy nepieciešama atkārtota autentifikācija",
+      "title": "Energy Manager for Enphase nepieciešama atkārtota autentifikācija",
       "description": "Vietai {site_id} nepieciešamas atjauninātas sesijas galvenes. Lūdzu, autentificējieties atkārtoti."
     },
     "auth_blocked": {
-      "title": "Enphase Energy autentifikācija ir īslaicīgi bloķēta",
+      "title": "Energy Manager for Enphase autentifikācija ir īslaicīgi bloķēta",
       "description": "Šķiet, ka Enphase īslaicīgi bloķē vietas {site_id} autentifikāciju. Automātiskie mēģinājumi ir apturēti līdz {blocked_until}. Veiksmīga manuāla atkārtota autentifikācija var noņemt bloķēšanu agrāk."
     },
     "too_many_active_sessions": {
-      "title": "Enphase Energy ir pārāk daudz aktīvu sesiju",
+      "title": "Energy Manager for Enphase ir pārāk daudz aktīvu sesiju",
       "description": "Enphase noraidīja vietas {site_id} autentifikāciju, jo kontā ir pārāk daudz aktīvu sesiju. Automātiskie atkārtotie mēģinājumi ir apturēti līdz {blocked_until}. Izrakstieties no citām Enphase lietotnes vai pārlūkprogrammas sesijām un pēc tam mēģiniet autentificēties vēlreiz."
     },
     "rate_limited": {
-      "title": "Enphase Energy ir ierobežots",
+      "title": "Energy Manager for Enphase ir ierobežots",
       "description": "Mākoņa API atgrieza pieprasījumu biežuma ierobežojumu. Aptauja tiks palēnināta līdz {backoff_ends}."
     },
     "cloud_unreachable": {
-      "title": "Enphase Energy mākonis nav sasniedzams",
+      "title": "Energy Manager for Enphase mākonis nav sasniedzams",
       "description": "Home Assistant nevar sasniegt Enphase mākoni vietai {site_id}. Aptauja automātiski palēninās; pārbaudiet pakalpojuma statusu un tīklu."
     },
     "cloud_dns_resolution": {
-      "title": "Enphase Energy DNS atrisināšanas kļūda",
+      "title": "Energy Manager for Enphase DNS atrisināšanas kļūda",
       "description": "Home Assistant nevarēja atrisināt enlighten.enphaseenergy.com vietai {site_id}. Pārbaudiet DNS atrisinātāju vai interneta savienojumu."
     },
     "cloud_service_unavailable": {
-      "title": "Enphase Energy mākoņa kļūdas",
+      "title": "Energy Manager for Enphase mākoņa kļūdas",
       "description": "Enphase mākonis vietai {site_id} atbild ar kļūdām. Aptauja automātiski samazinās; pārbaudiet pakalpojuma statusu vai lietošanas limitus."
     },
     "scheduler_unavailable": {
-      "title": "Enphase Energy plānotājs nav pieejams",
+      "title": "Energy Manager for Enphase plānotājs nav pieejams",
       "description": "Vietai {site_id} Enphase plānotāja pakalpojums nav pieejams. Uzlādes režīma izvēle un grafika sinhronizācija ir īslaicīgi atspējota."
     },
     "session_history_unavailable": {
-      "title": "Enphase Energy sesijas vēsture nav pieejama",
+      "title": "Energy Manager for Enphase sesijas vēsture nav pieejama",
       "description": "Vietai {site_id} Enphase sesiju vēstures pakalpojums nav pieejams. Sesiju vēstures sensori rādīs kešatmiņā saglabātos datus, līdz pakalpojums tiks atjaunots."
     },
     "site_energy_unavailable": {
-      "title": "Enphase Energy vietas enerģija nav pieejama",
+      "title": "Energy Manager for Enphase vietas enerģija nav pieejama",
       "description": "Enphase mūža enerģijas pakalpojums vietai {site_id} nav pieejams. Vietas enerģijas sensori rādīs kešatmiņā saglabātos datus, līdz pakalpojums tiks atjaunots."
     },
     "auth_settings_unavailable": {
-      "title": "Enphase Energy autentifikācijas iestatījumi nav pieejami",
+      "title": "Energy Manager for Enphase autentifikācijas iestatījumi nav pieejami",
       "description": "Vietai {site_id} Enphase lādētāja autentifikācijas iestatījumu pakalpojums nav pieejams. Lietotņu autentifikācijas vadīklas ir īslaicīgi atspējotas."
     },
     "battery_profile_pending": {
-      "title": "Enphase Energy akumulatora profila izmaiņām jāpievērš uzmanība",
+      "title": "Energy Manager for Enphase akumulatora profila izmaiņām jāpievērš uzmanība",
       "fix_flow": {
         "step": {
           "init": {
@@ -3130,7 +3130,7 @@
       }
     },
     "hems_auth_degraded": {
-      "title": "Enphase Energy HEMS īslaicīgi apturēts",
+      "title": "Energy Manager for Enphase HEMS īslaicīgi apturēts",
       "description": "Heat Pump/HEMS aptauja vietai {site_id} ir apturēta līdz {backoff_until} pēc {failure_count} autentifikācijai līdzīgām kļūdām ({reason}). Wallbox, akumulators, vārteja un citi dati var turpināties. Atspējojiet Heat Pump ierīču grupu vai izmantojiet Clear HEMS Auth Backoff pēc Enphase atjaunošanās."
     },
     "active_system_event": {
@@ -3277,7 +3277,7 @@
   "services": {
     "start_charging": {
       "name": "Sākt uzlādi",
-      "description": "Sākt uzlādi izvēlētajā Enphase Energy lādētājā.",
+      "description": "Sākt uzlādi izvēlētajā Energy Manager for Enphase lādētājā.",
       "sections": {
         "advanced": {
           "name": "Papildu opcijas"
@@ -3296,7 +3296,7 @@
     },
     "stop_charging": {
       "name": "Apturēt uzlādi",
-      "description": "Apturēt uzlādi izvēlētajā Enphase Energy lādētājā."
+      "description": "Apturēt uzlādi izvēlētajā Energy Manager for Enphase lādētājā."
     },
     "trigger_message": {
       "name": "Aktivizēt OCPP ziņojumu",

@@ -31,7 +31,7 @@
   "config": {
     "step": {
       "user": {
-        "title": "Enphase Energy",
+        "title": "Energy Manager for Enphase",
         "description": "Kirjaudu sisään Enlighten-tunnuksillasi.",
         "data": {
           "email": "Sähköposti",
@@ -578,7 +578,7 @@
   "options": {
     "step": {
       "init": {
-        "title": "Enphase Energyn asetukset",
+        "title": "Energy Manager for Enphasen asetukset",
         "description": "Valitse, mitä haluat tehdä tälle integraatiomerkinnälle.",
         "menu_options": {
           "settings": "Kysely",
@@ -732,7 +732,7 @@
       },
       "migrate_envoy_intro": {
         "title": "Siirrä Envoy-historia",
-        "description": "Tämä ohjattu toiminto siirtää valitut Enphase Envoyn energiaentiteettien tunnukset vastaaville Enphase Energyn sensoreille.\n\nHome Assistant Energyn historia on sidottu entiteettitunnukseen, jota käytetään pitkän aikavälin tilastoissa.\n\nLuo täydellinen Home Assistant -varmuuskopio ennen jatkamista.\n\nSiirrä vain antureita, jotka edustavat samaa kumulatiivista energian kokonaissummaa.\n\nValittu Envoy-integraatio poistetaan tilapäisesti käytöstä entiteettitunnusten uudelleenmäärityksen ajaksi ja palautetaan siirron jälkeen.\n\nTämä päivittää entiteettirekisterin, eikä muutosta voi perua automaattisesti.\n\nValittu Envoy-lähde: **{source_title}**.",
+        "description": "Tämä ohjattu toiminto siirtää valitut Enphase Envoyn energiaentiteettien tunnukset vastaaville Energy Manager for Enphasen sensoreille.\n\nHome Assistant Energyn historia on sidottu entiteettitunnukseen, jota käytetään pitkän aikavälin tilastoissa.\n\nLuo täydellinen Home Assistant -varmuuskopio ennen jatkamista.\n\nSiirrä vain antureita, jotka edustavat samaa kumulatiivista energian kokonaissummaa.\n\nValittu Envoy-integraatio poistetaan tilapäisesti käytöstä entiteettitunnusten uudelleenmäärityksen ajaksi ja palautetaan siirron jälkeen.\n\nTämä päivittää entiteettirekisterin, eikä muutosta voi perua automaattisesti.\n\nValittu Envoy-lähde: **{source_title}**.",
         "data": {
           "backup_confirmed": "Minulla on tuore Home Assistant -varmuuskopio"
         }
@@ -759,7 +759,7 @@
       },
       "migrate_envoy_confirm": {
         "title": "Vahvista Envoy-historian siirto",
-        "description": "Valitut lähde-entiteetit nimetään uudelleen arkistoiduiksi vanhoiksi entiteettitunnuksiksi.\n\nEnphase Energy -entiteetit nimetään sen jälkeen alkuperäisiksi lähde-entiteettien tunnuksiksi.\n\nJos jokin yhdistys on väärä, peruuta nyt. Varmuuskopiosta palauttaminen on turvallisin tapa peruuttaa muutos.\n\n{mapping_preview}{warning_preview}",
+        "description": "Valitut lähde-entiteetit nimetään uudelleen arkistoiduiksi vanhoiksi entiteettitunnuksiksi.\n\nEnergy Manager for Enphase -entiteetit nimetään sen jälkeen alkuperäisiksi lähde-entiteettien tunnuksiksi.\n\nJos jokin yhdistys on väärä, peruuta nyt. Varmuuskopiosta palauttaminen on turvallisin tapa peruuttaa muutos.\n\n{mapping_preview}{warning_preview}",
         "data": {
           "confirm_reassign": "Ymmärrän, että valitut lähde-entiteettien tunnukset määritetään uudelleen",
           "disable_archived_envoy_sensors": "Poista arkistoidut lähdetunnistimet käytöstä siirron jälkeen"
@@ -996,7 +996,7 @@
     },
     "abort": {
       "migration_no_envoy_sources": "Yhtään Enphase Envoy -energia-anturia ei ole saatavilla siirtoon.",
-      "migration_no_targets": "Yhtään yhteensopivaa Enphase Energy -anturia ei ole saatavilla siirtoon.",
+      "migration_no_targets": "Yhtään yhteensopivaa Energy Manager for Enphase -anturia ei ole saatavilla siirtoon.",
       "migration_partial_failure": "Siirto pysähtyi osittaisen valmistumisen jälkeen.\n\nValmiit yhdistelmät:\n{completed_mappings}\n\nVirhe käsiteltäessä `{failed_entity_id}`: {failure_reason}\n\nPalauta varmuuskopiosta, jos tulos ei ole hyväksyttävä.",
       "grid_profile_unavailable": "Verkkoprofiilin hallinta ei ole käytettävissä.",
       "grid_profile_installer_required": "Enphase eväsi luvan muuttaa verkkoprofiilia.",
@@ -1006,8 +1006,8 @@
       "grid_profile_session_expired": "Enlighten-istunto on vanhentunut tai hylätty. Avaa Tunnistautuminen, tunnistaudu uudelleen ja yritä sitten uudelleen."
     },
     "create_entry": {
-      "migration_success": "Siirto valmis. Enphase Energy omistaa nyt valitut lähde-entiteettien tunnukset. Tarkista seuraavan päivityksen jälkeen Energy-koontinäyttö ja Developer Tools > Statistics.",
-      "migration_success_reload_needed": "Siirto valmistui, mutta yhtä tai useampaa integraatiota ei voitu ladata automaattisesti uudelleen. Lataa tarvittaessa Enphase Energy ja Enphase Envoy käsin uudelleen ja tarkista sitten Energy-koontinäyttö ja Developer Tools > Statistics."
+      "migration_success": "Siirto valmis. Energy Manager for Enphase omistaa nyt valitut lähde-entiteettien tunnukset. Tarkista seuraavan päivityksen jälkeen Energy-koontinäyttö ja Developer Tools > Statistics.",
+      "migration_success_reload_needed": "Siirto valmistui, mutta yhtä tai useampaa integraatiota ei voitu ladata automaattisesti uudelleen. Lataa tarvittaessa Energy Manager for Enphase ja Enphase Envoy käsin uudelleen ja tarkista sitten Energy-koontinäyttö ja Developer Tools > Statistics."
     }
   },
   "selector": {
@@ -3036,51 +3036,51 @@
       "description": "Osa kohteen {site_id} palveluista ei ole käytettävissä. Yhteyttä yritetään automaattisesti uudelleen."
     },
     "reauth_required": {
-      "title": "Enphase Energy tarvitsee uudelleentodennuksen",
+      "title": "Energy Manager for Enphase tarvitsee uudelleentodennuksen",
       "description": "Kohde {site_id} vaatii päivitetyt istunnon otsikot. Ole hyvä ja todenna uudelleen."
     },
     "auth_blocked": {
-      "title": "Enphase Energy -todennus on tilapäisesti estetty",
+      "title": "Energy Manager for Enphase -todennus on tilapäisesti estetty",
       "description": "Enphase näyttää estävän kohteen {site_id} todennuksen tilapäisesti. Automaattiset yritykset on keskeytetty aikaan {blocked_until} asti. Onnistunut manuaalinen uudelleentodennus voi poistaa eston aiemmin."
     },
     "too_many_active_sessions": {
-      "title": "Enphase Energyllä on liian monta aktiivista istuntoa",
+      "title": "Energy Manager for Enphasellä on liian monta aktiivista istuntoa",
       "description": "Enphase hylkäsi kohteen {site_id} todennuksen, koska tilillä on liian monta aktiivista istuntoa. Automaattiset uudelleenyritykset on keskeytetty aikaan {blocked_until} asti. Kirjaudu ulos muista Enphase-sovelluksen tai selaimen istunnoista ja yritä sitten todennusta uudelleen."
     },
     "rate_limited": {
-      "title": "Enphase Energyn kutsutiheyttä on rajoitettu",
+      "title": "Energy Manager for Enphasen kutsutiheyttä on rajoitettu",
       "description": "Pilvi-API palautti kutsutiheyden rajoituksen. Kyselyt hidastuvat aikaan {backoff_ends} asti."
     },
     "cloud_unreachable": {
-      "title": "Enphase Energy -pilvi ei ole tavoitettavissa",
+      "title": "Energy Manager for Enphase -pilvi ei ole tavoitettavissa",
       "description": "Home Assistant ei voi ottaa yhteyttä Enphase-pilveen kohteelle {site_id}. Pollaus hidastuu automaattisesti; tarkista palvelun tila ja verkkosi."
     },
     "cloud_dns_resolution": {
-      "title": "Enphase Energy DNS -resoluutiovirhe",
+      "title": "Energy Manager for Enphase DNS -resoluutiovirhe",
       "description": "Home Assistant ei voinut ratkaista enlighten.enphaseenergy.com-osoitetta kohteelle {site_id}. Tarkista DNS-ratkaisusi tai Internet-yhteytesi."
     },
     "cloud_service_unavailable": {
-      "title": "Enphase Energy -pilvivirheet",
+      "title": "Energy Manager for Enphase -pilvivirheet",
       "description": "Enphase-pilvi kohteelle {site_id} vastaa virheillä. Pollaus peruuntuu automaattisesti; tarkista palvelun tila tai käyttörajoitukset."
     },
     "scheduler_unavailable": {
-      "title": "Enphase Energy -ajastin ei ole käytettävissä",
+      "title": "Energy Manager for Enphase -ajastin ei ole käytettävissä",
       "description": "Enphase-aikataulupalvelu kohteelle {site_id} ei ole käytettävissä. Lataustilan valinta ja aikataulun synkronointi on tilapäisesti poistettu käytöstä."
     },
     "session_history_unavailable": {
-      "title": "Enphase Energy -istuntohistoria ei ole käytettävissä",
+      "title": "Energy Manager for Enphase -istuntohistoria ei ole käytettävissä",
       "description": "Enphase-istuntohistoriapalvelu kohteelle {site_id} ei ole käytettävissä. Istuntohistoria-anturit näyttävät välimuistissa olevia tietoja, kunnes palvelu palautuu."
     },
     "site_energy_unavailable": {
-      "title": "Enphase Energy -kohteen energiaa ei ole saatavilla",
+      "title": "Energy Manager for Enphase -kohteen energiaa ei ole saatavilla",
       "description": "Enphase elinikäinen energiapalvelu kohteelle {site_id} ei ole käytettävissä. Kohteen energiaanturit näyttävät välimuistissa olevia tietoja, kunnes palvelu palautuu."
     },
     "auth_settings_unavailable": {
-      "title": "Enphase Energy -todennusasetukset eivät ole käytettävissä",
+      "title": "Energy Manager for Enphase -todennusasetukset eivät ole käytettävissä",
       "description": "Enphase laturin todennusasetuspalvelu kohteelle {site_id} ei ole käytettävissä. Sovellusten todennuksen hallinta on tilapäisesti poistettu käytöstä."
     },
     "battery_profile_pending": {
-      "title": "Enphase Energyn akkuprofiilin muutos vaatii huomiota",
+      "title": "Energy Manager for Enphasen akkuprofiilin muutos vaatii huomiota",
       "fix_flow": {
         "step": {
           "init": {
@@ -3130,7 +3130,7 @@
       }
     },
     "hems_auth_degraded": {
-      "title": "Enphase Energy HEMS on tilapäisesti keskeytetty",
+      "title": "Energy Manager for Enphase HEMS on tilapäisesti keskeytetty",
       "description": "Heat Pump/HEMS-kysely kohteelle {site_id} on keskeytetty aikaan {backoff_until} asti {failure_count} todennusluonteisen virheen jälkeen ({reason}). Wallbox, akku, yhdyskäytävä ja muut tiedot voivat jatkua. Poista Heat Pump -laiteryhmä käytöstä tai käytä Clear HEMS Auth Backoff, kun Enphase on palautunut."
     },
     "active_system_event": {
@@ -3277,7 +3277,7 @@
   "services": {
     "start_charging": {
       "name": "Aloita lataus",
-      "description": "Aloita lataaminen valitulla Enphase Energy -laturilla.",
+      "description": "Aloita lataaminen valitulla Energy Manager for Enphase -laturilla.",
       "sections": {
         "advanced": {
           "name": "Lisäasetukset"
@@ -3296,7 +3296,7 @@
     },
     "stop_charging": {
       "name": "Lopeta lataaminen",
-      "description": "Lopeta lataaminen valitulla Enphase Energy -laturilla."
+      "description": "Lopeta lataaminen valitulla Energy Manager for Enphase -laturilla."
     },
     "trigger_message": {
       "name": "Käynnistä OCPP-viesti",

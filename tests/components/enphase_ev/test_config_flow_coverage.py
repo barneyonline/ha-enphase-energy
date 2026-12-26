@@ -6027,9 +6027,9 @@ async def test_options_flow_migrate_confirm_warns_for_lower_target_value_and_con
     assert form["errors"] == {}
     assert (
         form["description_placeholders"]["warning_preview"]
-        == "\n\nWarning: selected Enphase Energy totals are currently lower than "
+        == "\n\nWarning: selected Energy Manager for Enphase totals are currently lower than "
         "the existing source totals. Migration can still continue.\n"
-        "- `Site Solar Production`: Enphase Energy `sensor.site_solar_production` "
+        "- `Site Solar Production`: Energy Manager for Enphase `sensor.site_solar_production` "
         "= 4.00 kWh; existing `sensor.envoy_lifetime_production` = 5.00 kWh"
     )
 

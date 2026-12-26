@@ -1,6 +1,6 @@
 {
   "domain": "enphase_ev",
-  "name": "Enphase Energy",
+  "name": "Energy Manager for Enphase",
   "after_dependencies": [
     "http",
     "logbook",

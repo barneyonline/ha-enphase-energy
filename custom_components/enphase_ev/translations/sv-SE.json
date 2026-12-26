@@ -31,7 +31,7 @@
   "config": {
     "step": {
       "user": {
-        "title": "Enphase Energy",
+        "title": "Energy Manager for Enphase",
         "description": "Logga in med dina Enlighten-inloggningsuppgifter.",
         "data": {
           "email": "E-post",
@@ -578,7 +578,7 @@
   "options": {
     "step": {
       "init": {
-        "title": "Enphase Energy-alternativ",
+        "title": "Energy Manager for Enphase-alternativ",
         "description": "Välj vad du vill göra med den här integrationsposten.",
         "menu_options": {
           "settings": "Avläsning",
@@ -732,7 +732,7 @@
       },
       "migrate_envoy_intro": {
         "title": "Migrera Envoy-historik",
-        "description": "Den här guiden flyttar valda energi-entitets-ID:n från Enphase Envoy till motsvarande Enphase Energy-sensorer.\n\nHistoriken i Home Assistant Energy är knuten till det entitets-ID som används för långtidsstatistik.\n\nSkapa en fullständig säkerhetskopia av Home Assistant innan du fortsätter.\n\nMigrera bara sensorer som representerar samma kumulativa energitotal.\n\nDen valda Envoy-integrationen kommer att avlastas tillfälligt medan entitets-ID:n tilldelas om och återställs sedan efter migreringen.\n\nDetta uppdaterar entitetsregistret och kan inte återställas automatiskt.\n\nVald Envoy-källa: **{source_title}**.",
+        "description": "Den här guiden flyttar valda energi-entitets-ID:n från Enphase Envoy till motsvarande Energy Manager for Enphase-sensorer.\n\nHistoriken i Home Assistant Energy är knuten till det entitets-ID som används för långtidsstatistik.\n\nSkapa en fullständig säkerhetskopia av Home Assistant innan du fortsätter.\n\nMigrera bara sensorer som representerar samma kumulativa energitotal.\n\nDen valda Envoy-integrationen kommer att avlastas tillfälligt medan entitets-ID:n tilldelas om och återställs sedan efter migreringen.\n\nDetta uppdaterar entitetsregistret och kan inte återställas automatiskt.\n\nVald Envoy-källa: **{source_title}**.",
         "data": {
           "backup_confirmed": "Jag har en aktuell Home Assistant-säkerhetskopia"
         }
@@ -759,7 +759,7 @@
       },
       "migrate_envoy_confirm": {
         "title": "Bekräfta migrering av Envoy-historik",
-        "description": "De valda källentiteterna kommer att byta namn till arkiverade äldre entitets-ID:n.\n\nEnphase Energy-entiteterna kommer sedan att byta namn till de ursprungliga källentitets-ID:na.\n\nOm någon mappning är fel, avbryt nu. Återställning från säkerhetskopia är det säkraste sättet att återgå.\n\n{mapping_preview}{warning_preview}",
+        "description": "De valda källentiteterna kommer att byta namn till arkiverade äldre entitets-ID:n.\n\nEnergy Manager for Enphase-entiteterna kommer sedan att byta namn till de ursprungliga källentitets-ID:na.\n\nOm någon mappning är fel, avbryt nu. Återställning från säkerhetskopia är det säkraste sättet att återgå.\n\n{mapping_preview}{warning_preview}",
         "data": {
           "confirm_reassign": "Jag förstår att de valda källentitets-ID:na kommer att tilldelas om",
           "disable_archived_envoy_sensors": "Inaktivera arkiverade källsensorer efter migreringen"
@@ -996,7 +996,7 @@
     },
     "abort": {
       "migration_no_envoy_sources": "Inga Enphase Envoy-energisensorer är tillgängliga för migrering.",
-      "migration_no_targets": "Inga kompatibla Enphase Energy-sensorer är tillgängliga för migrering.",
+      "migration_no_targets": "Inga kompatibla Energy Manager for Enphase-sensorer är tillgängliga för migrering.",
       "migration_partial_failure": "Migreringen stoppade efter delvis slutförande.\n\nSlutförda mappningar:\n{completed_mappings}\n\nMisslyckades vid bearbetning av `{failed_entity_id}`: {failure_reason}\n\nÅterställ från säkerhetskopia om resultatet inte är acceptabelt.",
       "grid_profile_unavailable": "Nätprofilstyrning är inte tillgänglig.",
       "grid_profile_installer_required": "Enphase nekade behörighet att ändra nätprofilen.",
@@ -1006,8 +1006,8 @@
       "grid_profile_session_expired": "Enlighten-sessionen har gått ut eller avvisats. Öppna Autentisering, autentisera igen och försök sedan på nytt."
     },
     "create_entry": {
-      "migration_success": "Migreringen är klar. Enphase Energy äger nu de valda källentitets-ID:na. Kontrollera Energy-instrumentpanelen och Developer Tools > Statistics efter nästa uppdatering.",
-      "migration_success_reload_needed": "Migreringen är klar, men en eller flera integrationer kunde inte laddas om automatiskt. Ladda om Enphase Energy och Enphase Envoy manuellt vid behov och kontrollera sedan Energy-instrumentpanelen och Developer Tools > Statistics."
+      "migration_success": "Migreringen är klar. Energy Manager for Enphase äger nu de valda källentitets-ID:na. Kontrollera Energy-instrumentpanelen och Developer Tools > Statistics efter nästa uppdatering.",
+      "migration_success_reload_needed": "Migreringen är klar, men en eller flera integrationer kunde inte laddas om automatiskt. Ladda om Energy Manager for Enphase och Enphase Envoy manuellt vid behov och kontrollera sedan Energy-instrumentpanelen och Developer Tools > Statistics."
     }
   },
   "selector": {
@@ -3036,51 +3036,51 @@
       "description": "Vissa tjänster är otillgängliga för anläggning {site_id}. Nya försök görs automatiskt."
     },
     "reauth_required": {
-      "title": "Enphase Energy behöver omautentisering",
+      "title": "Energy Manager for Enphase behöver omautentisering",
       "description": "Plats {site_id} kräver uppdaterade sessionshuvuden. Vänligen omautentisera."
     },
     "auth_blocked": {
-      "title": "Enphase Energy-autentisering är tillfälligt blockerad",
+      "title": "Energy Manager for Enphase-autentisering är tillfälligt blockerad",
       "description": "Enphase verkar tillfälligt blockera autentisering för plats {site_id}. Automatiska försök är pausade till {blocked_until}. En lyckad manuell återautentisering kan ta bort blockeringen tidigare."
     },
     "too_many_active_sessions": {
-      "title": "Enphase Energy har för många aktiva sessioner",
+      "title": "Energy Manager for Enphase har för många aktiva sessioner",
       "description": "Enphase avvisade autentisering för platsen {site_id} eftersom kontot har för många aktiva sessioner. Automatiska försök är pausade till {blocked_until}. Logga ut från andra Enphase-app- eller webbläsarsessioner och försök sedan autentisera igen."
     },
     "rate_limited": {
-      "title": "Enphase Energy är frekvensbegränsad",
+      "title": "Energy Manager for Enphase är frekvensbegränsad",
       "description": "Moln-API:t returnerade frekvensbegränsning. Avfrågningen saktas ned till {backoff_ends}."
     },
     "cloud_unreachable": {
-      "title": "Enphase Energy-moln inte nåbart",
+      "title": "Energy Manager for Enphase-moln inte nåbart",
       "description": "Home Assistant kan inte nå Enphase-molnet för plats {site_id}. Pollning saktar ned automatiskt; kontrollera tjänstestatusen och ditt nätverk."
     },
     "cloud_dns_resolution": {
-      "title": "Enphase Energy DNS-upplösningsfel",
+      "title": "Energy Manager for Enphase DNS-upplösningsfel",
       "description": "Home Assistant kunde inte lösa enlighten.enphaseenergy.com för plats {site_id}. Kontrollera din DNS-resolver eller internetanslutning."
     },
     "cloud_service_unavailable": {
-      "title": "Enphase Energy-molnfel",
+      "title": "Energy Manager for Enphase-molnfel",
       "description": "Enphase-molnet för plats {site_id} svarar med fel. Pollningen backar automatiskt; kontrollera tjänstestatus eller användningsgränser."
     },
     "scheduler_unavailable": {
-      "title": "Enphase Energy-schemaläggare är inte tillgänglig",
+      "title": "Energy Manager for Enphase-schemaläggare är inte tillgänglig",
       "description": "Enphase-schemaläggningstjänsten för anläggning {site_id} är inte tillgänglig. Val av laddningsläge och schemasynkronisering är tillfälligt inaktiverade."
     },
     "session_history_unavailable": {
-      "title": "Enphase Energy-sessionshistorik är inte tillgänglig",
+      "title": "Energy Manager for Enphase-sessionshistorik är inte tillgänglig",
       "description": "Enphase sessionshistoriktjänst för anläggning {site_id} är inte tillgänglig. Sessionshistoriksensorer visar cachad data tills tjänsten återställs."
     },
     "site_energy_unavailable": {
-      "title": "Enphase Energy-platsenergi är inte tillgänglig",
+      "title": "Energy Manager for Enphase-platsenergi är inte tillgänglig",
       "description": "Enphase livstidsenergitjänst för anläggning {site_id} är inte tillgänglig. Platsens energisensorer visar cachad data tills tjänsten återställs."
     },
     "auth_settings_unavailable": {
-      "title": "Enphase Energy-autentiseringsinställningar är inte tillgängliga",
+      "title": "Energy Manager for Enphase-autentiseringsinställningar är inte tillgängliga",
       "description": "Enphase-laddningsautentiseringstjänsten för anläggning {site_id} är inte tillgänglig. Appautentiseringskontroller är tillfälligt inaktiverade."
     },
     "battery_profile_pending": {
-      "title": "Ändringen av batteriprofilen i Enphase Energy kräver åtgärd",
+      "title": "Ändringen av batteriprofilen i Energy Manager for Enphase kräver åtgärd",
       "fix_flow": {
         "step": {
           "init": {
@@ -3130,7 +3130,7 @@
       }
     },
     "hems_auth_degraded": {
-      "title": "Enphase Energy HEMS är tillfälligt pausat",
+      "title": "Energy Manager for Enphase HEMS är tillfälligt pausat",
       "description": "Heat Pump/HEMS-pollning för plats {site_id} är pausad till {backoff_until} efter {failure_count} auth-liknande fel ({reason}). Wallbox, batteri, gateway och andra data kan fortsätta. Inaktivera Heat Pump-enhetsgruppen eller använd Clear HEMS Auth Backoff när Enphase har återhämtat sig."
     },
     "active_system_event": {
@@ -3277,7 +3277,7 @@
   "services": {
     "start_charging": {
       "name": "Starta laddning",
-      "description": "Starta laddning på den valda Enphase Energy-laddaren.",
+      "description": "Starta laddning på den valda Energy Manager for Enphase-laddaren.",
       "sections": {
         "advanced": {
           "name": "Avancerade alternativ"
@@ -3296,7 +3296,7 @@
     },
     "stop_charging": {
       "name": "Stoppa laddning",
-      "description": "Stoppa laddning på den valda Enphase Energy-laddaren."
+      "description": "Stoppa laddning på den valda Energy Manager for Enphase-laddaren."
     },
     "trigger_message": {
       "name": "Utlös OCPP-meddelande",

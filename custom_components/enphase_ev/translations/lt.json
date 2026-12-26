@@ -31,7 +31,7 @@
   "config": {
     "step": {
       "user": {
-        "title": "Enphase Energy",
+        "title": "Energy Manager for Enphase",
         "description": "Prisijunkite naudodami Enlighten prisijungimo duomenis.",
         "data": {
           "email": "El. paštas",
@@ -578,7 +578,7 @@
   "options": {
     "step": {
       "init": {
-        "title": "Enphase Energy parinktys",
+        "title": "Energy Manager for Enphase parinktys",
         "description": "Pasirinkite, ką norite daryti su šiuo integracijos įrašu.",
         "menu_options": {
           "settings": "Apklausa",
@@ -732,7 +732,7 @@
       },
       "migrate_envoy_intro": {
         "title": "Perkelti Envoy istoriją",
-        "description": "Šis vedlys perkelia pasirinktus Enphase Envoy energijos objektų ID į atitinkamus Enphase Energy jutiklius.\n\nHome Assistant Energy istorija susieta su objekto ID, naudojamu ilgalaikei statistikai.\n\nPrieš tęsdami sukurkite visą Home Assistant atsarginę kopiją.\n\nMigruokite tik jutiklius, kurie žymi tą pačią sukauptą bendrą energiją.\n\nPasirinkta Envoy integracija bus laikinai iškrauta, kol bus perpriskirti objektų ID, o po migracijos bus atkurta.\n\nTai atnaujina objektų registrą ir negali būti automatiškai atšaukta.\n\nPasirinktas Envoy šaltinis: **{source_title}**.",
+        "description": "Šis vedlys perkelia pasirinktus Enphase Envoy energijos objektų ID į atitinkamus Energy Manager for Enphase jutiklius.\n\nHome Assistant Energy istorija susieta su objekto ID, naudojamu ilgalaikei statistikai.\n\nPrieš tęsdami sukurkite visą Home Assistant atsarginę kopiją.\n\nMigruokite tik jutiklius, kurie žymi tą pačią sukauptą bendrą energiją.\n\nPasirinkta Envoy integracija bus laikinai iškrauta, kol bus perpriskirti objektų ID, o po migracijos bus atkurta.\n\nTai atnaujina objektų registrą ir negali būti automatiškai atšaukta.\n\nPasirinktas Envoy šaltinis: **{source_title}**.",
         "data": {
           "backup_confirmed": "Turiu naują Home Assistant atsarginę kopiją"
         }
@@ -759,7 +759,7 @@
       },
       "migrate_envoy_confirm": {
         "title": "Patvirtinti Envoy istorijos migraciją",
-        "description": "Pasirinkti šaltinio objektai bus pervadinti į archyvuotus senus objektų identifikatorius.\n\nTuomet Enphase Energy objektai bus pervadinti į pradinius šaltinio objektų identifikatorius.\n\nJei kuris nors susiejimas neteisingas, atšaukite dabar. Atkūrimas iš atsarginės kopijos yra saugiausias būdas grįžti atgal.\n\n{mapping_preview}{warning_preview}",
+        "description": "Pasirinkti šaltinio objektai bus pervadinti į archyvuotus senus objektų identifikatorius.\n\nTuomet Energy Manager for Enphase objektai bus pervadinti į pradinius šaltinio objektų identifikatorius.\n\nJei kuris nors susiejimas neteisingas, atšaukite dabar. Atkūrimas iš atsarginės kopijos yra saugiausias būdas grįžti atgal.\n\n{mapping_preview}{warning_preview}",
         "data": {
           "confirm_reassign": "Suprantu, kad pasirinkti šaltinio objektų identifikatoriai bus priskirti iš naujo",
           "disable_archived_envoy_sensors": "Išjungti archyvuotus šaltinio jutiklius po migracijos"
@@ -996,7 +996,7 @@
     },
     "abort": {
       "migration_no_envoy_sources": "Nėra Enphase Envoy energijos jutiklių, kuriuos būtų galima migruoti.",
-      "migration_no_targets": "Nėra suderinamų Enphase Energy jutiklių, kuriuos būtų galima migruoti.",
+      "migration_no_targets": "Nėra suderinamų Energy Manager for Enphase jutiklių, kuriuos būtų galima migruoti.",
       "migration_partial_failure": "Migracija sustojo po dalinio užbaigimo.\n\nUžbaigti susiejimai:\n{completed_mappings}\n\nNepavyko apdoroti `{failed_entity_id}`: {failure_reason}\n\nJei rezultatas netenkina, atkurkite atsarginę kopiją.",
       "grid_profile_unavailable": "Tinklo profilio valdymas nepasiekiamas.",
       "grid_profile_installer_required": "„Enphase“ nesuteikė leidimo pakeisti tinklo profilio.",
@@ -1006,8 +1006,8 @@
       "grid_profile_session_expired": "Enlighten seansas baigėsi arba buvo atmestas. Atidarykite Autentifikavimas, autentifikuokitės iš naujo ir bandykite dar kartą."
     },
     "create_entry": {
-      "migration_success": "Migracija baigta. Enphase Energy dabar naudoja pasirinktus šaltinio objektų identifikatorius. Po kito atnaujinimo patikrinkite Energy skydelį ir Developer Tools > Statistics.",
-      "migration_success_reload_needed": "Migracija baigta, tačiau viena ar daugiau integracijų nebuvo automatiškai įkeltos iš naujo. Jei reikia, rankiniu būdu iš naujo įkelkite Enphase Energy ir Enphase Envoy, tada patikrinkite Energy skydelį ir Developer Tools > Statistics."
+      "migration_success": "Migracija baigta. Energy Manager for Enphase dabar naudoja pasirinktus šaltinio objektų identifikatorius. Po kito atnaujinimo patikrinkite Energy skydelį ir Developer Tools > Statistics.",
+      "migration_success_reload_needed": "Migracija baigta, tačiau viena ar daugiau integracijų nebuvo automatiškai įkeltos iš naujo. Jei reikia, rankiniu būdu iš naujo įkelkite Energy Manager for Enphase ir Enphase Envoy, tada patikrinkite Energy skydelį ir Developer Tools > Statistics."
     }
   },
   "selector": {
@@ -3036,51 +3036,51 @@
       "description": "Kai kurios objekto {site_id} paslaugos nepasiekiamos. Bandymai kartojami automatiškai."
     },
     "reauth_required": {
-      "title": "Enphase Energy reikia perautentifikavimo",
+      "title": "Energy Manager for Enphase reikia perautentifikavimo",
       "description": "Vietai {site_id} reikia atnaujintų sesijos antraščių. Prašome perautentifikuoti."
     },
     "auth_blocked": {
-      "title": "„Enphase Energy“ autentifikavimas laikinai užblokuotas",
+      "title": "„Energy Manager for Enphase“ autentifikavimas laikinai užblokuotas",
       "description": "Atrodo, kad Enphase laikinai blokuoja vietos {site_id} autentifikavimą. Automatiniai bandymai pristabdyti iki {blocked_until}. Sėkmingas rankinis pakartotinis autentifikavimas gali panaikinti bloką anksčiau."
     },
     "too_many_active_sessions": {
-      "title": "Enphase Energy turi per daug aktyvių seansų",
+      "title": "Energy Manager for Enphase turi per daug aktyvių seansų",
       "description": "Enphase atmetė vietos {site_id} autentifikavimą, nes paskyroje yra per daug aktyvių seansų. Automatiniai pakartotiniai bandymai pristabdyti iki {blocked_until}. Atsijunkite nuo kitų Enphase programos ar naršyklės seansų ir tada bandykite autentifikuoti iš naujo."
     },
     "rate_limited": {
-      "title": "Enphase Energy ribojamas",
+      "title": "Energy Manager for Enphase ribojamas",
       "description": "Debesijos API grąžino užklausų dažnio ribojimą. Apklausos bus sulėtintos iki {backoff_ends}."
     },
     "cloud_unreachable": {
-      "title": "Enphase Energy debesis nepasiekiamas",
+      "title": "Energy Manager for Enphase debesis nepasiekiamas",
       "description": "Home Assistant negali pasiekti Enphase debesies vietai {site_id}. Apklausos greitis automatiškai sumažėja; patikrinkite paslaugos būseną ir tinklą."
     },
     "cloud_dns_resolution": {
-      "title": "Enphase Energy DNS išsprendimo klaida",
+      "title": "Energy Manager for Enphase DNS išsprendimo klaida",
       "description": "Home Assistant nepavyko išspręsti enlighten.enphaseenergy.com vietai {site_id}. Patikrinkite DNS sprendiklį arba interneto ryšį."
     },
     "cloud_service_unavailable": {
-      "title": "Enphase Energy debesies klaidos",
+      "title": "Energy Manager for Enphase debesies klaidos",
       "description": "Enphase debesis vietai {site_id} atsako klaidomis. Apklausos intervalas automatiškai mažinamas; patikrinkite paslaugos būseną arba naudojimo limitus."
     },
     "scheduler_unavailable": {
-      "title": "Enphase Energy planuoklis nepasiekiamas",
+      "title": "Energy Manager for Enphase planuoklis nepasiekiamas",
       "description": "Vietos {site_id} Enphase planavimo paslauga nepasiekiama. Įkrovimo režimo pasirinkimas ir tvarkaraščio sinchronizavimas laikinai išjungti."
     },
     "session_history_unavailable": {
-      "title": "„Enphase Energy“ seanso istorija nepasiekiama",
+      "title": "„Energy Manager for Enphase“ seanso istorija nepasiekiama",
       "description": "Vietos {site_id} „Enphase“ seanso istorijos paslauga nepasiekiama. Seanso istorijos jutikliai rodys talpykloje saugomus duomenis, kol paslauga bus atkurta."
     },
     "site_energy_unavailable": {
-      "title": "Enphase Energy vietos energija nepasiekiama",
+      "title": "Energy Manager for Enphase vietos energija nepasiekiama",
       "description": "Vietos {site_id} „Enphase“ visą gyvenimą trunkančios energijos paslauga nepasiekiama. Vietos energijos jutikliai rodys talpykloje saugomus duomenis, kol paslauga bus atkurta."
     },
     "auth_settings_unavailable": {
-      "title": "Enphase Energy autentifikavimo nustatymai nepasiekiami",
+      "title": "Energy Manager for Enphase autentifikavimo nustatymai nepasiekiami",
       "description": "„Enphase“ įkroviklio autentifikavimo nustatymų paslauga vietoje {site_id} nepasiekiama. Programų autentifikavimo valdikliai laikinai išjungti."
     },
     "battery_profile_pending": {
-      "title": "Reikia patikrinti „Enphase Energy“ akumuliatoriaus profilio pakeitimą",
+      "title": "Reikia patikrinti „Energy Manager for Enphase“ akumuliatoriaus profilio pakeitimą",
       "fix_flow": {
         "step": {
           "init": {
@@ -3130,7 +3130,7 @@
       }
     },
     "hems_auth_degraded": {
-      "title": "Enphase Energy HEMS laikinai pristabdyta",
+      "title": "Energy Manager for Enphase HEMS laikinai pristabdyta",
       "description": "Heat Pump/HEMS apklausa vietai {site_id} pristabdyta iki {backoff_until} po {failure_count} autentifikavimo tipo klaidų ({reason}). Wallbox, baterija, šliuzas ir kiti duomenys gali tęstis. Išjunkite Heat Pump įrenginių grupę arba naudokite Clear HEMS Auth Backoff, kai Enphase atsigaus."
     },
     "active_system_event": {
@@ -3277,7 +3277,7 @@
   "services": {
     "start_charging": {
       "name": "Pradėti įkrovimą",
-      "description": "Pradėti įkrovimą pasirinktame Enphase Energy įkroviklyje.",
+      "description": "Pradėti įkrovimą pasirinktame Energy Manager for Enphase įkroviklyje.",
       "sections": {
         "advanced": {
           "name": "Išplėstinės parinktys"
@@ -3296,7 +3296,7 @@
     },
     "stop_charging": {
       "name": "Sustabdyti įkrovimą",
-      "description": "Sustabdyti įkrovimą pasirinktame Enphase Energy įkroviklyje."
+      "description": "Sustabdyti įkrovimą pasirinktame Energy Manager for Enphase įkroviklyje."
     },
     "trigger_message": {
       "name": "Suaktyvinti OCPP pranešimą",

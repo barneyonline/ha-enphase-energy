@@ -31,7 +31,7 @@
   "config": {
     "step": {
       "user": {
-        "title": "Enphase Energy",
+        "title": "Energy Manager for Enphase",
         "description": "Sign in with your Enlighten credentials.",
         "data": {
           "email": "Email",
@@ -578,7 +578,7 @@
   "options": {
     "step": {
       "init": {
-        "title": "Enphase Energy Options",
+        "title": "Energy Manager for Enphase Options",
         "description": "Choose what to do with this integration entry.",
         "menu_options": {
           "settings": "Polling",
@@ -795,7 +795,7 @@
       },
       "migrate_envoy_intro": {
         "title": "Migrate Envoy History",
-        "description": "This assistant reassigns selected Enphase Envoy energy entity IDs to matching Enphase Energy sensors.\n\nHome Assistant Energy history is tied to the entity ID used for long-term statistics.\n\nCreate a full Home Assistant backup before continuing.\n\nOnly migrate sensors that represent the same cumulative energy total.\n\nThe selected Envoy integration will be temporarily unloaded while entity IDs are reassigned, then restored after the migration.\n\nThis updates the entity registry and cannot be reversed automatically.\n\nSelected Envoy source: **{source_title}**.",
+        "description": "This assistant reassigns selected Enphase Envoy energy entity IDs to matching Energy Manager for Enphase sensors.\n\nHome Assistant Energy history is tied to the entity ID used for long-term statistics.\n\nCreate a full Home Assistant backup before continuing.\n\nOnly migrate sensors that represent the same cumulative energy total.\n\nThe selected Envoy integration will be temporarily unloaded while entity IDs are reassigned, then restored after the migration.\n\nThis updates the entity registry and cannot be reversed automatically.\n\nSelected Envoy source: **{source_title}**.",
         "data": {
           "backup_confirmed": "I have a recent Home Assistant backup"
         }
@@ -812,17 +812,17 @@
           "battery_discharge": "Battery discharge"
         },
         "data_description": {
-          "solar_production": "Assign a cumulative production total to the Enphase Energy Site Solar Production sensor. Do not choose daily energy or live power.",
-          "consumption": "Assign a cumulative consumption total to the Enphase Energy Site Consumption sensor. Do not choose daily energy or live power.",
-          "grid_import": "Assign a cumulative grid import total to the Enphase Energy Site Grid Import sensor. Do not choose daily energy or live power.",
-          "grid_export": "Assign a cumulative grid export total to the Enphase Energy Site Grid Export sensor. Do not choose daily energy or live power.",
-          "battery_charge": "Assign a cumulative battery charge total to the Enphase Energy Site Battery Charge sensor. Do not choose daily energy or live power.",
-          "battery_discharge": "Assign a cumulative battery discharge total to the Enphase Energy Site Battery Discharge sensor. Do not choose daily energy or live power."
+          "solar_production": "Assign a cumulative production total to the Energy Manager for Enphase Site Solar Production sensor. Do not choose daily energy or live power.",
+          "consumption": "Assign a cumulative consumption total to the Energy Manager for Enphase Site Consumption sensor. Do not choose daily energy or live power.",
+          "grid_import": "Assign a cumulative grid import total to the Energy Manager for Enphase Site Grid Import sensor. Do not choose daily energy or live power.",
+          "grid_export": "Assign a cumulative grid export total to the Energy Manager for Enphase Site Grid Export sensor. Do not choose daily energy or live power.",
+          "battery_charge": "Assign a cumulative battery charge total to the Energy Manager for Enphase Site Battery Charge sensor. Do not choose daily energy or live power.",
+          "battery_discharge": "Assign a cumulative battery discharge total to the Energy Manager for Enphase Site Battery Discharge sensor. Do not choose daily energy or live power."
         }
       },
       "migrate_envoy_confirm": {
         "title": "Confirm Envoy History Migration",
-        "description": "The selected source entities will be renamed to archived legacy entity IDs.\n\nThe Enphase Energy entities will then be renamed to the original source entity IDs.\n\nIf any mapping is wrong, cancel now. Restoring from backup is the safest rollback.\n\n{mapping_preview}{warning_preview}",
+        "description": "The selected source entities will be renamed to archived legacy entity IDs.\n\nThe Energy Manager for Enphase entities will then be renamed to the original source entity IDs.\n\nIf any mapping is wrong, cancel now. Restoring from backup is the safest rollback.\n\n{mapping_preview}{warning_preview}",
         "data": {
           "confirm_reassign": "I understand the selected source entity IDs will be reassigned",
           "disable_archived_envoy_sensors": "Disable archived source sensors after migration"
@@ -996,7 +996,7 @@
     },
     "abort": {
       "migration_no_envoy_sources": "No Enphase Envoy energy sensors are available to migrate.",
-      "migration_no_targets": "No compatible Enphase Energy site sensors are available for migration.",
+      "migration_no_targets": "No compatible Energy Manager for Enphase site sensors are available for migration.",
       "migration_partial_failure": "The migration stopped after partial completion.\n\nCompleted mappings:\n{completed_mappings}\n\nFailed while processing `{failed_entity_id}`: {failure_reason}\n\nRestore from backup if the result is not acceptable.",
       "grid_profile_unavailable": "Grid profile control is unavailable.",
       "grid_profile_installer_required": "Enphase denied permission to change the Grid Profile.",
@@ -1006,8 +1006,8 @@
       "grid_profile_session_expired": "The Enlighten session has expired or was rejected. Open Configure → Authentication, select Start reauthentication, complete the login, then try again."
     },
     "create_entry": {
-      "migration_success": "Migration complete. Enphase Energy now owns the selected source entity IDs. Verify the Energy dashboard and Developer Tools > Statistics after the next refresh.",
-      "migration_success_reload_needed": "Migration complete, but one or more integrations could not be reloaded automatically. Reload Enphase Energy and Enphase Envoy manually if needed, then verify the Energy dashboard and Developer Tools > Statistics."
+      "migration_success": "Migration complete. Energy Manager for Enphase now owns the selected source entity IDs. Verify the Energy dashboard and Developer Tools > Statistics after the next refresh.",
+      "migration_success_reload_needed": "Migration complete, but one or more integrations could not be reloaded automatically. Reload Energy Manager for Enphase and Enphase Envoy manually if needed, then verify the Energy dashboard and Developer Tools > Statistics."
     }
   },
   "selector": {
@@ -3036,51 +3036,51 @@
       "description": "Some services are unavailable for site {site_id}. Automatic retries are in progress."
     },
     "reauth_required": {
-      "title": "Enphase Energy needs reauthentication",
+      "title": "Energy Manager for Enphase needs reauthentication",
       "description": "Site {site_id} requires updated session headers. Please reauthenticate."
     },
     "auth_blocked": {
-      "title": "Enphase Energy authentication temporarily blocked",
+      "title": "Energy Manager for Enphase authentication temporarily blocked",
       "description": "Enphase appears to be temporarily blocking authentication for site {site_id}. Automatic retries are paused until {blocked_until}. A successful manual reauthentication can clear this earlier."
     },
     "too_many_active_sessions": {
-      "title": "Enphase Energy has too many active sessions",
+      "title": "Energy Manager for Enphase has too many active sessions",
       "description": "Enphase rejected authentication for site {site_id} because too many account sessions are active. Automatic retries are paused until {blocked_until}. Sign out of other Enphase app or browser sessions, then retry reauthentication."
     },
     "rate_limited": {
-      "title": "Enphase Energy is rate limited",
+      "title": "Energy Manager for Enphase is rate limited",
       "description": "The cloud API returned rate limiting. Polling will slow until {backoff_ends}."
     },
     "cloud_unreachable": {
-      "title": "Enphase Energy cloud unreachable",
+      "title": "Energy Manager for Enphase cloud unreachable",
       "description": "Home Assistant cannot reach the Enphase cloud for site {site_id}. Polling slows automatically; verify the service status and your network."
     },
     "cloud_dns_resolution": {
-      "title": "Enphase Energy DNS resolution failure",
+      "title": "Energy Manager for Enphase DNS resolution failure",
       "description": "Home Assistant could not resolve enlighten.enphaseenergy.com for site {site_id}. Check your DNS resolver or internet connection."
     },
     "cloud_service_unavailable": {
-      "title": "Enphase Energy cloud errors",
+      "title": "Energy Manager for Enphase cloud errors",
       "description": "The Enphase cloud for site {site_id} is responding with errors. Polling is backing off automatically; check the service status or usage limits."
     },
     "scheduler_unavailable": {
-      "title": "Enphase Energy scheduler unavailable",
+      "title": "Energy Manager for Enphase scheduler unavailable",
       "description": "The Enphase scheduler service for site {site_id} is unavailable. Charge mode selection and schedule syncing are temporarily disabled."
     },
     "session_history_unavailable": {
-      "title": "Enphase Energy session history unavailable",
+      "title": "Energy Manager for Enphase session history unavailable",
       "description": "The Enphase session history service for site {site_id} is unavailable. Session history sensors will show cached data until the service recovers."
     },
     "site_energy_unavailable": {
-      "title": "Enphase Energy site energy unavailable",
+      "title": "Energy Manager for Enphase site energy unavailable",
       "description": "The Enphase lifetime energy service for site {site_id} is unavailable. Site energy sensors will show cached data until the service recovers."
     },
     "auth_settings_unavailable": {
-      "title": "Enphase Energy authentication settings unavailable",
+      "title": "Energy Manager for Enphase authentication settings unavailable",
       "description": "The Enphase charger authentication settings service for site {site_id} is unavailable. App authentication controls are temporarily disabled."
     },
     "battery_profile_pending": {
-      "title": "Enphase Energy battery profile change needs attention",
+      "title": "Energy Manager for Enphase battery profile change needs attention",
       "fix_flow": {
         "step": {
           "init": {
@@ -3130,7 +3130,7 @@
       }
     },
     "hems_auth_degraded": {
-      "title": "Enphase Energy HEMS temporarily paused",
+      "title": "Energy Manager for Enphase HEMS temporarily paused",
       "description": "Heat Pump/HEMS polling for site {site_id} is paused until {backoff_until} after {failure_count} auth-like failures ({reason}). Wallbox, battery, gateway, and other data can continue. Disable the Heat Pump device group to stop HEMS polling, or use Clear HEMS Auth Backoff after Enphase recovers."
     },
     "active_system_event": {
@@ -3277,7 +3277,7 @@
   "services": {
     "start_charging": {
       "name": "Start Charging",
-      "description": "Start charging on the selected Enphase Energy charger.",
+      "description": "Start charging on the selected Energy Manager for Enphase charger.",
       "sections": {
         "advanced": {
           "name": "Advanced options"
@@ -3296,7 +3296,7 @@
     },
     "stop_charging": {
       "name": "Stop Charging",
-      "description": "Stop charging on the selected Enphase Energy charger."
+      "description": "Stop charging on the selected Energy Manager for Enphase charger."
     },
     "trigger_message": {
       "name": "Trigger OCPP Message",

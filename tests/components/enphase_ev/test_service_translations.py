@@ -68,7 +68,7 @@ def _intentional_identical_translation(
 ) -> bool:
     """Return whether an English-identical value is valid in this locale."""
 
-    if path == "config.step.user.title" and value == "Enphase Energy":
+    if path == "config.step.user.title" and value == "Energy Manager for Enphase":
         return True
     if path == "entity.switch.power_match.name" and value == "PowerMatch":
         return True

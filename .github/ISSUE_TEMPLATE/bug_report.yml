@@ -1,5 +1,5 @@
 name: Bug report
-description: Report a reproducible problem in the Enphase Energy integration
+description: Report a reproducible problem in the Energy Manager for Enphase integration
 title: "[Bug]: "
 labels:
   - bug
@@ -8,7 +8,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        Use this form for regressions, incorrect behavior, broken entities, missing updates, failed controls, repair issues, or diagnostics/export problems in the Enphase Energy integration.
+        Use this form for regressions, incorrect behavior, broken entities, missing updates, failed controls, repair issues, or diagnostics/export problems in the Energy Manager for Enphase integration.
 
         Before filing:
         - Update to the latest integration release available to you.
@@ -41,7 +41,7 @@ body:
     id: integration_version
     attributes:
       label: Integration version
-      description: Enter the version shown in Home Assistant for Enphase Energy.
+      description: Enter the version shown in Home Assistant for Energy Manager for Enphase.
       placeholder: "2.0.0"
     validations:
       required: true
@@ -134,7 +134,7 @@ body:
 
         Config-entry diagnostics:
         1. In Home Assistant, open `Settings -> Devices & Services -> Integrations`.
-        2. Select `Enphase Energy`.
+        2. Select `Energy Manager for Enphase`.
         3. Use the integration menu and choose `Download diagnostics`.
 
         Device diagnostics:

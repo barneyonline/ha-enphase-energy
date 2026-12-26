@@ -31,7 +31,7 @@
   "config": {
     "step": {
       "user": {
-        "title": "Enphase Energy",
+        "title": "Energy Manager for Enphase",
         "description": "Meld je aan met je Enlighten-inloggegevens.",
         "data": {
           "email": "E-mail",
@@ -578,7 +578,7 @@
   "options": {
     "step": {
       "init": {
-        "title": "Enphase Energy-opties",
+        "title": "Energy Manager for Enphase-opties",
         "description": "Kies wat je met deze integratie-invoer wilt doen.",
         "menu_options": {
           "settings": "Opvragen",
@@ -732,7 +732,7 @@
       },
       "migrate_envoy_intro": {
         "title": "Envoy-geschiedenis migreren",
-        "description": "Deze assistent wijst geselecteerde energie-entiteit-ID’s van Enphase Envoy opnieuw toe aan overeenkomende Enphase Energy-sensoren.\n\nDe geschiedenis van Home Assistant Energy is gekoppeld aan de entiteit-ID die voor langetermijnstatistieken wordt gebruikt.\n\nMaak een volledige back-up van Home Assistant voordat je doorgaat.\n\nMigreer alleen sensoren die dezelfde cumulatieve energietotaal vertegenwoordigen.\n\nDe geselecteerde Envoy-integratie wordt tijdelijk ontladen terwijl de entiteit-ID’s opnieuw worden toegewezen en daarna na de migratie hersteld.\n\nHiermee wordt het entiteitenregister bijgewerkt en dit kan niet automatisch ongedaan worden gemaakt.\n\nGeselecteerde Envoy-bron: **{source_title}**.",
+        "description": "Deze assistent wijst geselecteerde energie-entiteit-ID’s van Enphase Envoy opnieuw toe aan overeenkomende Energy Manager for Enphase-sensoren.\n\nDe geschiedenis van Home Assistant Energy is gekoppeld aan de entiteit-ID die voor langetermijnstatistieken wordt gebruikt.\n\nMaak een volledige back-up van Home Assistant voordat je doorgaat.\n\nMigreer alleen sensoren die dezelfde cumulatieve energietotaal vertegenwoordigen.\n\nDe geselecteerde Envoy-integratie wordt tijdelijk ontladen terwijl de entiteit-ID’s opnieuw worden toegewezen en daarna na de migratie hersteld.\n\nHiermee wordt het entiteitenregister bijgewerkt en dit kan niet automatisch ongedaan worden gemaakt.\n\nGeselecteerde Envoy-bron: **{source_title}**.",
         "data": {
           "backup_confirmed": "Ik heb een recente Home Assistant-back-up"
         }
@@ -759,7 +759,7 @@
       },
       "migrate_envoy_confirm": {
         "title": "Migratie van Envoy-geschiedenis bevestigen",
-        "description": "De geselecteerde bron-entiteiten worden hernoemd naar gearchiveerde oude entiteits-ID's.\n\nDe Enphase Energy-entiteiten worden daarna hernoemd naar de oorspronkelijke bron-entiteits-ID's.\n\nAls een koppeling onjuist is, annuleer dan nu. Herstellen vanaf een back-up is de veiligste manier om terug te draaien.\n\n{mapping_preview}{warning_preview}",
+        "description": "De geselecteerde bron-entiteiten worden hernoemd naar gearchiveerde oude entiteits-ID's.\n\nDe Energy Manager for Enphase-entiteiten worden daarna hernoemd naar de oorspronkelijke bron-entiteits-ID's.\n\nAls een koppeling onjuist is, annuleer dan nu. Herstellen vanaf een back-up is de veiligste manier om terug te draaien.\n\n{mapping_preview}{warning_preview}",
         "data": {
           "confirm_reassign": "Ik begrijp dat de geselecteerde bron-entiteits-ID's opnieuw worden toegewezen",
           "disable_archived_envoy_sensors": "Gearchiveerde bronsensoren uitschakelen na de migratie"
@@ -996,7 +996,7 @@
     },
     "abort": {
       "migration_no_envoy_sources": "Er zijn geen Enphase Envoy-energiesensoren beschikbaar om te migreren.",
-      "migration_no_targets": "Er zijn geen compatibele Enphase Energy-sensoren beschikbaar om te migreren.",
+      "migration_no_targets": "Er zijn geen compatibele Energy Manager for Enphase-sensoren beschikbaar om te migreren.",
       "migration_partial_failure": "De migratie is gestopt na gedeeltelijke voltooiing.\n\nVoltooide koppelingen:\n{completed_mappings}\n\nMislukt tijdens verwerken van `{failed_entity_id}`: {failure_reason}\n\nHerstel vanaf een back-up als het resultaat niet acceptabel is.",
       "grid_profile_unavailable": "Netprofielbeheer is niet beschikbaar.",
       "grid_profile_installer_required": "Enphase heeft geen toestemming gegeven om het netprofiel te wijzigen.",
@@ -1006,8 +1006,8 @@
       "grid_profile_session_expired": "De Enlighten-sessie is verlopen of geweigerd. Open Authenticatie, meld u opnieuw aan en probeer het opnieuw."
     },
     "create_entry": {
-      "migration_success": "Migratie voltooid. Enphase Energy bezit nu de geselecteerde bron-entiteits-ID's. Controleer het Energy-dashboard en Developer Tools > Statistics na de volgende vernieuwing.",
-      "migration_success_reload_needed": "De migratie is voltooid, maar een of meer integraties konden niet automatisch opnieuw worden geladen. Laad Enphase Energy en Enphase Envoy indien nodig handmatig opnieuw en controleer daarna het Energy-dashboard en Developer Tools > Statistics."
+      "migration_success": "Migratie voltooid. Energy Manager for Enphase bezit nu de geselecteerde bron-entiteits-ID's. Controleer het Energy-dashboard en Developer Tools > Statistics na de volgende vernieuwing.",
+      "migration_success_reload_needed": "De migratie is voltooid, maar een of meer integraties konden niet automatisch opnieuw worden geladen. Laad Energy Manager for Enphase en Enphase Envoy indien nodig handmatig opnieuw en controleer daarna het Energy-dashboard en Developer Tools > Statistics."
     }
   },
   "selector": {
@@ -3036,51 +3036,51 @@
       "description": "Enkele diensten zijn niet beschikbaar voor locatie {site_id}. Er wordt automatisch opnieuw geprobeerd."
     },
     "reauth_required": {
-      "title": "Enphase Energy vereist herauthenticatie",
+      "title": "Energy Manager for Enphase vereist herauthenticatie",
       "description": "Site {site_id} vereist bijgewerkte sessieheaders. Authenticeer opnieuw."
     },
     "auth_blocked": {
-      "title": "Enphase Energy-authenticatie is tijdelijk geblokkeerd",
+      "title": "Energy Manager for Enphase-authenticatie is tijdelijk geblokkeerd",
       "description": "Enphase lijkt de authenticatie voor site {site_id} tijdelijk te blokkeren. Automatische pogingen zijn gepauzeerd tot {blocked_until}. Een geslaagde handmatige herauthenticatie kan de blokkade eerder opheffen."
     },
     "too_many_active_sessions": {
-      "title": "Enphase Energy heeft te veel actieve sessies",
+      "title": "Energy Manager for Enphase heeft te veel actieve sessies",
       "description": "Enphase heeft de authenticatie voor locatie {site_id} geweigerd omdat er te veel accountsessies actief zijn. Automatische pogingen zijn gepauzeerd tot {blocked_until}. Meld u af bij andere Enphase-app- of browsersessies en probeer daarna opnieuw te authenticeren."
     },
     "rate_limited": {
-      "title": "Enphase Energy is door een snelheidslimiet beperkt",
+      "title": "Energy Manager for Enphase is door een snelheidslimiet beperkt",
       "description": "De cloud-API gaf een verzoekfrequentielimiet terug. Polling wordt vertraagd tot {backoff_ends}."
     },
     "cloud_unreachable": {
-      "title": "Enphase Energy cloud onbereikbaar",
+      "title": "Energy Manager for Enphase cloud onbereikbaar",
       "description": "Home Assistant kan de Enphase-cloud voor site {site_id} niet bereiken. Polling vertraagt automatisch; controleer de servicestatus en je netwerk."
     },
     "cloud_dns_resolution": {
-      "title": "Enphase Energy DNS-resolutiefout",
+      "title": "Energy Manager for Enphase DNS-resolutiefout",
       "description": "Home Assistant kon enlighten.enphaseenergy.com voor site {site_id} niet resolveren. Controleer je DNS-resolver of internetverbinding."
     },
     "cloud_service_unavailable": {
-      "title": "Enphase Energy cloudfouten",
+      "title": "Energy Manager for Enphase cloudfouten",
       "description": "De Enphase-cloud voor site {site_id} reageert met fouten. Polling schakelt automatisch terug; controleer de servicestatus of gebruikslimieten."
     },
     "scheduler_unavailable": {
-      "title": "Enphase Energy-planner niet beschikbaar",
+      "title": "Energy Manager for Enphase-planner niet beschikbaar",
       "description": "De Enphase-plannerservice voor site {site_id} is niet beschikbaar. Selectie van de oplaadmodus en geplande synchronisatie zijn tijdelijk uitgeschakeld."
     },
     "session_history_unavailable": {
-      "title": "Enphase Energy-sessiegeschiedenis niet beschikbaar",
+      "title": "Energy Manager for Enphase-sessiegeschiedenis niet beschikbaar",
       "description": "De Enphase-sessiegeschiedenisservice voor site {site_id} is niet beschikbaar. Sessiegeschiedenissensoren tonen gegevens in de cache totdat de service herstelt."
     },
     "site_energy_unavailable": {
-      "title": "Enphase Energy-site-energie niet beschikbaar",
+      "title": "Energy Manager for Enphase-site-energie niet beschikbaar",
       "description": "De Enphase levenslange energieservice voor locatie {site_id} is niet beschikbaar. Energiesensoren op de locatie tonen gegevens in de cache totdat de service is hersteld."
     },
     "auth_settings_unavailable": {
-      "title": "Enphase Energy-authenticatie-instellingen niet beschikbaar",
+      "title": "Energy Manager for Enphase-authenticatie-instellingen niet beschikbaar",
       "description": "De service voor authenticatie-instellingen van de Enphase-lader voor site {site_id} is niet beschikbaar. Controles voor app-verificatie zijn tijdelijk uitgeschakeld."
     },
     "battery_profile_pending": {
-      "title": "De wijziging van het batterijprofiel van Enphase Energy vereist aandacht",
+      "title": "De wijziging van het batterijprofiel van Energy Manager for Enphase vereist aandacht",
       "fix_flow": {
         "step": {
           "init": {
@@ -3130,7 +3130,7 @@
       }
     },
     "hems_auth_degraded": {
-      "title": "Enphase Energy HEMS tijdelijk gepauzeerd",
+      "title": "Energy Manager for Enphase HEMS tijdelijk gepauzeerd",
       "description": "Heat Pump/HEMS-polling voor site {site_id} is gepauzeerd tot {backoff_until} na {failure_count} auth-achtige fouten ({reason}). Wallbox, batterij, gateway en andere gegevens kunnen doorgaan. Schakel de Heat Pump-apparaatgroep uit of gebruik Clear HEMS Auth Backoff nadat Enphase is hersteld."
     },
     "active_system_event": {
@@ -3277,7 +3277,7 @@
   "services": {
     "start_charging": {
       "name": "Laden starten",
-      "description": "Start laden op de geselecteerde Enphase Energy-lader.",
+      "description": "Start laden op de geselecteerde Energy Manager for Enphase-lader.",
       "sections": {
         "advanced": {
           "name": "Geavanceerde opties"
@@ -3296,7 +3296,7 @@
     },
     "stop_charging": {
       "name": "Laden stoppen",
-      "description": "Stop laden op de geselecteerde Enphase Energy-lader."
+      "description": "Stop laden op de geselecteerde Energy Manager for Enphase-lader."
     },
     "trigger_message": {
       "name": "OCPP-bericht activeren",
