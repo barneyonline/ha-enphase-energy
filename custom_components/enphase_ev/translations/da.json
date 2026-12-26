@@ -2757,6 +2757,9 @@
       "app_authentication": {
         "name": "Godkendelse via app"
       },
+      "rfid_authentication": {
+        "name": "Godkendelse via RFID"
+      },
       "automatic_phase_switching": {
         "name": "Automatisk faseskift"
       },

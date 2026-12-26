@@ -2757,6 +2757,9 @@
       "app_authentication": {
         "name": "Autentēšana, izmantojot lietotni"
       },
+      "rfid_authentication": {
+        "name": "Autentifikācija ar RFID"
+      },
       "automatic_phase_switching": {
         "name": "Automātiska fāžu pārslēgšana"
       },

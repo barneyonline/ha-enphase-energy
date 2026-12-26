@@ -10850,3 +10850,28 @@ async def test_evse_response_body_failure_retains_provider_delay(endpoint, error
         await _read_evse_endpoint(client, endpoint)
     assert retry_after_delay(raised.value) == 3600
     assert not getattr(raised.value, "enphase_unreachable", False)
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+async def test_set_rfid_authentication_passes_single_setting(enabled) -> None:
+    client = _make_client()
+    value = "enabled" if enabled else "disabled"
+    response = {
+        "data": [
+            {
+                "key": AUTH_RFID_SETTING,
+                "value": value,
+                "reqValue": value,
+                "status": 1,
+            }
+        ]
+    }
+    client._json = _RequestMock(return_value=response)
+    assert await client.set_rfid_authentication("SN", enabled=enabled) == response
+    args, kwargs = client._json.await_args
+    assert args[0] == "PUT"
+    assert args[1].endswith("/ev_chargers/SN/ev_charger_config")
+    assert kwargs["json"] == [{"key": AUTH_RFID_SETTING, "value": value}]
+    expected_headers = client._today_json_headers()
+    expected_headers.update(client._control_headers())
+    assert kwargs["headers"] == expected_headers

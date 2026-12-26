@@ -2757,6 +2757,9 @@
       "app_authentication": {
         "name": "Hitelesítés az alkalmazáson keresztül"
       },
+      "rfid_authentication": {
+        "name": "Hitelesítés RFID-vel"
+      },
       "automatic_phase_switching": {
         "name": "Automatikus fázisváltás"
       },

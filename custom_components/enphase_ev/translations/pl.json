@@ -2757,6 +2757,9 @@
       "app_authentication": {
         "name": "Autoryzacja poprzez aplikację"
       },
+      "rfid_authentication": {
+        "name": "Uwierzytelnianie przez RFID"
+      },
       "automatic_phase_switching": {
         "name": "Automatyczne przełączanie faz"
       },

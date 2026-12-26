@@ -2219,6 +2219,11 @@ class EnphaseEVClient(MqttStreamSurface):
 
         return await api_evse_surface.set_app_authentication(self, sn, enabled=enabled)
 
+    async def set_rfid_authentication(self, sn: str, *, enabled: bool) -> JsonDict:
+        """Enable or disable session authentication via RFID."""
+
+        return await api_evse_surface.set_rfid_authentication(self, sn, enabled=enabled)
+
     async def set_automatic_phase_switching(
         self, sn: str, *, enabled: bool
     ) -> JsonDict:

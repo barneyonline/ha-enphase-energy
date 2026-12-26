@@ -2757,6 +2757,9 @@
       "app_authentication": {
         "name": "Todennus sovelluksen kautta"
       },
+      "rfid_authentication": {
+        "name": "Todennus RFID:n kautta"
+      },
       "automatic_phase_switching": {
         "name": "Automaattinen vaiheenvaihto"
       },

@@ -329,7 +329,10 @@ class ControlUpdates:
         # EVSE settings can confirm and publish before the coordinator replaces
         # its charger row. Use the latest observed setting across that boundary.
         key = (control, serial)
-        if control in ("green_battery", "app_authentication") and key in self.updates:
+        if (
+            control in ("green_battery", "app_authentication", "rfid_authentication")
+            and key in self.updates
+        ):
             observed = self.values[key].get("enabled")
             if isinstance(observed, bool):
                 return observed
@@ -568,7 +571,11 @@ def tracked_control(
                     check_capability,
                     stopping=stopping,
                     always_check=control
-                    in ("app_authentication", "automatic_phase_switching"),
+                    in (
+                        "app_authentication",
+                        "rfid_authentication",
+                        "automatic_phase_switching",
+                    ),
                 ):
                     return await func(*args, **kwargs)
 

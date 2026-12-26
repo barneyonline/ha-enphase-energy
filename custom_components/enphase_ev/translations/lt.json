@@ -2757,6 +2757,9 @@
       "app_authentication": {
         "name": "Auth per App"
       },
+      "rfid_authentication": {
+        "name": "Autentifikavimas per RFID"
+      },
       "automatic_phase_switching": {
         "name": "Automatinis fazių perjungimas"
       },

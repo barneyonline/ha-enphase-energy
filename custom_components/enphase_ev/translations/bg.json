@@ -2757,6 +2757,9 @@
       "app_authentication": {
         "name": "Удостоверяване чрез приложение"
       },
+      "rfid_authentication": {
+        "name": "Удостоверяване чрез RFID"
+      },
       "automatic_phase_switching": {
         "name": "Автоматично превключване на фазите"
       },

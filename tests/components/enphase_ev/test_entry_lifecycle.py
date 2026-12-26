@@ -1312,6 +1312,7 @@ async def test_cached_reload_keeps_control_registry_identity_until_capability_is
             number.DefaultChargeLevelNumber,
         ),
         (switch, "switch", "app_authentication", switch.AppAuthenticationSwitch),
+        (switch, "switch", "rfid_authentication", switch.RfidAuthenticationSwitch),
     )
     existing, added = [], []
     for platform, domain, suffix, entity_type in controls:
@@ -1335,6 +1336,7 @@ async def test_cached_reload_keeps_control_registry_identity_until_capability_is
             RANDOM_SERIAL: {
                 "default_charge_level_supported": False,
                 "app_auth_supported": False,
+                "rfid_auth_supported": False,
             }
         }
     )

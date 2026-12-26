@@ -850,6 +850,19 @@ async def set_app_authentication(
     PUT /service/evse_controller/api/v1/<site>/<sn>/ev_charger_config
     Body: [{ "key": "sessionAuthentication", "value": "enabled" | "disabled" }]
     """
+    return await _set_authentication(self, sn, AUTH_APP_SETTING, enabled=enabled)
+
+
+async def set_rfid_authentication(
+    self: EnphaseEVClient, sn: str, *, enabled: bool
+) -> JsonDict:
+    """Enable or disable RFID session authentication independently of the app."""
+    return await _set_authentication(self, sn, AUTH_RFID_SETTING, enabled=enabled)
+
+
+async def _set_authentication(
+    self: EnphaseEVClient, sn: str, key: str, *, enabled: bool
+) -> JsonDict:
     url = (
         f"{BASE_URL}/service/evse_controller/api/v1/{self._site}/ev_chargers/"
         f"{sn}/ev_charger_config"
@@ -857,7 +870,7 @@ async def set_app_authentication(
     headers = partial(self._control_request_headers, self._today_json_headers)
     payload = [
         {
-            "key": AUTH_APP_SETTING,
+            "key": key,
             "value": "enabled" if enabled else "disabled",
         }
     ]

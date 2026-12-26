@@ -82,6 +82,7 @@ EVSE_CACHES = {
     "charge_mode": "_charge_mode_cache",
     "green_battery": "_green_battery_cache",
     "app_authentication": "_auth_settings_cache",
+    "rfid_authentication": "_auth_settings_cache",
     "default_charge_level": "_charger_config_cache",
 }
 
@@ -133,6 +134,8 @@ def confirmed_control_values(
             return {"enabled": cache[0] if cache else data.get("green_battery_enabled")}
         if control == "app_authentication":
             return {"enabled": cache[0] if cache else data.get("app_auth_enabled")}
+        if control == "rfid_authentication":
+            return {"enabled": cache[1] if cache else data.get("rfid_auth_enabled")}
         value = (
             cache[0].get(DEFAULT_CHARGE_LEVEL_SETTING)
             if cache

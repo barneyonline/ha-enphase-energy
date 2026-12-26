@@ -2757,6 +2757,9 @@
       "app_authentication": {
         "name": "Auth přes App"
       },
+      "rfid_authentication": {
+        "name": "Ověření pomocí RFID"
+      },
       "automatic_phase_switching": {
         "name": "Automatické přepínání fází"
       },
