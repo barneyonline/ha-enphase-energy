@@ -1520,7 +1520,10 @@ def test_execute_takeover_reports_missing_old_or_target(hass, monkeypatch) -> No
         ],
     )
     assert error is not None
-    assert error.reason == "Energy Manager for Enphase target entity is no longer available."
+    assert (
+        error.reason
+        == "Energy Manager for Enphase target entity is no longer available."
+    )
 
 
 def test_execute_takeover_archives_external_source_and_reassigns_target(

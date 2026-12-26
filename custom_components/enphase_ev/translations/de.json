@@ -732,7 +732,7 @@
       },
       "migrate_envoy_intro": {
         "title": "Envoy-Verlauf migrieren",
-        "description": "Dieser Assistent weist ausgewählte Energie-Entitäts-IDs von Enphase Envoy passenden Enphase-Energy-Sensoren neu zu.\n\nDer Verlauf in Home Assistant Energy ist an die Entitäts-ID gebunden, die für Langzeitstatistiken verwendet wird.\n\nErstellen Sie vor dem Fortfahren ein vollständiges Home-Assistant-Backup.\n\nMigrieren Sie nur Sensoren, die denselben kumulativen Gesamtenergiewert darstellen.\n\nDie ausgewählte Envoy-Integration wird während der Neuzuweisung der Entitäts-IDs vorübergehend entladen und nach der Migration wiederhergestellt.\n\nDadurch wird die Entitätsregistrierung aktualisiert und die Änderung kann nicht automatisch rückgängig gemacht werden.\n\nAusgewählte Envoy-Quelle: **{source_title}**.",
+        "description": "Dieser Assistent weist ausgewählte Energie-Entitäts-IDs von Enphase Envoy passenden Sensoren von Energy Manager for Enphase neu zu.\n\nDer Verlauf in Home Assistant Energy ist an die Entitäts-ID gebunden, die für Langzeitstatistiken verwendet wird.\n\nErstellen Sie vor dem Fortfahren ein vollständiges Home-Assistant-Backup.\n\nMigrieren Sie nur Sensoren, die denselben kumulativen Gesamtenergiewert darstellen.\n\nDie ausgewählte Envoy-Integration wird während der Neuzuweisung der Entitäts-IDs vorübergehend entladen und nach der Migration wiederhergestellt.\n\nDadurch wird die Entitätsregistrierung aktualisiert und die Änderung kann nicht automatisch rückgängig gemacht werden.\n\nAusgewählte Envoy-Quelle: **{source_title}**.",
         "data": {
           "backup_confirmed": "Ich habe ein aktuelles Home-Assistant-Backup"
         }
@@ -759,7 +759,7 @@
       },
       "migrate_envoy_confirm": {
         "title": "Envoy-Verlaufsmigration bestätigen",
-        "description": "Die ausgewählten Quell-Entitäten werden in archivierte Legacy-Entitäts-IDs umbenannt.\n\nDie Enphase-Energy-Entitäten werden anschließend auf die ursprünglichen Quell-Entitäts-IDs umbenannt.\n\nWenn eine Zuordnung falsch ist, brechen Sie jetzt ab. Das Wiederherstellen aus einem Backup ist der sicherste Rollback-Weg.\n\n{mapping_preview}{warning_preview}",
+        "description": "Die ausgewählten Quell-Entitäten werden in archivierte Legacy-Entitäts-IDs umbenannt.\n\nDie Entitäten von Energy Manager for Enphase werden anschließend auf die ursprünglichen Quell-Entitäts-IDs umbenannt.\n\nWenn eine Zuordnung falsch ist, brechen Sie jetzt ab. Das Wiederherstellen aus einem Backup ist der sicherste Rollback-Weg.\n\n{mapping_preview}{warning_preview}",
         "data": {
           "confirm_reassign": "Ich verstehe, dass die ausgewählten Quell-Entitäts-IDs neu zugewiesen werden",
           "disable_archived_envoy_sensors": "Archivierte Quell-Sensoren nach der Migration deaktivieren"
@@ -996,7 +996,7 @@
     },
     "abort": {
       "migration_no_envoy_sources": "Es sind keine Enphase-Envoy-Energiesensoren für die Migration verfügbar.",
-      "migration_no_targets": "Es sind keine kompatiblen Enphase-Energy-Sensoren für die Migration verfügbar.",
+      "migration_no_targets": "Es sind keine kompatiblen Sensoren von Energy Manager for Enphase für die Migration verfügbar.",
       "migration_partial_failure": "Die Migration wurde nach einer Teilverarbeitung gestoppt.\n\nAbgeschlossene Zuordnungen:\n{completed_mappings}\n\nFehler bei `{failed_entity_id}`: {failure_reason}\n\nStellen Sie das Backup wieder her, wenn das Ergebnis nicht akzeptabel ist.",
       "grid_profile_unavailable": "Die Netzprofil-Steuerung ist nicht verfügbar.",
       "grid_profile_installer_required": "Enphase hat die Änderung des Netzprofils nicht autorisiert.",
