@@ -18,6 +18,8 @@ from custom_components.enphase_ev.runtime_data import (
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.util import dt as dt_util
 
+from .test_evse_status_health import status_handoff
+
 
 @pytest.mark.parametrize("members", [[{"serial_number": "active-device"}], []])
 def test_reload_preserves_other_device_inventory(coordinator_factory, members):
@@ -228,9 +230,7 @@ def test_snapshot_restores_active_read_cooldowns(coordinator_factory, monkeypatc
     source._auth_settings_backoff_until = now + 80
     source._auth_settings_failures = 3
     source.summary.restore_cooldown(ReadCooldown(now + 70, 4))
-    source.evse_status_health.restore_cooldown(ReadCooldown(now - 1, 3))
-    assert source.evse_status_health.capture_cooldown() is None
-    source.evse_status_health.restore_cooldown(ReadCooldown(now + 68, 3))
+    source.evse_status_health.restore_handoff(status_handoff(now + 68, failures=3))
     source.session_history.restore_cooldown(ReadCooldown(now + 65, 6))
     source.energy.restore_site_energy_cooldown(ReadCooldown(now + 60, 4))
     source.evse_timeseries.restore_cooldowns((("daily", ReadCooldown(now + 62, 7)),))
@@ -257,7 +257,7 @@ def test_snapshot_restores_active_read_cooldowns(coordinator_factory, monkeypatc
     assert target._auth_settings_failures == 3
     assert target.summary.diagnostics()["backoff_active"]
     assert target.summary.capture_cooldown() == ReadCooldown(now + 70, 4)
-    status = target.evse_status_health.capture_cooldown()
+    status = target.evse_status_health.capture_handoff().incident
     assert status.until == pytest.approx(now + 68, abs=1)
     assert status.failures == 3
     assert target.session_history.capture_cooldown() == ReadCooldown(now + 65, 6)

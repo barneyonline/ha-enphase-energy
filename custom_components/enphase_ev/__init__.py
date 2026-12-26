@@ -765,7 +765,10 @@ async def _async_setup_entry_impl(
     schedule_sync = getattr(coord, "schedule_sync", None)
     if schedule_sync is not None and hasattr(schedule_sync, "async_add_listener"):
         entry.async_on_unload(
-            schedule_sync.async_add_listener(evse_schedule_editor.sync_from_coordinator)
+            schedule_sync.async_add_listener(
+                evse_schedule_editor.sync_from_coordinator,
+                also_on_coordinator=callable(add_state_listener),
+            )
         )
 
     def _schedule_background_task(coro: Coroutine[Any, Any, Any], name: str) -> None:

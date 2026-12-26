@@ -1160,7 +1160,7 @@ async def test_async_setup_entry_registers_evse_schedule_editor_runtime(
     battery_editor.sync_from_coordinator.assert_called_once_with()
     evse_editor.sync_from_coordinator.assert_called_once_with()
     schedule_sync.async_add_listener.assert_called_once_with(
-        evse_editor.sync_from_coordinator
+        evse_editor.sync_from_coordinator, also_on_coordinator=True
     )
 
 

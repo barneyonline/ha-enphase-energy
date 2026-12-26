@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import logging
 import asyncio
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 import re
 import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from types import MappingProxyType
 from typing import Any, TypeVar, cast
 
 import aiohttp
@@ -17,7 +18,7 @@ from homeassistant.helpers.event import async_call_later
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 
-from .cloud_retry import ReadCooldown, retry_after_delay, transient_backoff_delay
+from .cloud_retry import retry_after_delay, transient_backoff_delay
 from .const import DOMAIN
 
 _LOGGER = logging.getLogger(__name__)
@@ -67,6 +68,24 @@ def _store(hass: HomeAssistant, identity: str) -> Store[dict[str, Any]]:
     return Store(hass, 1, f"{DOMAIN}.evse_status_health.{identity}")
 
 
+@dataclass(frozen=True, slots=True)
+class EvseStatusIncident:
+    """Transfer the incident start along with its full failure count on reload."""
+
+    until: float
+    failures: int
+    started: datetime | None
+
+
+@dataclass(frozen=True, slots=True)
+class EvseStatusHandoff:
+    """The latest status incident or recovery, even if storage is behind."""
+
+    incident: EvseStatusIncident | None
+    last_success_utc: str | None
+    history: tuple[Mapping[str, object], ...]
+
+
 @dataclass(slots=True)
 class _StatusOutage:
     """Track a server outage independently of retry timers and publication."""
@@ -113,8 +132,11 @@ async def _async_load(
     }
     started = _timestamp(saved.get("outage_started_utc"))
     count = saved.get("outage_failures")
-    if started and type(count) is int and count > 0:
-        return history, _StatusOutage(dt_util.parse_datetime(started), count)
+    if type(count) is int and count > 0:
+        # A reload handoff can retain a count without the original start time.
+        return history, _StatusOutage(
+            dt_util.parse_datetime(started) if started else None, count
+        )
     return history, None
 
 
@@ -140,8 +162,8 @@ class EvseStatusHealth:
         self.next_retry_utc: datetime | None = None
         self._next_retry_mono: float | None = None
         self._failures: list[dict[str, object]] = []
-        self._consecutive_failures = 0
         self._outage: _StatusOutage | None = None
+        self._handoff: EvseStatusHandoff | None = None
         self._cancel: Callable[[], None] | None = None
 
     @property
@@ -178,38 +200,66 @@ class EvseStatusHealth:
             "failures": [dict(record) for record in self._failures],
         }
 
-    def capture_cooldown(self) -> ReadCooldown | None:
-        return ReadCooldown.active(self._next_retry_mono, self._consecutive_failures)
+    def capture_handoff(self) -> EvseStatusHandoff | None:
+        """Preserve a suspended incident while charger polling is disabled."""
+        if not self.coordinator._evse_status_refresh_enabled():
+            return self._handoff
+        incident = None
+        if self._outage is not None:
+            incident = EvseStatusIncident(
+                self._next_retry_mono or time.monotonic(),
+                self._outage.failures,
+                self._outage.started,
+            )
+        return EvseStatusHandoff(
+            incident,
+            self.last_success_utc,
+            tuple(MappingProxyType(dict(record)) for record in self._failures),
+        )
 
-    def restore_cooldown(self, cooldown: ReadCooldown) -> None:
-        remaining = cooldown.until - time.monotonic()
-        if remaining > 0:
-            self.available = False
-            self._outage = self._outage or _StatusOutage()
-            self._consecutive_failures = cooldown.failures
-            self._schedule(remaining)
+    def restore_handoff(self, handoff: EvseStatusHandoff) -> None:
+        """Restore the latest incident or recovery before publishing cached data."""
+        self._handoff = handoff
+        self.last_success_utc = handoff.last_success_utc
+        self._failures = [dict(record) for record in handoff.history]
+        incident = handoff.incident
+        if incident is not None and self.coordinator._evse_status_refresh_enabled():
+            self._restore_outage(
+                _StatusOutage(incident.started, incident.failures),
+                incident.until - time.monotonic(),
+            )
 
     async def async_restore(self) -> None:
-        saved, outage = await _async_load(self.coordinator.hass, self.identity)
-        if not self.coordinator.runtime_active:
-            return
-        self.last_success_utc = saved.get("last_success_utc")
-        self._failures = saved.get("failures", [])
+        if self._handoff is None:
+            saved, outage = await _async_load(self.coordinator.hass, self.identity)
+            if not self.coordinator.runtime_active:
+                return
+            self.last_success_utc = saved.get("last_success_utc")
+            self._failures = saved.get("failures", [])
         if not self.coordinator._evse_status_refresh_enabled():
             self.available = True
             self._outage = None
             self.stop()
             self.coordinator.diagnostics.clear_evse_status_issue()
             return
+        # A reload already restored the incident or a newer recovery.
+        if self._handoff is not None:
+            self._handoff = None
+            return
         value = saved.get("next_retry_utc")
         if value is None or not self._failures:
             return
         deadline = dt_util.parse_datetime(value)
         assert deadline is not None
+        self._restore_outage(
+            outage or _StatusOutage(), (deadline - dt_util.utcnow()).total_seconds()
+        )
+
+    def _restore_outage(self, outage: _StatusOutage, remaining: float) -> None:
+        """Keep the retry stage even when the next attempt is already due."""
         self.available = False
-        self._outage = outage or _StatusOutage()
-        remaining = (deadline - dt_util.utcnow()).total_seconds()
-        if remaining > 0 and not self.cooldown_active:
+        self._outage = outage
+        if remaining > 0:
             self._schedule(remaining)
 
     async def async_failure(self, error: aiohttp.ClientResponseError) -> None:
@@ -220,11 +270,10 @@ class EvseStatusHealth:
         now = dt_util.utcnow()
         self._outage = self._outage or _StatusOutage(now)
         self._outage.failures += 1
-        self._consecutive_failures += 1
         # Server errors differ from account-wide 429 limits. Bound locally chosen
         # recovery delays to ten minutes, while respecting longer provider waits.
         delay = transient_backoff_delay(
-            self._consecutive_failures, max_multiplier=1.25, capped_range=(480.0, 600.0)
+            self._outage.failures, max_multiplier=1.25, capped_range=(480.0, 600.0)
         )
         delay = max(delay, retry_after_delay(error) or 0.0)
         self._schedule(delay)
@@ -256,7 +305,6 @@ class EvseStatusHealth:
         recovered = not self.available
         now = dt_util.utcnow()
         self.last_success_utc = now.isoformat()
-        self._consecutive_failures = 0
         self.stop()
         # Endpoint recovery precedes publication during a cached reload.
         if self._outage is not None:

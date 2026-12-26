@@ -95,7 +95,9 @@ Controls that require live status wait for automatic recovery. The explicit
 Stop action remains available during ordinary polling outages. After a cached
 reload, Stop requires an unexpired status observation for that charger.
 Site readings and the charger status retry schedule continue independently
-during HTTP 5xx errors. Authentication failures, rate limits and transport
+during HTTP 5xx errors. If Home Assistant restarts during an outage, the
+integration waits until the saved retry time and resumes the retry schedule
+where it left off. Authentication failures, rate limits and transport
 failures without reusable status data still follow the normal integration-wide
 error and retry rules.
 

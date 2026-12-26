@@ -40,6 +40,7 @@ if TYPE_CHECKING:
     from weakref import ReferenceType
 
     from .coordinator import EnphaseCoordinator
+    from .evse_status_health import EvseStatusHandoff
     from .schedule_sync import ScheduleReadCooldown
 
 _IDENTITY_FIELDS = (
@@ -128,7 +129,7 @@ class ReloadCooldowns:
     schedule_reads: tuple[tuple[str, ScheduleReadCooldown], ...] = ()
     auth_settings: ReadCooldown | None = None
     summary: ReadCooldown | None = None
-    charger_status: ReadCooldown | None = None
+    charger_status: EvseStatusHandoff | None = None
     session_history: ReadCooldown | None = None
     site_energy: ReadCooldown | None = None
     timeseries: tuple[tuple[str, ReadCooldown], ...] = ()
