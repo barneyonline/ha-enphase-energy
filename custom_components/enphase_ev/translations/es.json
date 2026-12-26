@@ -2905,6 +2905,9 @@
           "default_slew_rate": {
             "name": "Tasa de variación (W/sec)"
           },
+          "last_successful_readback": {
+            "name": "Última lectura correcta"
+          },
           "slew_rate_source": {
             "name": "Origen de la tasa de variación",
             "state": {

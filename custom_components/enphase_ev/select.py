@@ -324,6 +324,7 @@ class ExportLimitSelect(CoordinatorEntity, SelectEntity):  # type: ignore[misc]
     """Enable the saved default limit or disable gateway export limiting."""
 
     _attr_has_entity_name = True
+    _unrecorded_attributes = frozenset({"last_successful_readback"})
     _attr_translation_key = "export_limit"
     _attr_options = ["enable_limit", "disable_limit"]
 
@@ -337,7 +338,7 @@ class ExportLimitSelect(CoordinatorEntity, SelectEntity):  # type: ignore[misc]
         runtime = self._coord.export_limit_runtime
         self.async_on_remove(
             runtime.async_add_listener(
-                self.async_write_ha_state, include_selection=True
+                self.async_write_ha_state, include_readback=True, include_selection=True
             )
         )
 
@@ -372,6 +373,7 @@ class ExportLimitSelect(CoordinatorEntity, SelectEntity):  # type: ignore[misc]
         snapshot = self._coord.export_limit_runtime.snapshot
         override = options.get(OPT_EXPORT_LIMIT_SLEW_RATE)
         return {
+            "last_successful_readback": self._coord.export_limit_runtime.last_readback,
             "default_limit_watts": options.get(OPT_EXPORT_LIMIT_DEFAULT_WATTS, 0),
             "default_slew_rate": (
                 override

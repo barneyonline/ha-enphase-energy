@@ -2905,6 +2905,9 @@
           "default_slew_rate": {
             "name": "Endringshastighet (W/sec)"
           },
+          "last_successful_readback": {
+            "name": "Siste vellykkede avlesning"
+          },
           "slew_rate_source": {
             "name": "Kilde for endringshastighet",
             "state": {

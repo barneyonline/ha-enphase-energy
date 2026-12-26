@@ -2905,6 +2905,9 @@
           "default_slew_rate": {
             "name": "Változási sebesség (W/sec)"
           },
+          "last_successful_readback": {
+            "name": "Utolsó sikeres kiolvasás"
+          },
           "slew_rate_source": {
             "name": "Változási sebesség forrása",
             "state": {

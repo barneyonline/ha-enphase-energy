@@ -2905,6 +2905,9 @@
           "default_slew_rate": {
             "name": "Ρυθμός μεταβολής (W/sec)"
           },
+          "last_successful_readback": {
+            "name": "Τελευταία επιτυχής ανάγνωση"
+          },
           "slew_rate_source": {
             "name": "Πηγή ρυθμού μεταβολής",
             "state": {
