@@ -173,7 +173,8 @@ def test_load_history_samples_handles_missing_and_corrupt(
     assert corrupt == ([], {})
 
 
-def test_render_wiki_page_with_no_incidents(service_status_module) -> None:
+def test_render_wiki_page_with_no_incidents(service_status_module, monkeypatch) -> None:
+    monkeypatch.delenv("GITHUB_REPOSITORY", raising=False)
     payload = {
         "checked_at": "2026-03-07T08:00:00Z",
         "status": "Fully Operational",
@@ -192,7 +193,7 @@ def test_render_wiki_page_with_no_incidents(service_status_module) -> None:
             }
         ],
         incidents=[],
-        raw_base_url="https://raw.githubusercontent.com/barneyonline/ha-enphase-energy/service-status",
+        raw_base_url=service_status_module._default_raw_base_url(),
     )
 
     assert content.startswith(
@@ -201,7 +202,10 @@ def test_render_wiki_page_with_no_incidents(service_status_module) -> None:
     )
     assert "No incidents observed" in content
     assert "```mermaid" in content
-    assert "history.json" in content
+    assert (
+        "https://raw.githubusercontent.com/barneyonline/ha-energy-manager-for-enphase/"
+        "service-status/history.json"
+    ) in content
     assert "incidents.json" in content
 
 

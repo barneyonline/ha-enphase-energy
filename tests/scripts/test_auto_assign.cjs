@@ -9,7 +9,7 @@ const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
 const assign = new AsyncFunction('context', 'github', workflow.split('          script: |\n')[1]);
 
 async function run(overrides = {}, linked = [{ number: 42 }], branch = 'feature/test') {
-  const repo = { owner: 'barneyonline', repo: 'ha-enphase-energy' };
+  const repo = { owner: 'barneyonline', repo: 'ha-energy-manager-for-enphase' };
   const source = { id: 2, owner: { login: 'contributor' } };
   const workflow_run = {
     head_repository: source, head_branch: branch, head_sha: 'abc', pull_requests: linked,
@@ -36,7 +36,7 @@ async function run(overrides = {}, linked = [{ number: 42 }], branch = 'feature/
 }
 
 const owner = { login: 'barneyonline' };
-const repo = { owner: owner.login, repo: 'ha-enphase-energy' };
+const repo = { owner: owner.login, repo: 'ha-energy-manager-for-enphase' };
 const assignment = { ...repo, issue_number: 42, assignees: [owner.login] };
 const review = { ...repo, pull_number: 42, reviewers: [owner.login] };
 

@@ -80,7 +80,7 @@ interfaces. Their capabilities do not establish accepted homeowner PUT values.
 | Local energy management system | A partner can control the number of phases based on available power. Modbus/TCP requires partner onboarding and a pre-obtained Entrez token per connection. The paper supplies no phase register map or supported values ([§9][partner-local]). |
 
 [toggle]: api_spec.md#automatic-phase-switching
-[capture]: https://github.com/barneyonline/ha-enphase-energy/discussions/814#discussioncomment-20478856
+[capture]: https://github.com/barneyonline/ha-energy-manager-for-enphase/discussions/814#discussioncomment-20478856
 [data-sheet]: https://enphase.com/media/20630#page=3
 [thresholds]: https://enphase.com/en-gb/download/iq-ev-charger-2-installation-configurations#page=9
 [commissioning]: https://enphase.com/en-gb/download/iq-ev-charger-2-installation-configurations#page=5
@@ -88,7 +88,7 @@ interfaces. Their capabilities do not establish accepted homeowner PUT values.
 [app-guide]: https://enphase.com/media/25934#page=4
 [meters]: https://newsroom.enphase.com/news-releases/news-release-details/enphase-energy-brings-smart-ev-charging-more-homes-across-europe
 [dlb]: https://enphase.com/media/23317#page=3
-[discussion]: https://github.com/barneyonline/ha-enphase-energy/discussions/814
+[discussion]: https://github.com/barneyonline/ha-energy-manager-for-enphase/discussions/814
 [dutch-path]: https://gathering.tweakers.net/forum/list_messages/2340116#r_85708474
 [dutch-location]: https://gathering.tweakers.net/forum/list_messages/2340116#r_85708586
 [dutch-enabled]: https://gathering.tweakers.net/forum/list_messages/2340116#r_85707716

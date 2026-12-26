@@ -182,4 +182,4 @@ or stalled channel. Identify delayed updates, changes to closed buckets, and
 windows where all counters pause or catch up together. Repeat for explicitly
 reported quarter-hour lifetime data before supporting that payload shape.
 
-[#1029]: https://github.com/barneyonline/ha-enphase-energy/pull/1029
+[#1029]: https://github.com/barneyonline/ha-energy-manager-for-enphase/pull/1029

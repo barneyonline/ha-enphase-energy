@@ -14,11 +14,11 @@
     "@barneyonline"
   ],
   "config_flow": true,
-  "documentation": "https://github.com/barneyonline/ha-enphase-energy",
+  "documentation": "https://github.com/barneyonline/ha-energy-manager-for-enphase",
   "import_executor": true,
   "integration_type": "hub",
   "iot_class": "cloud_polling",
-  "issue_tracker": "https://github.com/barneyonline/ha-enphase-energy/issues",
+  "issue_tracker": "https://github.com/barneyonline/ha-energy-manager-for-enphase/issues",
   "loggers": [
     "custom_components.enphase_ev"
   ],

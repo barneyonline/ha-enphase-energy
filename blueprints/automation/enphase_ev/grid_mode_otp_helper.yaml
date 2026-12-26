@@ -11,7 +11,7 @@ blueprint:
     4) Automation validates the reply and applies the selected grid mode.
   domain: automation
   author: barneyonline
-  source_url: https://github.com/barneyonline/ha-enphase-energy
+  source_url: https://github.com/barneyonline/ha-energy-manager-for-enphase
   input:
     run_triggers:
       name: Trigger
