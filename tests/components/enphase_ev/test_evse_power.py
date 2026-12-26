@@ -319,3 +319,55 @@ def test_evse_power_parse_timestamp_variants() -> None:
     assert _power_parse_timestamp([]) is None
     expected = datetime(2024, 1, 1, tzinfo=timezone.utc).timestamp()
     assert _power_parse_timestamp("2024-01-01T00:00:00") == pytest.approx(expected)
+
+
+@pytest.mark.parametrize("charging", [True, False])
+def test_native_power_window_keeps_limit_on_repeated_sample(charging: bool) -> None:
+    """A repeat must not lose the old limit unless the charger has stopped."""
+    row = {
+        "native_manual_current": True,
+        "operating_v": 230,
+        "charging_level": 16,
+        "sampled_at_ts": 1_000,
+        "lifetime_kwh": 10.0,
+        "charging": True,
+    }
+    previous = build_evse_power_snapshot(row, None, None)
+    current = {**row, "charging_level": 6, "charging": charging}
+
+    snapshot = build_evse_power_snapshot(current, row, previous)
+
+    assert snapshot["derived_power_max_throughput_w"] == 1380
+    assert snapshot["derived_native_window_limit_w"] == (3680 if charging else 1380)
+    assert snapshot["derived_last_energy_ts"] == 1_000
+    if not charging:
+        assert snapshot["derived_power_w"] == 0
+        assert snapshot["derived_power_method"] == "idle"
+
+
+def test_native_power_window_retains_limit_without_meter_sample() -> None:
+    """A missing meter sample must not discard the earlier current ceiling."""
+    row = {
+        "native_manual_current": True,
+        "operating_v": 230,
+        "charging_level": 16,
+        "sampled_at_ts": 1_000,
+        "lifetime_kwh": 10.0,
+        "charging": True,
+    }
+    previous = build_evse_power_snapshot(row, None, None)
+    missing = {**row, "charging_level": 6, "sampled_at_ts": None, "lifetime_kwh": None}
+
+    snapshot = build_evse_power_snapshot(missing, row, previous)
+    assert snapshot["derived_native_window_limit_w"] == 3680
+    assert snapshot["derived_last_energy_ts"] == 1_000
+
+    next_sample = {
+        **row,
+        "charging_level": 6,
+        "sampled_at_ts": 1_300,
+        "lifetime_kwh": 10.25,
+    }
+    snapshot = build_evse_power_snapshot(next_sample, missing, snapshot)
+    assert snapshot["derived_power_w"] == 3000
+    assert snapshot["derived_native_window_limit_w"] == 1380

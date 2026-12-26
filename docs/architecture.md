@@ -378,6 +378,57 @@ sensor uses the saved setting or the coordinator’s start-current fallback.
 An active safe limit during charging takes precedence in those modes. The
 sensor does not measure the current drawn by the vehicle.
 
+For chargers with configuration-confirmed Default Charge Level support and an
+explicit false `evse_charge_level_gen1` flag, Manual mode uses the native
+persistent current setting. Charging Current retains its entity ID, but mirrors
+Default Charge Level and writes the same configuration without restarting the
+charging session. An implicit start omits `chargingLevel`; an explicit start
+service argument still requests the supplied current. The runtime keeps an
+accepted connector and explicit limit together, separate from the transport
+cache, and reuses both when automatically resuming the same intent. A
+superseded Start invalidates recovery before the next command acquires the
+lock, even if that command subsequently fails. A successful Stop, observed disconnect,
+charger removal or runtime unload clears it. A new accepted connector-only
+Manual start records the absence of an override explicitly. Native automatic
+recovery is skipped when the original start intent is unknown, including after
+reload, rather than potentially increasing an explicit limit. A disconnect
+requires fresh, explicit plug-state evidence after a known connection; missing
+telemetry or a synthetic disconnected flag from normalization cannot clear it.
+Timestamped plug reports must be newer than both the accepted Start and the
+last accepted sample. Chargers without timestamps can still report explicit
+disconnects until timestamped evidence is available.
+An invalid explicit limit is not silently dropped or increased on resume.
+The Current Amps sensor prefers the active session current, then the explicit
+session limit, then the confirmed default. Native Manual power estimation uses
+the new refresh row and applies the default ceiling only for a known implicit
+start. After a reload or external start, a missing session current leaves the
+hardware limit as the ceiling. A cumulative energy window retains its highest observed
+native current ceiling until the meter baseline advances, so decreasing the
+current does not truncate energy measured before the change. Missing
+configuration falls back to hardware throughput
+limits instead of a stale transport cache. Neither path treats the synthetic
+last-set value as the native default. Active safe limits still take
+precedence for the Current Amps sensor. Scheduled, Green and Smart modes and chargers without the required
+capability evidence keep the existing behavior. If native support was discovered
+in this runtime and configuration becomes unavailable, the Manual control must
+not silently fall back to a restart. An unknown charge mode also blocks
+implicit starts and legacy current writes or queued restarts on known native
+chargers. An explicitly true Gen1 flag invalidates cached native detection.
+Each Stop request in a legacy current restart rechecks eligibility at dispatch,
+including retries after waiting for the charger lock. If eligibility changes,
+the entire restart is cancelled. This guard does not apply to an explicit Stop.
+Once Stop succeeds, the restart uses the current captured when the adjustment
+was queued. Each Start attempt rechecks mode and current limits, including
+after the refresh and restart delay. A newly discovered native Manual charger
+can resume at the requested current, but cannot substitute its saved default.
+The slider rechecks Manual mode and support at dispatch. If a refresh
+changes a temporary adjustment into a native or unknown-mode operation,
+the adjustment fails and the user can retry. Direct Default Charge Level
+writes remain independent of the slider's Manual mode requirement.
+Automations that relied on a temporary
+start-current override should use the explicit start service argument instead.
+
+
 `coordinator.py` owns polling cadence, auth refresh coordination, endpoint health, backoff state, runtime managers, and normalized integration state. `refresh_plan.py` defines which endpoint families are refreshed in each phase. `refresh_runner.py` executes those plans and isolates optional endpoint failures so one unhealthy Enphase service does not fail the whole coordinator refresh.
 
 ```mermaid
