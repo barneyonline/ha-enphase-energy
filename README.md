@@ -108,10 +108,13 @@ The IQ Gateway **Connectivity** sensor includes **Data Update Pending**
 update, even when the gateway is connected and live power readings are available.
 The flag applies to the whole site and does not identify the cause of the update.
 
-The integration checks the site’s `/today` response during gateway inventory
-refreshes, normally every ten minutes. A missing, invalid or expired reading
-is unknown. For automations, use a change from `true` to `false` to detect
-when Enphase clears the flag.
+When IQ Gateway is selected, the integration checks the site's `/today` response
+during gateway inventory refreshes, normally every ten minutes. It also uses
+scheduled heat pump readings from the same endpoint. Forcing a device inventory
+refresh reuses a fresh gateway flag. All readers respect the shared retry delay
+after connection failures, rate limits or server errors.
+A missing, invalid or expired reading is unknown. An automation that requires
+a direct change from `true` to `false` will miss a transition through unknown.
 
 ### EV charger gateway connectivity
 

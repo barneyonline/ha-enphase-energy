@@ -1800,14 +1800,14 @@
       "gateway_connectivity_status": {
         "name": "Ühenduvus",
         "state_attributes": {
-          "ip_address": {
-            "name": "IP-aadress"
-          },
           "connection_method": {
             "name": "Ühendusviis"
           },
           "data_update_pending": {
             "name": "Andmete värskendamine on ootel"
+          },
+          "ip_address": {
+            "name": "IP-aadress"
           }
         }
       },

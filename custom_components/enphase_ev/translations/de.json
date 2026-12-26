@@ -1800,14 +1800,14 @@
       "gateway_connectivity_status": {
         "name": "Konnektivität",
         "state_attributes": {
-          "ip_address": {
-            "name": "IP-Adresse"
-          },
           "connection_method": {
             "name": "Verbindungsmethode"
           },
           "data_update_pending": {
             "name": "Datenaktualisierung ausstehend"
+          },
+          "ip_address": {
+            "name": "IP-Adresse"
           }
         }
       },

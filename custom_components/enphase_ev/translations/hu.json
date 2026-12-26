@@ -1800,14 +1800,14 @@
       "gateway_connectivity_status": {
         "name": "Kapcsolat",
         "state_attributes": {
-          "ip_address": {
-            "name": "IP-cím"
-          },
           "connection_method": {
             "name": "Kapcsolódási mód"
           },
           "data_update_pending": {
             "name": "Adatfrissítés függőben"
+          },
+          "ip_address": {
+            "name": "IP-cím"
           }
         }
       },

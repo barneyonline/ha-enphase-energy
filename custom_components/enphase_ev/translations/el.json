@@ -1800,14 +1800,14 @@
       "gateway_connectivity_status": {
         "name": "Συνδεσιμότητα",
         "state_attributes": {
-          "ip_address": {
-            "name": "Διεύθυνση IP"
-          },
           "connection_method": {
             "name": "Μέθοδος σύνδεσης"
           },
           "data_update_pending": {
             "name": "Εκκρεμεί ενημέρωση δεδομένων"
+          },
+          "ip_address": {
+            "name": "Διεύθυνση IP"
           }
         }
       },

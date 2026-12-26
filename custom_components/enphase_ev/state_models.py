@@ -241,10 +241,14 @@ class InventoryState:
     cloud_metadata: dict[str, object] = field(default_factory=dict)
     # Publish expiry even if inventory refresh fails and the raw flag stays unchanged.
     _gateway_data_update_pending: bool | None = field(
-        default=None, metadata={"publication_property": "gateway_data_update_pending"}
+        default=None,
+        metadata={
+            "publication_property": "gateway_data_update_pending",
+            "project": False,
+        },
     )
     gateway_today_refresh_after: float = field(
-        default=0.0, metadata={"publication": False}
+        default=0.0, metadata={"publication": False, "project": False}
     )
     _gateway_today_connections: dict[str, dict[str, bool]] = field(default_factory=dict)
     _inverters_inventory_cache_until: float | None = field(
@@ -317,6 +321,13 @@ class InventoryState:
     _inverter_parameter_success_mono: dict[str, dict[str, float]] = field(
         default_factory=dict, metadata={"publication": False}
     )
+
+    def set_gateway_data_update_pending(
+        self, value: bool | None, *, refresh_after: float
+    ) -> None:
+        """Keep the observation and its monotonic refresh deadline together."""
+        self._gateway_data_update_pending = value
+        self.gateway_today_refresh_after = refresh_after
 
     @property
     def gateway_data_update_pending(self) -> bool | None:
@@ -725,6 +736,8 @@ def install_state_descriptors(target_cls: type) -> None:
 
     for model_name, model_type in STATE_MODELS.items():
         for model_field in fields(model_type):
+            if not model_field.metadata.get("project", True):
+                continue
             if model_field.name in target_cls.__dict__:
                 continue
             setattr(

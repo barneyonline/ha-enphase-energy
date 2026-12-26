@@ -1742,22 +1742,9 @@ class HeatpumpRuntime:
         ):
             return
 
-        split_fetcher = getattr(self.client, "hems_energy_consumption", None)
-        site_today_fetcher = getattr(self.client, "pv_system_today", None)
-        if not callable(site_today_fetcher):
-            return
-
-        split_payload: object = None
-        split_error: str | None = None
-        skip_split_for_auth = self.auth.skip_hems_polling_due_to_auth_circuit(
-            endpoint="hems_energy_consumption"
-        )
-        if skip_split_for_auth:
-            split_error = "HEMS auth backoff active"
         try:
-            site_today_payload = await self._async_call_refreshable_fetcher(
-                site_today_fetcher,
-                allow_reauth=False,
+            read_completed, site_today_payload = (
+                await self.coordinator.inventory_runtime.async_read_site_today(now)
             )
         except Exception as err:  # noqa: BLE001
             error = (
@@ -1778,6 +1765,24 @@ class HeatpumpRuntime:
             self._heatpump_daily_consumption_cache_key = marker
             return
 
+        if not read_completed:
+            # A shared cooldown cannot extend the lifetime of a heat pump sample.
+            error = (
+                self._heatpump_daily_consumption_last_error
+                or "Site today read deferred"
+            )
+            self._heatpump_mark_daily_consumption_stale(now=now, error=error)
+            self._heatpump_mark_daily_split_stale(now=now, error=error)
+            return
+
+        split_fetcher = getattr(self.client, "hems_energy_consumption", None)
+        split_payload: object = None
+        split_error: str | None = None
+        skip_split_for_auth = self.auth.skip_hems_polling_due_to_auth_circuit(
+            endpoint="hems_energy_consumption"
+        )
+        if skip_split_for_auth:
+            split_error = "HEMS auth backoff active"
         if callable(split_fetcher) and not skip_split_for_auth:
             try:
                 split_payload = await split_fetcher(
@@ -1877,6 +1882,12 @@ class HeatpumpRuntime:
         self, *, force: bool = False
     ) -> None:
         await self._async_refresh_heatpump_daily_consumption(force=force)
+
+    def site_today_read_due(self) -> bool:
+        """Exclude cleanup-only work when inventory can reuse the next read."""
+        return (
+            self.has_type("heatpump") and self.heatpump_daily_consumption_refresh_due()
+        )
 
     def heatpump_daily_consumption_refresh_due(self, *, force: bool = False) -> bool:
         now = time.monotonic()
