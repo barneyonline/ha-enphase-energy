@@ -131,6 +131,7 @@ AUTH_SETTINGS_CACHE_TTL = 300.0
 CHARGE_MODE_CACHE_TTL = 300.0
 CHARGE_MODE_CONFIRMATION_FAST_S = 600.0
 CHARGER_CONFIG_CACHE_TTL = 3600.0
+DEFAULT_CHARGE_LEVEL_POLL_INTERVAL = 300.0
 PHASE_SWITCH_CONFIG_CACHE_TTL = 300.0
 CHARGER_CONFIG_FAILURE_BACKOFF_S = 900.0
 EVSE_TOGGLE_PENDING_HOLD_S = 15.0
@@ -2875,6 +2876,14 @@ class EvseRuntime:
         self, sn: str, keys: Iterable[str], now: float
     ) -> list[str]:
         fresh = self._fresh_charger_config(sn, now)
+        _, observed = self.state._charger_config_cache.get(sn, ({}, now))
+        # Poll supported defaults sooner without expiring their confirmed values.
+        if (
+            now - observed >= DEFAULT_CHARGE_LEVEL_POLL_INTERVAL
+            and fresh.get(DEFAULT_CHARGE_LEVEL_SETTING, _MISSING_CHARGER_CONFIG_VALUE)
+            is not _MISSING_CHARGER_CONFIG_VALUE
+        ):
+            fresh.pop(DEFAULT_CHARGE_LEVEL_SETTING, None)
         if self.control_pending("default_charge_level", sn):
             fresh.pop(DEFAULT_CHARGE_LEVEL_SETTING, None)
         if self.control_pending("automatic_phase_switching", sn):

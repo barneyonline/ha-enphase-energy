@@ -9,6 +9,7 @@ from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from custom_components.enphase_ev import coordinator, evse_runtime
 from custom_components.enphase_ev.const import DEFAULT_CHARGE_LEVEL_SETTING as LEVEL
 from custom_components.enphase_ev.const import PHASE_SWITCH_CONFIG_SETTING as KEY
+from custom_components.enphase_ev.number import DefaultChargeLevelNumber
 from custom_components.enphase_ev.runtime_data import EnphaseRuntimeData
 from custom_components.enphase_ev.switch import (
     AutomaticPhaseSwitchingSwitch,
@@ -235,22 +236,46 @@ def enphase_polling_charger(charger):
     return charger
 
 
-async def test_external_phase_change_through_coordinator(
+async def test_external_config_changes_through_coordinator(
     enphase_polling_charger, enphase_phase_clock
 ):
     charger = enphase_polling_charger
     api = charger.client.charger_config
     api.return_value = [{"key": LEVEL, "value": 32}, phase("3")]
-    charger.data = await charger._async_update_data()
+    await charger.async_refresh()
     switch = AutomaticPhaseSwitchingSwitch(charger, SN)
+    default = DefaultChargeLevelNumber(charger, SN)
+    default.async_write_ha_state = MagicMock()
+    charger.async_add_listener(default._handle_coordinator_update)  # noqa: SLF001
     assert switch.is_on is False
+    assert default.native_value == 32
     api.reset_mock()
-    api.return_value = [phase("auto")]
-    enphase_phase_clock.now += 300
-    charger.data = await charger._async_update_data()
-    api.assert_awaited_once_with(SN, [KEY])
+    api.return_value = [{"key": LEVEL, "value": 16}, phase("auto")]
+    enphase_phase_clock.now += 299
+    await charger.async_refresh()
+    api.assert_not_awaited()
+    assert default.native_value == 32
+    assert switch.is_on is False
+    enphase_phase_clock.now += 1
+    await charger.async_refresh()
+    api.assert_awaited_once_with(SN, [LEVEL, KEY])
     assert charger.data[SN][KEY] == "auto"
-    assert charger.data[SN]["default_charge_level"] == 32
+    assert charger.data[SN]["default_charge_level"] == 16
+    assert default.native_value == 16
+    assert switch.is_on is True
+    enphase_phase_clock.now += 1
+    await charger.async_refresh()
+    api.assert_awaited_once()
+    assert default.native_value == 16
+
+    # A default-only change must also reach listeners without a phase change.
+    api.reset_mock()
+    api.return_value = [{"key": LEVEL, "value": 8}, phase("auto")]
+    enphase_phase_clock.now += 299
+    await charger.async_refresh()
+    api.assert_awaited_once_with(SN, [LEVEL, KEY])
+    assert charger.data[SN]["default_charge_level"] == 8
+    assert default.native_value == 8
     assert switch.is_on is True
 
 
@@ -449,12 +474,12 @@ async def test_external_phase_change_does_not_renew_default_level(
     assert switch.is_on is False
     api.assert_awaited_once_with(SN, keys)
     enphase_phase_clock.now = 10300
-    assert await refresh() == {LEVEL: 32, KEY: "auto"}
+    assert await read(charger) == {SN: {KEY: "auto"}}
     api.assert_awaited_with(SN, [KEY])
     assert switch.is_on is True
 
     enphase_phase_clock.now = 13599
-    assert await refresh() == {LEVEL: 32, KEY: "auto"}
+    assert await read(charger) == {SN: {KEY: "auto"}}
     api.assert_awaited_with(SN, [KEY])
     enphase_phase_clock.now = 13600
     api.return_value = [{"key": LEVEL, "value": 16}]
@@ -469,6 +494,63 @@ async def test_external_phase_change_does_not_renew_default_level(
     api.reset_mock()
     assert await refresh() == {LEVEL: 16}
     api.assert_not_awaited()
+
+
+@pytest.mark.parametrize("supported", [False, True])
+async def test_default_current_poll_without_phase_switching(
+    charger, enphase_phase_clock, supported
+):
+    charger.data[SN]["phase_count"] = 1
+    runtime = charger.evse_runtime
+    api = charger.client.charger_config
+    keys = [LEVEL, KEY]
+    api.return_value = [{"key": LEVEL, "value": 6}] if supported else []
+    expected = {LEVEL: 6} if supported else {}
+    assert await runtime.async_resolve_charger_config([SN], keys=keys) == {SN: expected}
+    api.assert_awaited_once_with(SN, keys)
+    api.reset_mock()
+    api.return_value = [{"key": LEVEL, "value": 12}]
+    interval = 300 if supported else 3600
+    enphase_phase_clock.now += interval - 1
+    assert await runtime.async_resolve_charger_config([SN], keys=keys) == {SN: expected}
+    api.assert_not_awaited()
+    enphase_phase_clock.now += 1
+    assert await runtime.async_resolve_charger_config([SN], keys=keys) == {
+        SN: {LEVEL: 12}
+    }
+    api.assert_awaited_once_with(SN, [LEVEL] if supported else keys)
+
+
+async def test_default_current_poll_failure_preserves_confirmed_value(
+    charger, enphase_phase_clock
+):
+    runtime = charger.evse_runtime
+    api = charger.client.charger_config
+    keys = [LEVEL, KEY]
+    api.return_value = [{"key": LEVEL, "value": 6}, phase("3")]
+    assert await runtime.async_resolve_charger_config([SN], keys=keys) == {
+        SN: {LEVEL: 6, KEY: "3"}
+    }
+    enphase_phase_clock.now += 300
+    api.side_effect = TimeoutError
+    api.reset_mock()
+    assert await runtime.async_resolve_charger_config([SN], keys=keys) == {
+        SN: {LEVEL: 6}
+    }
+    api.assert_awaited_once_with(SN, keys)
+    assert runtime.next_settings_expiry(enphase_phase_clock.now) == 13600
+    enphase_phase_clock.now += 899
+    assert await runtime.async_resolve_charger_config([SN], keys=keys) == {
+        SN: {LEVEL: 6}
+    }
+    api.assert_awaited_once()
+    enphase_phase_clock.now += 1
+    api.side_effect = None
+    api.return_value = [{"key": LEVEL, "value": 12}, phase("3")]
+    assert await runtime.async_resolve_charger_config([SN], keys=keys) == {
+        SN: {LEVEL: 12, KEY: "3"}
+    }
+    assert api.await_count == 2
 
 
 async def test_phase_cache_tracks_capability_and_missing_readings(

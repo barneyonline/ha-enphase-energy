@@ -753,8 +753,12 @@ Runtime managers keep endpoint-family behavior out of the main coordinator:
   A later Profile read can supersede it. AI-managed controls retain their live
   context.
 - `evse_runtime.py` handles charger commands, fast polling, streaming, charge-mode cache, auth settings, and EVSE control side effects.
-  On supported three-phase chargers, the first normal refresh after five minutes
-  requests `phase_switch_config` independently of the hourly default charge level.
+  The first normal refresh after five minutes requests the default charge level
+  when the config key has previously been returned and `phase_switch_config`
+  on supported three-phase chargers. Due keys share one config request per
+  charger. Missing default config keys retain their hourly negative cache.
+  A default level's polling deadline does not shorten its one-hour cache
+  validity, so a failed refresh does not immediately discard the last value.
   The last applied phase reading remains usable for up to one hour between
   polls or during transport failures. Missing and unsettled responses clear
   the reading immediately and start another five-minute interval. Pending local
