@@ -1,8 +1,8 @@
 blank_issues_enabled: false
 contact_links:
   - name: Questions and setup help
-    url: https://github.com/barneyonline/ha-enphase-energy/discussions
+    url: https://github.com/barneyonline/ha-energy-manager-for-enphase/discussions
     about: Use GitHub Discussions for troubleshooting help, setup questions, or general usage.
   - name: Diagnostics upload guide
-    url: https://github.com/barneyonline/ha-enphase-energy#issue-reporting-and-diagnostics
+    url: https://github.com/barneyonline/ha-energy-manager-for-enphase/blob/main/CONTRIBUTING.md#reporting-bugs-and-device-support-gaps
     about: Follow the repo guidance for capturing config-entry and device diagnostics before opening an issue.

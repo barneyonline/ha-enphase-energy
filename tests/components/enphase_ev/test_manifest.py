@@ -29,6 +29,9 @@ def test_manifest_keys_present():
     assert data.get("quality_scale") == "platinum", "quality_scale should be 'platinum'"
     assert data.get("after_dependencies") == ["http", "logbook", "recorder"]
     assert data.get("categories") == ["energy.solar_batteries", "energy.ev_charging"]
+    repository = "https://github.com/barneyonline/ha-energy-manager-for-enphase"
+    assert data["documentation"] == repository
+    assert data["issue_tracker"] == f"{repository}/issues"
 
 
 def test_branding_name_is_aligned_across_manifest_hacs_and_strings():

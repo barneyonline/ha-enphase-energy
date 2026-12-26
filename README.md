@@ -5,8 +5,8 @@
 </picture>
 
 <p align="center">
-  <a href="https://github.com/barneyonline/ha-enphase-energy/releases"><img src="https://img.shields.io/github/v/release/barneyonline/ha-enphase-energy?display_name=tag&amp;sort=semver" alt="Latest release"></a>
-  <a href="https://github.com/barneyonline/ha-enphase-energy/wiki/Service-Status-History"><img src="https://img.shields.io/endpoint?url=https%3A%2F%2Fcdn.jsdelivr.net%2Fgh%2Fbarneyonline%2Fha-enphase-energy%40service-status%2Fstatus_badge.json&amp;cacheSeconds=60" alt="Enphase service status"></a>
+  <a href="https://github.com/barneyonline/ha-energy-manager-for-enphase/releases"><img src="https://img.shields.io/github/v/release/barneyonline/ha-energy-manager-for-enphase?display_name=tag&amp;sort=semver" alt="Latest release"></a>
+  <a href="https://github.com/barneyonline/ha-energy-manager-for-enphase/wiki/Service-Status-History"><img src="https://img.shields.io/endpoint?url=https%3A%2F%2Fcdn.jsdelivr.net%2Fgh%2Fbarneyonline%2Fha-energy-manager-for-enphase%40service-status%2Fstatus_badge.json&amp;cacheSeconds=60" alt="Enphase service status"></a>
 </p>
 
 <p align="center">Monitor solar, batteries and charging. Control your Enphase system from Home Assistant.</p>
@@ -15,7 +15,7 @@
   <a href="#get-started">Install</a> ·
   <a href="#key-features">Features</a> ·
   <a href="#at-a-glance">Screenshots</a> ·
-  <a href="https://github.com/barneyonline/ha-enphase-energy/wiki">Documentation</a>
+  <a href="https://github.com/barneyonline/ha-energy-manager-for-enphase/wiki">Documentation</a>
 </p>
 
 > [!IMPORTANT]
@@ -247,7 +247,7 @@ Already using **Enphase Energy**? The integration has a new name and icon. Keep 
 
 <!-- ha-marketplace:exclude-start -->
 
-1. <a href="https://my.home-assistant.io/redirect/marketplace_repository/?owner=barneyonline&amp;repository=ha-enphase-energy&amp;category=integration"><img src="https://my.home-assistant.io/badges/marketplace_repository.svg" alt="Open Energy Manager for Enphase in Home Assistant Marketplace"></a>
+1. <a href="https://my.home-assistant.io/redirect/marketplace_repository/?owner=barneyonline&amp;repository=ha-energy-manager-for-enphase&amp;category=integration"><img src="https://my.home-assistant.io/badges/marketplace_repository.svg" alt="Open Energy Manager for Enphase in Home Assistant Marketplace"></a>
 2. Select **Install** to open the integration setup.
 
 Enter your Home Assistant URL if prompted by the link.
@@ -258,7 +258,7 @@ Sign in with your Enlighten credentials. MFA is supported.
 
 Requires **Home Assistant 2026.12.0+** (Python 3.14+).
 
-See the [Wiki](https://github.com/barneyonline/ha-enphase-energy/wiki) for installation, setup and troubleshooting.
+See the [Wiki](https://github.com/barneyonline/ha-energy-manager-for-enphase/wiki) for installation, setup and troubleshooting.
 
 <details>
 <summary>Supported devices and features</summary>
@@ -341,15 +341,15 @@ can see codes submitted through the `enphase_ev.set_grid_mode` action in
 <details>
 <summary>Migrating from Enphase Envoy</summary>
 
-Users migrating from the core Enphase Envoy integration can preserve compatible Energy-dashboard history with the [Envoy History Migration](https://github.com/barneyonline/ha-enphase-energy/wiki/Envoy-History-Migration) assistant. Create a full Home Assistant backup first.
+Users migrating from the core Enphase Envoy integration can preserve compatible Energy-dashboard history with the [Envoy History Migration](https://github.com/barneyonline/ha-energy-manager-for-enphase/wiki/Envoy-History-Migration) assistant. Create a full Home Assistant backup first.
 
 </details>
 
-[![Tests](https://img.shields.io/github/actions/workflow/status/barneyonline/ha-enphase-energy/tests.yml?branch=main&label=tests)](https://github.com/barneyonline/ha-enphase-energy/actions/workflows/tests.yml)
-[![codecov](https://codecov.io/gh/barneyonline/ha-enphase-energy/graph/badge.svg?token=ichJ6LKzFK)](https://codecov.io/gh/barneyonline/ha-enphase-energy)
-[![Hassfest](https://img.shields.io/github/actions/workflow/status/barneyonline/ha-enphase-energy/hassfest.yml?branch=main&label=hassfest)](https://github.com/barneyonline/ha-enphase-energy/actions/workflows/hassfest.yml)
-[![Quality Scale](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fraw.githubusercontent.com%2Fbarneyonline%2Fha-enphase-energy%2Fmain%2Fcustom_components%2Fenphase_ev%2Fmanifest.json&query=%24.quality_scale&label=quality%20scale&cacheSeconds=3600)](https://developers.home-assistant.io/docs/integration_quality_scale_index)
-[![Stars](https://img.shields.io/github/stars/barneyonline/ha-enphase-energy)](https://github.com/barneyonline/ha-enphase-energy/stargazers)
-[![License](https://img.shields.io/github/license/barneyonline/ha-enphase-energy)](LICENSE)
-[![Open Issues](https://img.shields.io/github/issues/barneyonline/ha-enphase-energy)](https://github.com/barneyonline/ha-enphase-energy/issues)
+[![Tests](https://img.shields.io/github/actions/workflow/status/barneyonline/ha-energy-manager-for-enphase/tests.yml?branch=main&label=tests)](https://github.com/barneyonline/ha-energy-manager-for-enphase/actions/workflows/tests.yml)
+[![codecov](https://codecov.io/gh/barneyonline/ha-energy-manager-for-enphase/graph/badge.svg?token=ichJ6LKzFK)](https://codecov.io/gh/barneyonline/ha-energy-manager-for-enphase)
+[![Hassfest](https://img.shields.io/github/actions/workflow/status/barneyonline/ha-energy-manager-for-enphase/hassfest.yml?branch=main&label=hassfest)](https://github.com/barneyonline/ha-energy-manager-for-enphase/actions/workflows/hassfest.yml)
+[![Quality Scale](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fraw.githubusercontent.com%2Fbarneyonline%2Fha-energy-manager-for-enphase%2Fmain%2Fcustom_components%2Fenphase_ev%2Fmanifest.json&query=%24.quality_scale&label=quality%20scale&cacheSeconds=3600)](https://developers.home-assistant.io/docs/integration_quality_scale_index)
+[![Stars](https://img.shields.io/github/stars/barneyonline/ha-energy-manager-for-enphase)](https://github.com/barneyonline/ha-energy-manager-for-enphase/stargazers)
+[![License](https://img.shields.io/github/license/barneyonline/ha-energy-manager-for-enphase)](LICENSE)
+[![Open Issues](https://img.shields.io/github/issues/barneyonline/ha-energy-manager-for-enphase)](https://github.com/barneyonline/ha-energy-manager-for-enphase/issues)
 ![Development Status](https://img.shields.io/badge/development-active-success?style=flat-square)

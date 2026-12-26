@@ -10,6 +10,13 @@ import pytest
 from custom_components.enphase_ev import firmware_catalog
 
 
+def test_default_catalog_url_uses_current_repository() -> None:
+    assert firmware_catalog.DEFAULT_FIRMWARE_CATALOG_URL == (
+        "https://raw.githubusercontent.com/barneyonline/ha-energy-manager-for-enphase/"
+        "firmware-catalog/catalog/v1/runtime_catalog.json"
+    )
+
+
 class _FakeResponse:
     def __init__(self, *, status: int, payload, headers=None):
         self.status = status

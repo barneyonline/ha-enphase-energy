@@ -7,7 +7,7 @@ blueprint:
     delivered code.
   domain: script
   author: barneyonline
-  source_url: https://github.com/barneyonline/ha-enphase-energy
+  source_url: https://github.com/barneyonline/ha-energy-manager-for-enphase
   input:
     config_entry_id:
       name: Enphase config entry

@@ -27,7 +27,7 @@ _LOGGER = logging.getLogger(__name__)
 _DOC_CENTER_PRODUCT_TYPE = "216"
 
 DEFAULT_FIRMWARE_CATALOG_URL = (
-    "https://raw.githubusercontent.com/barneyonline/ha-enphase-energy/"
+    "https://raw.githubusercontent.com/barneyonline/ha-energy-manager-for-enphase/"
     "firmware-catalog/catalog/v1/runtime_catalog.json"
 )
 FIRMWARE_CATALOG_URL_ENV = "ENPHASE_EV_FIRMWARE_CATALOG_URL"

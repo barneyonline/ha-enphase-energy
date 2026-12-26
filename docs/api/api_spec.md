@@ -780,7 +780,7 @@ Notes:
 
 #### Automatic phase switching
 
-[Oliver's Enlighten web portal captures in discussion #814](https://github.com/barneyonline/ha-enphase-energy/discussions/814#discussioncomment-20478856) show that both operations send a single setting to the same endpoint. Site and charger identifiers are redacted. The values are JSON strings in both directions.
+[Oliver's Enlighten web portal captures in discussion #814](https://github.com/barneyonline/ha-energy-manager-for-enphase/discussions/814#discussioncomment-20478856) show that both operations send a single setting to the same endpoint. Site and charger identifiers are redacted. The values are JSON strings in both directions.
 
 ```http
 PUT https://enlighten.enphaseenergy.com/service/evse_controller/api/v1/<site_id>/ev_chargers/<sn>/ev_charger_config
@@ -828,7 +828,7 @@ Response (HTTP 200 OK)
 
 ##### Configuration readback
 
-[Oliver's separate read-only comparison](https://github.com/barneyonline/ha-enphase-energy/discussions/814#discussioncomment-20422990) returned these rows from `charger_config` with the switch off and on respectively. These are separate reads. The original report did not include the HTTP envelopes or measure the delay after each PUT.
+[Oliver's separate read-only comparison](https://github.com/barneyonline/ha-energy-manager-for-enphase/discussions/814#discussioncomment-20422990) returned these rows from `charger_config` with the switch off and on respectively. These are separate reads. The original report did not include the HTTP envelopes or measure the delay after each PUT.
 
 ```json
 [{"key": "phase_switch_config", "value": "3", "reqValue": null, "status": 1}]
@@ -838,7 +838,7 @@ Response (HTTP 200 OK)
 [{"key": "phase_switch_config", "value": "auto", "reqValue": null, "status": 1}]
 ```
 
-A [follow-up test using both the Enphase app and Home Assistant](https://github.com/barneyonline/ha-enphase-energy/discussions/814#discussioncomment-20516328) sampled the API every five seconds. During a change, `value` retained the previous setting, `reqValue` held the target and `status` was 2. The owner observed completion after 36–46 seconds on that site. The owner measured configuration latency only.
+A [follow-up test using both the Enphase app and Home Assistant](https://github.com/barneyonline/ha-energy-manager-for-enphase/discussions/814#discussioncomment-20516328) sampled the API every five seconds. During a change, `value` retained the previous setting, `reqValue` held the target and `status` was 2. The owner observed completion after 36–46 seconds on that site. The owner measured configuration latency only.
 
 Home Assistant treats status 2 as acknowledgement. The switch shows the requested position while **Update Status** reports the pending change. Confirmation requires a fresh read started after acknowledgement with the target `value`, status 1 and a null or absent `reqValue`. The status meanings are inferred from these observations.
 
@@ -1637,7 +1637,7 @@ Notes:
   `sample_timestamp_in_future`. A later fetch may accept a revised value bearing
   the same timestamp. This does not infer interval completion or correct the
   endpoint's daytime under-reading reported in issue #934.
-- Issue [#923](https://github.com/barneyonline/ha-enphase-energy/issues/923) reports
+- Issue [#923](https://github.com/barneyonline/ha-energy-manager-for-enphase/issues/923) reports
   daytime revisions of values sharing a timestamp. The response exposes no
   interval duration, completion flag, or previous completed interval. Do not
   assume `time` means interval start or rescale watts based on elapsed time.
@@ -5129,7 +5129,7 @@ Example response:
 
 ### 2.23 Runtime Firmware Catalog
 ```
-GET https://raw.githubusercontent.com/barneyonline/ha-enphase-energy/firmware-catalog/catalog/v1/runtime_catalog.json
+GET https://raw.githubusercontent.com/barneyonline/ha-energy-manager-for-enphase/firmware-catalog/catalog/v1/runtime_catalog.json
 ```
 The integration uses this repository-managed catalog to populate advisory firmware update entities for gateways and EV chargers. It is not an Enphase cloud endpoint.
 
@@ -6997,7 +6997,7 @@ Response:
 Notes:
 - Verified working profile response body remains the compact success envelope:
   - `{"message":"success"}`
-- The reserve slider enforces a 10% minimum (Self-Consumption) and 100% for Full Backup. The Savings profile uses a reserve slider plus a "Use battery after peak hours" toggle; `operationModeSubType` is `"prioritize-energy"` for on and `""` for off. Savings writes must include the subtype even when empty; omission does not request off. Explicit empty readback clears the subtype, while an omitted or null field retains the previous Savings subtype. These empty-value semantics are supported by the UI payload and alternating profile-write/readback evidence in [issue #972](https://github.com/barneyonline/ha-enphase-energy/issues/972); the separately reported gateway queue/auth-path behavior is not resolved by this contract.
+- The reserve slider enforces a 10% minimum (Self-Consumption) and 100% for Full Backup. The Savings profile uses a reserve slider plus a "Use battery after peak hours" toggle; `operationModeSubType` is `"prioritize-energy"` for on and `""` for off. Savings writes must include the subtype even when empty; omission does not request off. Explicit empty readback clears the subtype, while an omitted or null field retains the previous Savings subtype. These empty-value semantics are supported by the UI payload and alternating profile-write/readback evidence in [issue #972](https://github.com/barneyonline/ha-energy-manager-for-enphase/issues/972); the separately reported gateway queue/auth-path behavior is not resolved by this contract.
 - The AI Optimization flow uses the profile key `ai_optimisation` and also sends `operationModeSubType: "prioritize-energy"` with the EVSE device payload.
 - Switching away from AI Optimization may still include an EVSE `devices` payload. In the observed AI -> Self-Consumption transition, the EVSE payload included `profileConfig: "full"` and `chargeMode: "SMART"`.
 - After saving a mode change, the profile may remain in a pending state until the change takes effect. During this window, a separate cancel endpoint can be used.
@@ -7359,7 +7359,7 @@ Notes:
 - The error conflicted with both Battery Settings and Profile returning `stormGuardState="disabled"`. Profile also returned `evseStormEnabled=false`, `showStormGuardAlert=false`, and `isBatteryChangePending=false`; the dedicated Storm Guard alert read returned no alerts and `criticalAlertActive=false` (section 5.6).
 - A verified Storm Guard enable/disable cycle succeeded, but the same EV preference request still returned `STORM_GUARD_ACTIVE`. This establishes an unresolved backend rejection, not an active storm or a proven internal root cause.
 - The first-party UI displayed Enabled after the rejected request. A fresh read and reopened Battery page confirmed `useBatteryForEVSE=false`, `batteryLimit=0`, and the original system settings. Clients must handle error responses and verify persisted state rather than trusting optimistic UI state.
-Successful sanitized capture, 2026-10-06 ([request payloads](https://github.com/barneyonline/ha-enphase-energy/issues/917#issuecomment-6012902853), [responses and readback](https://github.com/barneyonline/ha-enphase-energy/issues/917#issuecomment-6013380274)); Envoy 8.3.5528, web app 26.9.2, integration 4.3.5:
+Successful sanitized capture, 2026-10-06 ([request payloads](https://github.com/barneyonline/ha-energy-manager-for-enphase/issues/917#issuecomment-6012902853), [responses and readback](https://github.com/barneyonline/ha-energy-manager-for-enphase/issues/917#issuecomment-6013380274)); Envoy 8.3.5528, web app 26.9.2, integration 4.3.5:
 
 | Action | PUT body |
 | --- | --- |
@@ -7433,7 +7433,7 @@ Body: {
 Opts out of a specific active Storm Guard alert. To opt back into an unexpired,
 opted-out advisory, use the same request with `status: "active"`. The first-party
 phone and web clients and successful response were captured in
-[issue #902](https://github.com/barneyonline/ha-enphase-energy/issues/902).
+[issue #902](https://github.com/barneyonline/ha-energy-manager-for-enphase/issues/902).
 The integration opt-in button targets only fresh opted-out advisories with a
 known future `endTime`; confirmation requires the targeted IDs to report active.
 

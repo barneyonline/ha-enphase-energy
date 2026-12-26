@@ -197,7 +197,7 @@ digests and the Home Assistant version assertion when updating this validator.
 
 The cloud adapter uses the same Dockerfile and dependency pins as local development.
 Configure the cloud environment's working directory as
-`/workspace/ha-enphase-energy`, and use this installation command:
+`/workspace/ha-energy-manager-for-enphase`, and use this installation command:
 
 ```bash
 bash devtools/cloud/environment.sh install

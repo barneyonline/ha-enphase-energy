@@ -8,7 +8,7 @@ asks for `DefaultChargeLevel`. The livestream probe requests authorisation only.
 
 ## Badge and history
 
-The [history page](https://github.com/barneyonline/ha-enphase-energy/wiki/Service-Status-History)
+The [history page](https://github.com/barneyonline/ha-energy-manager-for-enphase/wiki/Service-Status-History)
 lists each probe in the latest run and its effect on the badge.
 
 | Impact | Interpretation |
