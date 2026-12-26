@@ -703,3 +703,20 @@ def test_integration_changes_also_run_required_script_checks(
     target.write_text("# Runtime or component-test change\n")
     commit()
     assert classify()["scripts"] == "true"
+
+
+@pytest.mark.parametrize(
+    ("path", "expected"),
+    [
+        ("custom_components/enphase_ev/brand/renamed.png", "true"),
+        ("docs/images/renamed.jpg", "true"),
+        ("docs/architecture.md", "false"),
+    ],
+)
+def test_artwork_changes_run_script_tests(manifest_repo, path, expected):
+    checkout, _, _, commit, classify = manifest_repo
+    target = checkout / path
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.touch()
+    commit()
+    assert classify()["scripts"] == expected

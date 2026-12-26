@@ -1,4 +1,4 @@
-"""Tests for helper modules used by the Enphase Energy coordinator."""
+"""Tests for helper modules used by the Enphase coordinator."""
 
 from __future__ import annotations
 

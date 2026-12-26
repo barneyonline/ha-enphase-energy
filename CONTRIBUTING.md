@@ -299,6 +299,7 @@ Before pushing, run the [local validation checks](#local-validation).
 - Update `README.md` when behaviour, options, or supported features change. Include new configuration parameters using the recommended `configuration_basic` formatting when appropriate.
 - For codebase orientation, see [`docs/architecture.md`](docs/architecture.md) and [`docs/glossary.md`](docs/glossary.md).
 - Record user-facing changes in `CHANGELOG.md` under an `Unreleased` entry (or add a new version section when preparing a release).
+- Keep the [GitHub social preview](docs/images/social-preview-light.jpg) at 1280 × 640 pixels and under 1 MB. Use unbranded hardware and keep the independent community label visible. When the image changes, a maintainer must also upload it in the repository’s **Settings → Social preview**.
 
 ## Tests
 

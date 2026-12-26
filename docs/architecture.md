@@ -341,6 +341,9 @@ cookies cannot override the current saved credentials.
 ongoing reconciliation. Startup migrations run once per migration version.
 Metadata listeners compare compact charger and cached type-device signatures
 independently of topology so firmware and model changes update device records.
+Charger entity `device_info` falls back to `IQ EV Charger` when both name and
+model are missing. Registry sync uses `Charger {serial}` for unnamed chargers
+so multiple devices remain distinguishable.
 Managed charger entities and their empty devices can retire as soon as the
 charger roster is authoritative after reload. Other families wait for their own
 inventory confirmation. A failed charger cleanup retries on a subsequent

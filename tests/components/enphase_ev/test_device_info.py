@@ -89,7 +89,10 @@ def test_device_info_defaults_when_metadata_missing():
 
     info = device_info_fields(entity.device_info)
 
-    assert info["name"] == "Enphase Energy Charger"
+    assert info["name"] == "IQ EV Charger"
+    assert info["manufacturer"] == "Enphase"
+    assert info["identifiers"] == {("enphase_ev", "321")}
+    assert info["serial_number"] == "321"
     assert "model" not in info
 
 
