@@ -1803,7 +1803,7 @@ def _service_report(samples: list[dict[str, Any]], payload: dict[str, Any]) -> s
 
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="Check Enphase Energy service endpoints."
+        description="Check the Enphase cloud endpoints used by the integration."
     )
     parser.add_argument("--output-dir", default="status-out")
     parser.add_argument("--timeout", type=int, default=DEFAULT_TIMEOUT)

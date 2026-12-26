@@ -24,6 +24,7 @@ All notable changes to this project will be documented in this file.
 ### Changed
 
 - Renamed the integration to **Energy Manager for Enphase** and refreshed the light and dark artwork. Existing installations keep their configuration and entity IDs.
+- Charger entities now use **IQ EV Charger** as the device name when Enphase supplies neither a name nor a model.
 
 ## v5.8.8 - 2026-12-23
 

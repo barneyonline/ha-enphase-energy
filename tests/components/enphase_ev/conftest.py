@@ -1,4 +1,4 @@
-"""Shared pytest fixtures for the Enphase Energy custom integration."""
+"""Shared pytest fixtures for Energy Manager for Enphase."""
 
 from __future__ import annotations
 
