@@ -1,4 +1,4 @@
-"""Session history helpers for the Enphase Energy coordinator."""
+"""Charging session history helpers for the Enphase coordinator."""
 
 from __future__ import annotations
 
