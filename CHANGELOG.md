@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+### ✨ New features
+
+- Show **Data Update Pending** on the IQ Gateway Connectivity sensor so you can see when Enphase reports a pending site data update.
+
 ### 🐛 Bug fixes
 
 - Keep the requested current across a charging restart even if the charger reports native Manual support after Stop. If the requested current is no longer valid, charging stays stopped.

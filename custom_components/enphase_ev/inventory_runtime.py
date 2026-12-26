@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from functools import partial
 from types import MappingProxyType
-from typing import TYPE_CHECKING, TypeVar, cast
+from typing import TYPE_CHECKING, Literal, TypeVar, cast
 from zoneinfo import ZoneInfo
 
 from homeassistant.core import callback
@@ -21,6 +21,7 @@ from homeassistant.util import dt as dt_util
 
 from .array_capacity import async_refresh_array_capacity
 from .api import OptionalEndpointUnavailable, runtime_read_scope
+from .cloud_retry import retry_after_delay, transient_read_error
 from .const import DEFAULT_FAST_POLL_INTERVAL, DOMAIN
 from .device_types import (
     member_is_retired as device_member_is_retired,
@@ -215,6 +216,9 @@ class InventoryRuntime:
         self._devices_inventory_lock = asyncio.Lock()
         self._hems_devices_lock = asyncio.Lock()
         self._inverters_lock = asyncio.Lock()
+        self._gateway_today_waiting_for_hems = False
+        self._gateway_today_eligible = False
+        self.site_today_retry_deferred = False
         self._hems_devices_auth_backoff_until: float | None = None
         self._inverter_parameter_last_request_mono: float | None = None
         self._inverter_diagnostic_attempts: dict[str, float] = {}
@@ -1789,6 +1793,7 @@ class InventoryRuntime:
             id(self._summary_type_bucket_source("envoy")),
             id(dashboard_envoy),
             id(getattr(self, "_gateway_phase_map", None)),
+            self.inventory_state.gateway_data_update_pending,
         )
 
     def _microinverter_inventory_summary_marker(self) -> tuple[object, ...]:
@@ -2010,6 +2015,7 @@ class InventoryRuntime:
             "firmware_counts": firmware_counts,
             "firmware_summary": self._format_inverter_model_summary(firmware_counts),
             "ip_address": ip_address,
+            "data_update_pending": self.inventory_state.gateway_data_update_pending,
             "latest_reported": latest_reported,
             "latest_reported_utc": (
                 latest_reported.isoformat() if latest_reported is not None else None
@@ -2446,6 +2452,7 @@ class InventoryRuntime:
             return
         if not force and self._devices_inventory_cache_until:
             if now < self._devices_inventory_cache_until:
+                await self._async_refresh_gateway_today(now)
                 return
         fetcher = getattr(self.client, "devices_inventory", None)
         if not callable(fetcher):
@@ -2473,6 +2480,8 @@ class InventoryRuntime:
                 family, ValueError("Device inventory payload shape was invalid")
             )
             return
+        # A partial response can retain old gateway members for display only.
+        self._gateway_today_eligible = bool(grouped.get("envoy", {}).get("devices"))
         gateway_inventory_ready = self.gateway_inventory_ready
         self._dashboard_inventory_observed = True
         router_groups = [
@@ -2564,6 +2573,22 @@ class InventoryRuntime:
         ):
             self.coordinator.publish_runtime_state_update("inventory")
 
+        if (
+            not self._gateway_today_eligible
+            or not self.coordinator.inventory_view.has_type_for_entities("envoy")
+        ):
+            self.inventory_state.set_gateway_data_update_pending(
+                None, refresh_after=0.0
+            )
+        else:
+            # Cold discovery runs device inventory before HEMS. Let that stage
+            # identify a heat pump before deciding whether to request today.
+            self._gateway_today_waiting_for_hems = (
+                not self._hems_inventory_ready and self.hems_devices_refresh_due()
+            )
+            if not self._gateway_today_waiting_for_hems:
+                await self._async_refresh_gateway_today(now)
+
     def devices_inventory_refresh_due(self, *, force: bool = False) -> bool:
         now = time.monotonic()
         phase_map_due = self.gateway_phase_map_refresh_due(force=force)
@@ -2573,7 +2598,7 @@ class InventoryRuntime:
             return phase_map_due
         if not force and self._devices_inventory_cache_until:
             if now < self._devices_inventory_cache_until:
-                return phase_map_due
+                return phase_map_due or self._gateway_today_due(now)
         fetcher = getattr(self.client, "devices_inventory", None)
         return phase_map_due or callable(fetcher)
 
@@ -2581,6 +2606,9 @@ class InventoryRuntime:
         async with self._hems_devices_lock:
             if self.coordinator.runtime_active:
                 await self._async_read_hems_devices(force=force)
+                if self._gateway_today_waiting_for_hems:
+                    self._gateway_today_waiting_for_hems = False
+                    await self._async_refresh_gateway_today(time.monotonic())
 
     async def _async_read_hems_devices(self, *, force: bool) -> None:
         coord = self.coordinator
@@ -2861,6 +2889,112 @@ class InventoryRuntime:
     ) -> dict[str, object]:
         return system_dashboard_battery_detail_subset(payload)
 
+    def _gateway_today_due(self, now: float) -> bool:
+        """Use the scheduled heat-pump read when both consumers need today."""
+        return (
+            self._gateway_today_ready(now)
+            and not self.coordinator.heatpump_runtime.site_today_read_due()
+        )
+
+    def _gateway_today_ready(self, now: float) -> bool:
+        if now < max(
+            self.site_today_retry_until,
+            self.inventory_state.gateway_today_refresh_after,
+        ):
+            return False
+        if not self._gateway_today_eligible:
+            return False
+        return self.coordinator.inventory_view.has_type_for_entities("envoy")
+
+    def site_today_retry_source(
+        self, *, inventory_due: bool
+    ) -> Literal["heatpump", "inventory"] | None:
+        """Identify which scheduled task can actually retry today."""
+        now = time.monotonic()
+        if now < self.site_today_retry_until:
+            return None
+        if self.coordinator.heatpump_runtime.site_today_read_due():
+            return "heatpump"
+        # A phase-map-only poll can run during inventory cooldown.
+        if (
+            inventory_due
+            and self.health.endpoint_family_should_run("inventory_topology")
+            and self._gateway_today_ready(now)
+        ):
+            return "inventory"
+        return None
+
+    @property
+    def site_today_retry_until(self) -> float:
+        """Share the persisted cooldown across all readers, including forced reads."""
+        return self.coordinator.endpoint_family_next_retry_mono("site_today") or 0.0
+
+    def site_today_read_blocked(self, now: float) -> bool:
+        """Manual polling can bypass the per-poll budget but not a cooldown."""
+        return now < self.site_today_retry_until or (
+            self.site_today_retry_deferred
+            and not self.coordinator.endpoint_manual_bypass_active()
+        )
+
+    def record_site_today_failure(self, err: Exception) -> None:
+        """Keep a failed optional read independent of the device inventory."""
+        # Keep application and authentication failures local to the caller.
+        if (
+            transient_read_error(err) or retry_after_delay(err) is not None
+        ) and self.health.note_endpoint_family_failure("site_today", err):
+            deadline = self.site_today_retry_until
+        else:
+            deadline = time.monotonic() + DEVICES_INVENTORY_CACHE_TTL
+        self.inventory_state.set_gateway_data_update_pending(
+            None, refresh_after=deadline
+        )
+
+    def record_site_today(self, payload: object, now: float) -> None:
+        """Retain the top-level site update flag across all readers."""
+        # A response already in flight cannot cancel a newer provider deadline.
+        if now < self.site_today_retry_until:
+            return
+        self.health.note_endpoint_family_success("site_today")
+        pending = payload.get("update_pending") if isinstance(payload, dict) else None
+        self.inventory_state.set_gateway_data_update_pending(
+            pending if isinstance(pending, bool) else None,
+            refresh_after=now + DEVICES_INVENTORY_CACHE_TTL,
+        )
+
+    async def async_read_site_today(self, now: float) -> tuple[bool, object]:
+        """Return whether the read ran and its payload, which may itself be absent."""
+        if self.site_today_read_blocked(now):
+            return False, None
+        fetcher = getattr(self.client, "pv_system_today", None)
+        if not callable(fetcher):
+            self.inventory_state.set_gateway_data_update_pending(
+                None, refresh_after=now + DEVICES_INVENTORY_CACHE_TTL
+            )
+            return False, None
+        try:
+            with runtime_read_scope(lambda: self.coordinator.runtime_active):
+                payload = await fetcher(allow_reauth=False)
+        except Exception as err:
+            self.record_site_today_failure(err)
+            raise
+        self.record_site_today(payload, now)
+        return True, payload
+
+    async def _async_refresh_gateway_today(
+        self, now: float, *, dashboard: bool = False
+    ) -> str | None:
+        if not dashboard and not self._gateway_today_due(now):
+            return None
+        try:
+            _, payload = await self.async_read_site_today(now)
+        except Exception as err:  # noqa: BLE001
+            return err.__class__.__name__
+        if dashboard and isinstance(payload, dict):
+            self.inventory_state._gateway_today_connections = (
+                self._normalize_today_connections(payload)
+            )
+        return None
+
     async def _async_refresh_system_dashboard(self, *, force: bool = False) -> None:
         coord = self.coordinator
         now = time.monotonic()
@@ -2937,19 +3071,11 @@ class InventoryRuntime:
                     continue
                 details_payloads.setdefault(canonical_type, {})[source_type] = payload
 
-        # Today supplies per-gateway transport flags even when the dashboard
-        # detail cards omit connection_details. Keep only serial-keyed booleans.
-        today_fetcher = getattr(self.client, "pv_system_today", None)
-        if callable(today_fetcher) and coord.inventory_view.has_type("envoy"):
-            try:
-                today_payload = await today_fetcher()
-            except Exception as err:  # noqa: BLE001
-                detail_failures["today_connectivity"] = err.__class__.__name__
-            else:
-                if isinstance(today_payload, dict):
-                    self.inventory_state._gateway_today_connections = (
-                        self._normalize_today_connections(today_payload)
-                    )
+        if coord.inventory_view.has_type(
+            "envoy"
+        ) and coord.inventory_view.has_type_for_entities("envoy"):
+            if failure := await self._async_refresh_gateway_today(now, dashboard=True):
+                detail_failures["today_connectivity"] = failure
 
         (
             type_summaries,

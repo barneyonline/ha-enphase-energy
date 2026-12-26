@@ -240,6 +240,13 @@ def build_endpoint_family_policies() -> dict[str, EndpointFamilyPolicy]:
             suppress_after_failures=3,
             support_state_on_success=True,
         ),
+        "site_today": EndpointFamilyPolicy(
+            service_group="inventory_topology",
+            retry_first_disconnect_early=True,
+            failure_backoff_schedule_s=(300.0, 600.0, 900.0),
+            optional=True,
+            preserve_failure_cooldown=True,
+        ),
         "inventory_topology": EndpointFamilyPolicy(
             retry_first_disconnect_early=True,
             # The inventory runtime owns the ten-minute cache for gateway reports.

@@ -118,6 +118,7 @@ def platform_cloud(monkeypatch, load_fixture, freezer):
         "summary_v2": [],
         "site_tariff_bundle": ({}, {}),
         "charger_auth_settings": [],
+        "pv_system_today": {"update_pending": False},
         "devices_inventory": {
             "result": [
                 {
@@ -266,6 +267,36 @@ def _configure_directional_battery_site(hass, config_entry, responses):
             CONF_SELECTED_TYPE_KEYS: ["envoy", "encharge"],
         },
     )
+
+
+async def test_gateway_connectivity_publishes_pending_site_update(
+    hass, config_entry, platform_cloud
+):
+    responses, calls, unexpected = platform_cloud
+    responses["pv_system_today"] = {"update_pending": True}
+    hass.config_entries.async_update_entry(
+        config_entry,
+        data={
+            **config_entry.data,
+            CONF_INCLUDE_INVERTERS: False,
+            CONF_SERIALS: [],
+            CONF_SITE_ONLY: True,
+            CONF_SELECTED_TYPE_KEYS: ["envoy"],
+        },
+    )
+    assert await hass.config_entries.async_setup(config_entry.entry_id)
+    await _finish_startup(hass, config_entry)
+    coord = config_entry.runtime_data.coordinator
+    entity_id = er.async_get(hass).async_get_entity_id(
+        "sensor",
+        DOMAIN,
+        site_sensor_unique_id(coord.site_id, "gateway_connectivity_status"),
+    )
+    assert entity_id
+    calls["pv_system_today"].assert_awaited_once()
+    assert hass.states.get(entity_id).attributes["data_update_pending"] is True
+    assert await hass.config_entries.async_unload(config_entry.entry_id)
+    assert unexpected == []
 
 
 async def test_active_live_status_trial_reloads_to_polling(

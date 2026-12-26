@@ -1800,11 +1800,14 @@
       "gateway_connectivity_status": {
         "name": "Konektivita",
         "state_attributes": {
-          "ip_address": {
-            "name": "IP adresa"
-          },
           "connection_method": {
             "name": "Způsob připojení"
+          },
+          "data_update_pending": {
+            "name": "Čeká se na aktualizaci dat"
+          },
+          "ip_address": {
+            "name": "IP adresa"
           }
         }
       },

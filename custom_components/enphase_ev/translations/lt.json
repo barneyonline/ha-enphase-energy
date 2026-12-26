@@ -1800,11 +1800,14 @@
       "gateway_connectivity_status": {
         "name": "Ryšys",
         "state_attributes": {
-          "ip_address": {
-            "name": "IP adresas"
-          },
           "connection_method": {
             "name": "Prisijungimo būdas"
+          },
+          "data_update_pending": {
+            "name": "Laukiama duomenų atnaujinimo"
+          },
+          "ip_address": {
+            "name": "IP adresas"
           }
         }
       },
